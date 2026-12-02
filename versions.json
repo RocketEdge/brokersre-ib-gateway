@@ -14,11 +14,11 @@
   },
   "channels": {
     "stable": {
-      "version": "10.50.1h",
-      "build_datetime": "20261116 16:02:08",
+      "version": "10.50.1i",
+      "build_datetime": "20261201 16:05:12",
       "sha256": {
-        "x64": "eb578b23b636e19c8417fc969264853a22792bcffa8fc79990cf15ff032fe7aa",
-        "arm": "1352b9f119c194409084a7081e629aba63a3eabb177777ec372a0f2d3bac6537"
+        "x64": "5e7a3acc2cc40095496ce473f0a6cba3b40be558dda51bb0ab2742e4282ab13f",
+        "arm": "5a33e2487b103de7919ff5e78a598a3a339174355bf65cd8ce8a515596b8569b"
       }
     },
     "latest": {
