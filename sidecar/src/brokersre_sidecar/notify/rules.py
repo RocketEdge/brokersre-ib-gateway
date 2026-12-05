@@ -254,7 +254,7 @@ class RuleEngine:
             AlertClass.TWOFA_PENDING: self._twofa_pending(gateway, known),
             AlertClass.NEEDS_HUMAN: self._needs_human(gateway, known),
             AlertClass.LOGIN_FAILED: self._login_failed(gateway, now),
-            AlertClass.EXISTING_SESSION: self._phase_is(phase, known, Phase.EXISTING_SESSION),
+            AlertClass.EXISTING_SESSION: self._existing_session(gateway, known, now),
             AlertClass.LOGIN_STALLED: self._login_stalled(gateway, known),
             AlertClass.UNKNOWN_WINDOW: self._unknown_window(gateway, now),
             AlertClass.GATEWAY_EXITED: self._gateway_exited(gateway, known, now),
@@ -269,15 +269,6 @@ class RuleEngine:
             AlertClass.GATEWAY_SILENT: self._silent(gateway),
             AlertClass.VOLUME_MISSING: self._volume_missing(gateway),
         }
-
-    @staticmethod
-    def _phase_is(phase: str | None, known: bool, wanted: Phase) -> Evaluation:
-        """Active exactly while the phase is ``wanted``; unknown without a known phase."""
-        if not known:
-            return _UNKNOWN
-        if phase == wanted:
-            return Evaluation(_ACTIVE, f"gateway phase is {wanted.value}")
-        return _INACTIVE
 
     @staticmethod
     def _twofa_pending(gateway: GatewaySnapshot, known: bool) -> Evaluation:
@@ -380,6 +371,27 @@ class RuleEngine:
         if not requested:
             return _UNKNOWN
         return Evaluation(_ACTIVE, f"gateway phase is {gateway.phase}: a shutdown was requested")
+
+    def _existing_session(self, gateway: GatewaySnapshot, known: bool, now: datetime) -> Evaluation:
+        """Active while the phase is ``existing-session`` and for a while after the event.
+
+        The phase covers every answer to IBKR's existing-session dialog in which this gateway
+        is not logged in or gives its session up. In IBC's scenario 5 it keeps its logged-in
+        session and tells the other one to exit: the phase stays ``logged-in`` (the image's
+        classifier changes no phase there, so the API relay stays open), and the
+        ``existing_session`` event is the only sign that someone else used the username. So a
+        recent event is active too, for ``event_hold_s`` like any point event.
+
+        Args:
+            gateway: The snapshot whose phase and ``last_events`` are read.
+            known: Whether the phase file gave a known phase.
+            now: Current time (UTC), for the age of the event.
+        """
+        if known and gateway.phase == Phase.EXISTING_SESSION:
+            return Evaluation(_ACTIVE, f"gateway phase is {Phase.EXISTING_SESSION.value}")
+        if gateway.feeds_seen and self._fresh(gateway, "existing_session", now):
+            return Evaluation(_ACTIVE, "the gateway reported another session of this IBKR username")
+        return _INACTIVE if known else _UNKNOWN
 
     def _fresh(self, gateway: GatewaySnapshot, name: str, now: datetime) -> bool:
         """True when event ``name`` happened within the hold time."""

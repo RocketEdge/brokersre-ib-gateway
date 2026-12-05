@@ -281,6 +281,33 @@ def test_an_unknown_window_is_reported_while_not_logged_in() -> None:
     assert evaluate(gateway={"last_events": events})[AlertClass.UNKNOWN_WINDOW] is INACTIVE
 
 
+def test_a_competing_session_is_reported_after_its_event_while_this_session_stays_logged_in() -> (
+    None
+):
+    # IBC's scenario 5: this gateway keeps its logged-in session and tells the other one to
+    # exit, so the phase stays logged-in and the event is the only sign that someone else used
+    # the username (review of 2026-12-05, R1). The event is held like any point event.
+    hold = RuleConfig().event_hold_s
+    fresh = {"existing_session": gateway_event("existing_session", T0 - timedelta(minutes=1))}
+    stale = {
+        "existing_session": gateway_event("existing_session", T0 - timedelta(seconds=hold + 1))
+    }
+    logged_in = {"phase": "logged-in"}
+    assert (
+        evaluate(gateway=logged_in | {"last_events": fresh})[AlertClass.EXISTING_SESSION] is ACTIVE
+    )
+    assert (
+        evaluate(gateway=logged_in | {"last_events": stale})[AlertClass.EXISTING_SESSION]
+        is INACTIVE
+    )
+    assert details(gateway=logged_in | {"last_events": fresh})[AlertClass.EXISTING_SESSION] == (
+        "the gateway reported another session of this IBKR username"
+    )
+    assert details(gateway={"phase": "existing-session"})[AlertClass.EXISTING_SESSION] == (
+        "gateway phase is existing-session"
+    )
+
+
 def test_event_conditions_are_undecidable_before_any_feed_line_was_read() -> None:
     states = evaluate(
         gateway={
