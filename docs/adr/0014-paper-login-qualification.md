@@ -63,3 +63,48 @@ them to every workflow change, and a job that retries can lock the account.
 Three consecutive passes exist (then gate `stable` on the attestation); or IBKR objects to
 automated paper logins; or a second maintainer needs to run it (then move the credentials to a
 store with its own audit trail).
+
+## Amendment 2026-12-05: the verdict comes from the required checks; a failed run keeps its log
+
+A real run on 2026-12-05 logged in and passed the login, health check, handshake and relay
+checks; then IBC exited with status 0, 4 s after the login, and the container ended. The script
+still said QUALIFIED, with five checks: every later check ran only while the container ran, and
+the result was "pass unless a reason was set". The default cleanup deleted the log volume, so
+why IBC exited is unknown (`docs/changes.md`, 2026-12-05).
+
+1. **The verdict comes from the required checks.** The result is `pass` only when each required
+   check (`login`, `healthcheck`, `api_handshake`, `relay`, `stays_up`, `event_sequence`,
+   `unknown_windows`, `expected_events`, `graceful_stop`) was recorded as passed and no check
+   failed. After a completed login, a required check that was never recorded is recorded as
+   `fail` with a detail that starts `not run:`. A login that did not complete keeps its single
+   `login` failure. Information checks (`resources`, `root_filesystem_writes`) never decide.
+2. **`stays_up` is a new required check**: at the end of the settle wait after the login the
+   container still runs, its phase still reads `logged-in`, and the copied events hold none of
+   `ibc_exited`, `needs_human` and `api_unresponsive` (the liveness watchdog's event of the
+   self-healing change, ADR 0019, not merged when this was written); the entrypoint can hold
+   a container after IBC ended, so "it still runs" alone is no proof. For a container that
+   stopped, the check gives the time from Docker's `.State.FinishedAt` minus the `ts` of
+   `login_completed` (not when the script noticed), the exit code, `OOMKilled` when true, and
+   the last event. A check inside a container that has stopped is recorded as such without a
+   reason of its own, and the health-check loop ends at its first failed try on a stopped
+   container.
+3. **The event checks read the copy of `events.jsonl`** (`docker cp` reads an exited container
+   too), with the image's own jq on the host, so a container that stopped is judged on the same
+   evidence as one that runs.
+4. **A failed run keeps its evidence.** Unless `--keep` (which keeps everything), a run that is
+   not qualified removes the container and the settings volume (the Gateway's session token)
+   and keeps the log volume `<name>-logs`, and prints how to read its raw IBC log and how to
+   remove it. A qualified run removes everything. The raw logs on that volume (`ibc/ibc.log`,
+   `jts/launcher.log`) can hold the username, the full account id (in a window title), the
+   host name and a session id, so they are never part of the result: the operator keeps the
+   volume private and never pastes them into an issue; the workflow uploads `result.json` and
+   `events.jsonl` only, and on a GitHub-hosted runner the kept volume ends with the runner.
+5. **Every run has a name of its own** (`ibgw-qualify-<epoch seconds>-<random>`, not the
+   process id, which repeats on Git Bash) and refuses to start, before it sets its cleanup,
+   when a container or volume of that name exists: an earlier run's kept evidence is never
+   mounted, judged or removed. The offline container suite removes only the volume the
+   script's own output names.
+
+The schema `brokersre.qualification.v1` is unchanged; `stays_up` is the only new check name. The
+safety rules of the decision above (one attempt, no restart policy, no answer to a second
+factor, paper and the read-only API, no API request) are unchanged.
