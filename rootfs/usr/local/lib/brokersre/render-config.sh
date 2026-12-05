@@ -8,8 +8,9 @@
 #   render_config
 #     - CUSTOM_CONFIG=yes: use ${RUN_DIR}/config.ini supplied by the operator (mounted), render nothing.
 #     - otherwise: file_env TWS_USERID / TWS_PASSWORD / VNC_SERVER_PASSWORD, envsubst the IBC
-#       template into ${RUN_DIR}/config.ini (mode 0600), write jts.ini into TWS_SETTINGS_PATH only
-#       when absent (so the Gateway's own later edits survive), then unset every secret.
+#       template into ${RUN_DIR}/config.ini (mode 0600), then unset every secret.
+#     - in both cases: render_jts_ini writes jts.ini into TWS_SETTINGS_PATH when absent and
+#       otherwise sets only its [Logon] TimeZone to TIME_ZONE (the Gateway's other edits survive).
 #   Exported for later stages: VNC_SERVER_PASSWORD is unset after start-vnc reads it, see start-vnc.sh.
 #
 # Why envsubst with an explicit variable list: an unlisted ${...} in the template (or a
@@ -124,10 +125,109 @@ render_config() {
     unset_secret TWS_USERID
   fi
 
-  if [ ! -f "${TWS_SETTINGS_PATH}/jts.ini" ]; then
-    envsubst "${JTS_VARS}" <"${JTS_TEMPLATE}" >"${TWS_SETTINGS_PATH}/jts.ini"
-    log_event entrypoint info jts_ini_written "jts.ini created in ${TWS_SETTINGS_PATH} (TimeZone=${TIME_ZONE})"
-  else
-    log_event entrypoint info jts_ini_kept "jts.ini already present in ${TWS_SETTINGS_PATH}; not overwritten"
+  render_jts_ini
+}
+
+# The value of jts.ini's TimeZone that may be written: what Java's TimeZone takes as an id, an
+# IANA name (America/Port-au-Prince, Etc/GMT+5), UTC or a custom offset (GMT+05:00). Anything
+# else, a space, an `=` or a line break above all, could add lines to jts.ini, so it is refused.
+JTS_ZONE_PATTERN='^[A-Za-z0-9_+/:-]{1,64}$'
+
+# The awk program of render_jts_ini. Reads jts.ini, writes it to the file named by the
+# environment variable JTS_OUT with the first TimeZone line of the [Logon] section set to
+# JTS_ZONE, and prints the old value (empty when there was none).
+#
+# Contract, the same parsing IBC's JtsIniManager uses for its own keys: a line starting with
+# `[` starts a section; a setting is the line starting with `TimeZone=`. A second TimeZone line
+# in [Logon] is dropped (the Gateway could read the old zone from it), a [Logon] section without
+# one gains it as its last line, a file without [Logon] gains the section at its end. Every
+# other line is copied unchanged; a line ending in CR keeps it, and lines added at the end of
+# the file take the line end of the last line. Values come from the environment (ENVIRON), not
+# from `-v`, which would interpret backslashes.
+# shellcheck disable=SC2016  # an awk program: its $0 is awk's, not the shell's
+JTS_SYNC_AWK='
+function emit(cr) { print "TimeZone=" zone cr > out; done = 1 }
+BEGIN { zone = ENVIRON["JTS_ZONE"]; out = ENVIRON["JTS_OUT"]; section = ""; done = 0; found = 0; old = ""; eol = "" }
+{
+  line = $0; cr = ""
+  if (sub(/\r$/, "", line)) cr = "\r"
+  eol = cr
+  if (substr(line, 1, 1) == "[") {
+    if (section == "[Logon]" && !done) emit(cr)
+    section = line
+  } else if (section == "[Logon]" && substr(line, 1, 9) == "TimeZone=") {
+    if (!found) { old = substr(line, 10); found = 1 }
+    if (!done) emit(cr)
+    next
+  }
+  print $0 > out
+}
+END {
+  if (!done) {
+    if (section != "[Logon]") print "[Logon]" eol > out
+    emit(eol)
+  }
+  close(out)
+  print old
+}'
+
+# render_jts_ini: make the Gateway's jts.ini carry the TIME_ZONE of this start.
+#
+# Purpose: the Gateway stamps its log lines (and IBC's after `Starting Gateway`) and reads its
+# daily restart time in jts.ini's [Logon] TimeZone, while the agent, the doctor and the
+# sidecar read TIME_ZONE. Until 2026-12 jts.ini was written only when absent, so a TIME_ZONE
+# changed after the settings volume's first start left the Gateway in the old zone (monorepo
+# L20). TIME_ZONE is therefore the source of truth on every start; every other setting the
+# Gateway wrote into jts.ini is kept.
+#
+# Contract (runs before the Gateway starts, so no other process writes jts.ini):
+#   - jts.ini absent: rendered from JTS_TEMPLATE; event jts_ini_written.
+#   - present, TimeZone already TIME_ZONE (and nothing else to correct): left as it is, not
+#     even rewritten; event jts_ini_kept.
+#   - present, another zone: replaced atomically (temporary file in the same directory, same
+#     mode, rename) through a symbolic link to its target; event jts_ini_time_zone_set with
+#     data `from` (the old value; empty when there was none, `unrecognised` when it is no zone
+#     name) and `to`.
+#   - TIME_ZONE empty or not a zone name (JTS_ZONE_PATTERN): an existing jts.ini is not
+#     touched; a new one gets an empty TimeZone value (the Gateway then picks its own zone);
+#     event jts_ini_time_zone_skipped (warn). The value is not repeated in the event: the
+#     doctor's time_zone check shows it.
+#   - jts.ini cannot be read or replaced: left as it is; jts_ini_time_zone_skipped (warn).
+# Never fails the start: a Gateway in the wrong zone is reported, a Gateway that never starts
+# would be an outage.
+render_jts_ini() {
+  local file="${TWS_SETTINGS_PATH}/jts.ini" zone="${TIME_ZONE:-}" target tmp old
+  if ! [[ "${zone}" =~ ${JTS_ZONE_PATTERN} ]]; then
+    if [ -e "${file}" ]; then
+      log_event entrypoint warn jts_ini_time_zone_skipped "TIME_ZONE is empty or not a time-zone name; jts.ini in ${TWS_SETTINGS_PATH} keeps its TimeZone (see the doctor's time_zone check)"
+      return 0
+    fi
+    log_event entrypoint warn jts_ini_time_zone_skipped "TIME_ZONE is empty or not a time-zone name; the new jts.ini gets no TimeZone value (see the doctor's time_zone check)"
+    zone=""
   fi
+  if [ ! -e "${file}" ]; then
+    TIME_ZONE="${zone}" envsubst "${JTS_VARS}" <"${JTS_TEMPLATE}" >"${file}"
+    log_event entrypoint info jts_ini_written "jts.ini created in ${TWS_SETTINGS_PATH} (TimeZone=${zone})"
+    return 0
+  fi
+  target="$(readlink -f -- "${file}")" || target="${file}"
+  tmp="${target}.tmp.$$"
+  if ! old="$(JTS_ZONE="${zone}" JTS_OUT="${tmp}" awk "${JTS_SYNC_AWK}" "${target}" 2>/dev/null)"; then
+    rm -f -- "${tmp}"
+    log_event entrypoint warn jts_ini_time_zone_skipped "jts.ini in ${TWS_SETTINGS_PATH} could not be read or its copy written; the Gateway keeps its TimeZone, not TIME_ZONE=${zone}"
+    return 0
+  fi
+  if cmp -s -- "${tmp}" "${target}"; then
+    rm -f -- "${tmp}"
+    log_event entrypoint info jts_ini_kept "jts.ini in ${TWS_SETTINGS_PATH} already has TimeZone=${zone}; its other settings are the Gateway's"
+    return 0
+  fi
+  if ! chmod --reference="${target}" -- "${tmp}" 2>/dev/null || ! mv -f -- "${tmp}" "${target}" 2>/dev/null; then
+    rm -f -- "${tmp}"
+    log_event entrypoint warn jts_ini_time_zone_skipped "jts.ini in ${TWS_SETTINGS_PATH} could not be replaced; the Gateway keeps its TimeZone, not TIME_ZONE=${zone}"
+    return 0
+  fi
+  [[ "${old}" =~ ${JTS_ZONE_PATTERN} ]] || [ -z "${old}" ] || old="unrecognised"
+  log_event_data entrypoint info jts_ini_time_zone_set "$(json_object from "${old}" to "${zone}")" \
+    "jts.ini in ${TWS_SETTINGS_PATH}: TimeZone set to ${zone} (was ${old:-not set}); its other settings are kept"
 }
