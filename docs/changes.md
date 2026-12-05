@@ -5,6 +5,67 @@ Next step.
 
 ## Change History
 
+### 2026-12-05 — Review fixes: the Azure health rule reads `existing_session`, table rows are validated, untitled dialogs are reported
+
+- **What changed:**
+  - Azure pack: the health rule (rule B) also alerts on a recent `existing_session` event, its
+    eighth condition, so scenario 5 reaches Azure while the phase stays `logged-in`. New
+    scenario `health.existing-session-kept.kql`; the Bicep alert description and the README row
+    say so.
+  - The `existing_session` runbook covers its two triggers, a login elsewhere that may come from
+    a leaked password, and the two paths that leave the phase at `existing-session` while the
+    session works (a restart is the way out).
+  - Classifier: a row of the pattern table it cannot use is skipped with one line on stderr: not
+    four columns, an event that is no snake_case name, an empty or invalid regular expression or
+    one that matches an empty line, a phase the classifier does not own, or a level other than
+    info, warn or error. A carriage return at the end of a row is dropped, and the last row
+    counts without a final newline. The classifier does not stop for a bad row: it reads IBC's
+    output pipe.
+  - An untitled dialog is reported like any other unknown dialog; the empty-title exemption is
+    for frames only.
+  - `ibc_version` requires nothing after the version number (`IBC: version: [0-9][^ ]*$`).
+  - Sidecar, still 0.3.1 and unpublished: `existing_session` is unknown before any feed line was
+    read, like the other event rules.
+  - Docs: the claim that IBC's scenario logic presumes a re-login returns to `LOGGED_IN` is
+    replaced by "the source does not say". L09 records `manual` mode, scenario 3 after a
+    re-login and scenario 5 without a button; L10 records untitled dialogs. The `Shutdown
+    progress` figure now comes from its log (the next IBC about 28 s after the dialog opened).
+- **Result:**
+  - New tests, each watched to fail first: an untitled dialog is reported; echoed text
+    `version: 2 of ...` is no new IBC; a malformed table row is skipped with a warning while the
+    other rows classify; the sidecar's `existing_session` is unknown before any feed line. Two
+    guard tests pin what already held: an untitled frame is not reported, and every row of the
+    shipped table passes the loader. A third, the CRLF table, came with its code. Mutants that
+    remove the frame exemption, the carriage-return strip or the last-line read each fail a
+    test.
+  - Azure `run.sh kql`: 28 queries passed; the new scenario fails when broken. Sidecar: 1038
+    passed, ruff, black and mypy clean.
+  - A fourth review found no correctness bug and four smaller points, all fixed: the check for a
+    regex that matches an empty line had no test (now `(IBC: probe h)?`, and a mutant that
+    disables the check fails it); bash printed its own line beside ours for an invalid regex
+    (now silenced, and the test counts every stderr line); the runbook said the other login
+    was refused and the phase stayed `logged-in`, while IBC's own notes on the sequence put a
+    re-login first; the KQL scenario's messages were raw IBC lines instead of event names.
+- **What did not work / what was learned:**
+  - The change that kept scenario 5 off the phase adapted the sidecar but not the Azure rule or
+    the runbook, which read the same phase; the third review found both. When the meaning of a
+    phase changes, every reader changes with it: the sidecar rules, `azure/kql`, the runbooks
+    and the agent's vendored table.
+  - The new table parser gave a doubled tab a meaning (an empty column) and trusted it, so one
+    stray tab made a row match every line. A format with meaningful empty columns needs a
+    validating loader.
+  - "Scenario 5 presumes a re-login returns to `LOGGED_IN`" came from reading IBC's code without
+    its history: `git blame` dates the scenario logic to 2021 and the `LOGGING_IN` state after a
+    re-login to 2022.
+- **Next step:** merge, then re-vendor the table into the agent (`RocketEdge/brokersre`). Real
+  logs still wanted (L09): a competing session against a logged-in paper gateway, and a
+  re-login followed by a competing session, to see whether IBC answers it with scenario 3 or 5.
+  A candidate row for IBC's own error when it cannot answer the existing-session dialog waits for
+  that log. A skipped table row reaches the container log only, not `events.jsonl`; an event for
+  it would add an event name to the contract, so it waits for a table that can come from
+  outside the image (today `IBC_PATTERNS` is an undocumented override, and the shipped table is
+  checked by a test).
+
 ### 2026-12-05 — A competing session that IBC answers by keeping this session no longer closes the API relay; the known-window list is for frames
 
 - **What changed:**

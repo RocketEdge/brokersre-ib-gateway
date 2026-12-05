@@ -29,9 +29,10 @@
 # IBC reports each dialog three times (event=Opened, Activated, Focused); dialog patterns match
 # only event=Opened so that one dialog is one event (twofa_dialog also matches Activated).
 # A window no row classifies is checked against known-windows.txt; one still open after the
-# grace period is reported as unknown_window. So a window IBC handles under a title in another
-# case is counted from IBC's handler line when IBC answers it, and reported when it stays open;
-# either way it is not missed. The login window and the Gateway main
+# grace period is reported as unknown_window. So the two windows with a row for IBC's handler
+# line (existing session, re-login) count under whatever title the Gateway gives them when IBC
+# answers them, and are reported when they stay open; either way they are not missed. Other
+# windows IBC answers produce no event. The login window and the Gateway main
 # window share the title "IBKR Gateway", so the login dialog is recognised by IBC's own
 # "Login dialog WINDOW_OPENED" line, never by the frame title.
 # IBC leaves the "Unrecognized Username or Password" dialog open and does not retry, so that
@@ -51,9 +52,13 @@
 #     Re-login dialog that stays open because IBC found no button is reported as unknown_window.
 #     After the click IBC's login state is LOGGING_IN, and the phase login closes the API
 #     relay. The phase returns to logged-in only with IBC's next "Login has completed", which
-#     it logs when the state returns to LOGGED_IN; IBC's scenario 5 presumes that it does after
-#     a re-login (read from the source, not seen in a real log). A re-login that never
-#     completes is reported by the sampler's login_stalled.
+#     it logs when the state returns to LOGGED_IN. IBC's source does not say whether a
+#     re-login returns there: on this image's Gateway (no FIX Gateway, no read-only login) only
+#     the closing of the "Starting application..." frame sets LOGGED_IN
+#     (SplashFrameHandler.java), and the state LOGGING_IN after a
+#     re-login dates from 2022, later than the scenario logic (not seen in a real log). A
+#     re-login that never completes is reported by the sampler's login_stalled while the phase
+#     is login.
 #   existing_session matched the dialog's exact title at first. It now matches the line
 #     ExistingSessionDetectedDialogHandler.java logs for each dialog it recognises (on
 #     WINDOW_OPENED), which ends in "(scenario 1)" to "(scenario 6)" for the six ways it can
@@ -71,6 +76,12 @@
 #     scenario 5 only in its state LOGGED_IN): the state does not change, so no "Login has
 #     completed" follows, and the relay stayed closed while the session worked (review of
 #     2026-12-05). Scenario 5 now has its own row first, the same event with no phase change.
+#     Two paths still leave the phase at existing-session while this session works, because
+#     IBC's state never left LOGGED_IN and no "Login has completed" follows (docs/limitations.md,
+#     L09): manual mode, where IBC logs scenario 1 in every state and a person keeps this
+#     session, and scenario 3 after a re-login if IBC is still LOGGING_IN then (inferred from
+#     the source). A restart is the way out. When IBC logs scenario 5 but finds none of its
+#     buttons, it leaves the dialog open: that dialog is reported as unknown_window.
 #   twofa_dialog may never fire on Gateway 10.16 and later: there the login frame itself turns
 #     into the prompt and IBC logs only "Second Factor Authentication initiated"
 #     (AbstractLoginHandler.java). The prompt cap counts twofa_initiated only.

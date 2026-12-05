@@ -83,8 +83,9 @@ frame:New Login
 #   period to answer is reported too, unknown_window next to twofa_initiated; a person is
 #   needed either way.
 #
-# REAL: a dialog, shown while the Gateway closes after IBC's STOP, for about 35 seconds until
-# the process exits (2026-11-15). For both kinds of window.
+# REAL: a dialog, shown while the Gateway closes after IBC's STOP (2026-11-15): the next IBC
+# started about 28 seconds after it opened, far longer than the grace period. For both kinds
+# of window.
 Shutdown progress
 # REAL: the frame the Gateway opens about 4.5 minutes before its daily restart and closes when
 # the restart begins; nobody answers it (IB Gateway 10.50.1j, 2026-12-05,

@@ -247,14 +247,21 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   first handler that recognises it (`TwsListener`, order in `IbcTws.java`); read the handler's
   `recogniseWindow` (dialog or frame, extra conditions) and `ibc.config.ini.tmpl` (does IBC act
   or leave the window open?) before listing a title.
-- `ibc-patterns.tsv` columns are single tabs and may be empty (an empty phase changes no
-  phase); the classifier splits each row on tabs itself, because `read` with `IFS=$'\t'` merges
-  two tabs and shifts the level into the phase. IBC echoes the label text of a dialog whose
-  title contains `Gateway` right after the `IBC:` prefix (`GatewayDialogHandler`): anchor a row on IBC's
-  own text beyond its first word (`IBC: version: [0-9]`). A phase other than `logged-in`
-  closes the API relay (`start-socat.sh`), and IBC logs `Login has completed` only when its
-  login state changes, so a line after which the session goes on working (IBC's scenario 5)
-  must change no phase.
+- `ibc-patterns.tsv` columns are single tabs, and only the phase may be empty (an empty
+  phase changes no phase; an empty level no longer defaults to `info`, the row is skipped);
+  the classifier splits each row on tabs itself, because `read` with `IFS=$'\t'` merges two
+  tabs and shifts the level into the phase. IBC echoes the label text of a dialog whose
+  title contains `Gateway` right after the `IBC:` prefix (`GatewayDialogHandler`): anchor a
+  row on IBC's own text beyond its first word, and at the end where the text allows
+  (`IBC: version: [0-9][^ ]*$`). A phase other than `logged-in` closes the API relay
+  (`start-socat.sh`), and IBC logs `Login has completed` only when its login state changes,
+  so a line after which the session goes on working (IBC's scenario 5) must change no
+  phase. When what a phase or event means changes, change every reader in the same pull
+  request: the sidecar rules, `azure/kql` (with a scenario), the runbooks, and the agent's
+  vendored table in `RocketEdge/brokersre` (the third review of 2026-12-05 found the Azure
+  rule and the runbook left behind). The loader skips a row it cannot use with a line on
+  stderr and never exits (it reads IBC's output pipe); `classify.bats` checks that the
+  shipped table loads without one.
 - `tests/container/run.sh` needs ~4 minutes: the IBC smoke test waits for the Gateway JVM.
 - JVM options: `ibcstart.sh` drops every `-D` line of `ibgateway.vmoptions` and clears
   `JAVA_TOOL_OPTIONS`; only `_JAVA_OPTIONS` reaches the Gateway JVM (`java-env.sh`). Check what
