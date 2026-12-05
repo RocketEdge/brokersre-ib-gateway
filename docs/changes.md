@@ -5,6 +5,35 @@ Next step.
 
 ## Change History
 
+### 2026-12-05 — The first real daily restart: a real fixture, and the Exit Session Setting frame is a known window
+
+- **What changed:** `known-windows.txt` lists the frame `<account id> Exit Session Setting`
+  (frames only) that the Gateway opens before its daily restart, and says why the restart's
+  `Restart in progress` dialog stays unlisted. The new fixture
+  `tests/fixtures/ibc-real-paper-daily-restart.log` is the scrubbed IBC output of the first
+  daily restart this image ran. The account id became `DUX000000`, and the per-user settings
+  directory in the autorestart path became a made-up name. `classify.bats` replays it and
+  guards its scrub. `log-contract.md` (the `daily_restart` row is now "real log"), L01, L09,
+  L10 and L12 (resolved) follow.
+- **Result:**
+  - Observed on a paper session of a local build (stable 10.50.1j) at its 11:45 PM New York
+    restart (2026-12-05 04:45 UTC): the frame opened at 04:40:30 and closed at 04:45:00 with
+    nobody answering it. The old Gateway closed its API sockets at 04:45:00.8.
+  - `daily_restart` came at 04:45:04.8 and `relay_closed` 0.25 s later. The new Gateway logged
+    in without a second factor at 04:45:10.3, and `relay_opened` came 0.84 s after that. The
+    paper soak's API client was connected again after 12.1 s.
+  - The image reported `unknown_window` (warn) for the frame, so every daily restart would raise
+    one warning, and the sidecar would notify about it.
+  - The new tests failed on the old list: 2 unknown windows in the real log instead of 1, and
+    the frame reported. They pass with the line and fail again without it. A planted id in the
+    fixture fails the scrub guard. `classify.bats` 60/60 and the whole unit suite 609/609 in
+    the image.
+- **What did NOT work / root cause:** the list was built from IBC's source and three real
+  starts. IBC 3.24.2 has no handler for this frame (only change-log comments from 2006–2007
+  mention it), and no session had run through a daily restart before, so nothing had seen it.
+- **Next step:** rebuild the soak's gateway from `main` once merged. A second-factor prompt and
+  a competing session are still unobserved (L01, L09).
+
 ### 2026-12-05 — The qualification no longer counts Docker's mount points as root writes
 
 - **What changed:** `scripts/qualify-paper.sh`'s information check `root_filesystem_writes`
