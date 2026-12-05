@@ -51,6 +51,16 @@
 | `MEM_HIGH_PCT` | `85` | 0-100 | `memory_high` threshold: working set as a share of the container memory limit. Never fires without a limit. |
 | `MEM_HIGH_FOR_S` | `600` | seconds | How long the working set must stay above `MEM_HIGH_PCT` before `memory_high`; `memory_ok` when it is no longer above. |
 | `HEALTHCHECK_API` | `port` | `port`, `handshake` | What the Docker health check requires of the API: an open port (default), or also an answer to the TWS API handshake (`api-handshake.sh`), which catches a Gateway that still accepts connections but no longer responds. The handshake takes no client id and makes no request. Opt-in until its effect on a logged-in Gateway has been observed over a real session. |
+| `RESTART_BUDGET` | `5` | count | Crash-loop breaker (ADR 0019): a start holds (phase `needs-human`, event `needs_human` with `data.reason` `restart_budget_exhausted`, no login) once this many starts before it each ended quickly (see the next two). A requested stop (`docker restart`, `docker stop`, a re-create) gives the next start a fresh budget, so `docker restart` releases a hold. `0` switches the breaker off. The record is `state/restart-budget` on the log volume; it holds times and boot ids only. |
+| `RESTART_BUDGET_WINDOW_S` | `1800` | seconds | Only starts begun within this many seconds count against `RESTART_BUDGET`. |
+| `RESTART_BUDGET_MIN_UPTIME_S` | `600` | seconds | A start that lived at least this long is not a quick failure. |
+| `LIVENESS_ACTION` | `exit` | `exit`, `none` | Liveness watchdog (ADR 0019). `exit`: while logged in, a Gateway whose API misses `LIVENESS_FAILURES` TWS API handshakes in a row (`api-handshake.sh`: no client id, no request) is ended (event `api_unresponsive`), and the container exits 75 so that its restart policy starts a new login, within `RESTART_BUDGET`. `none`: the watchdog does not run (the behaviour before ADR 0019); the health check still reports the hang. |
+| `LIVENESS_INTERVAL_S` | `30` | seconds | Time between two handshakes of the watchdog. |
+| `LIVENESS_FAILURES` | `6` | count | Failed handshakes in a row that end the Gateway (about three minutes with the defaults). |
+| `LIVENESS_GRACE_S` | `180` | seconds | Time in phase `logged-in` before the first handshake; every other phase starts the count and this grace over. |
+| `LIVENESS_TIMEOUT_S` | `5` | seconds | Timeout of one handshake. |
+| `LIVENESS_STOP_GRACE_S` | `60` | seconds | How long the watchdog waits for the Gateway to end after IBC's STOP before it sends SIGTERM. |
+| `LIVENESS_KILL_GRACE_S` | `30` | seconds | How long it then waits before SIGKILL. |
 
 `JAVA_HEAP_MB` is also a build argument of the Dockerfile (the heap written into the image,
 768 by default); the run-time variable wins.

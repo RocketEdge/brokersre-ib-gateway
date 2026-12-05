@@ -983,6 +983,8 @@ Full reference with defaults and rationale: [docs/env-vars.md](docs/env-vars.md)
 | `TWOFA_TIMEOUT_ACTION` / `RELOGIN_AFTER_TWOFA_TIMEOUT` / `TWOFA_EXIT_INTERVAL` | `restart` / `yes` / `60` | 2FA retry behaviour: re-prompt instead of giving up. |
 | `TWOFA_MAX_PROMPTS` | `0` (no limit) | After this many unanswered second-factor prompts the gateway stops asking and waits for a person (phase `needs-human`). It never answers a prompt itself. |
 | `LOGIN_LATCH` | `on` | After IBKR rejects the credentials, later starts with the same secret files do not log in again until a file is rewritten. `clear` removes the record once (for credentials passed as variables); `off` disables it. |
+| `RESTART_BUDGET` | `5` | Crash-loop breaker: after this many quick failures (starts within `RESTART_BUDGET_WINDOW_S`, 1800 s, that lived under `RESTART_BUDGET_MIN_UPTIME_S`, 600 s) the next start does not log in and waits for a person (phase `needs-human`); `docker restart` releases it. `0` turns it off. |
+| `LIVENESS_ACTION` | `exit` | Hang watchdog: a logged-in Gateway whose API misses `LIVENESS_FAILURES` (6) handshakes `LIVENESS_INTERVAL_S` (30 s) apart is ended and the container exits 75 for its restart policy. `none` turns it off. Tuning: [docs/env-vars.md](docs/env-vars.md). |
 | `SCREENSHOTS` | `no` | `yes`: save a picture of the Gateway's screen to the log volume when an unknown window stays open or the login stalls. The picture can show the username. |
 | `RELAY_MODE` | `gated` | `gated`: the relay on 4003/4004 listens only while the Gateway is logged in. `always`: it listens from container start. |
 | `JAVA_HEAP_MB` | unset (768) | Gateway heap in megabytes, set at run time; `auto` takes half of the container memory limit (768 to 4096). |
@@ -1020,8 +1022,20 @@ Full reference with defaults and rationale: [docs/env-vars.md](docs/env-vars.md)
 ## Health, phases and logs
 
 `HEALTHCHECK` is healthy only when the IBC/Gateway process is alive **and** the API port accepts a
-connection; a pending 2FA is therefore honestly unhealthy, and nothing restarts the container on
-unhealthy. The finer lifecycle lives in `/var/log/ibgateway/state/phase`:
+connection; a pending 2FA is therefore honestly unhealthy, and the health check itself acts on
+nothing.
+
+**Self-healing, bounded** ([ADR 0019](docs/adr/0019-bounded-self-healing.md)). When IBC ends and
+nobody asked for it, the container exits **75**, so every restart policy (`on-failure`
+included) starts a new login. While logged in, a watchdog ends a Gateway whose API has stopped
+answering (event `api_unresponsive`, then the same exit 75). Every start is counted: after
+`RESTART_BUDGET` (5) starts in a row that each failed within ten minutes, the next start does
+not log in and holds in phase `needs-human` (event `needs_human`, `data.reason`
+`restart_budget_exhausted`). Read the events of those starts (`ibc_exited`, `api_unresponsive`,
+`doctor_failed`), fix the cause, then `docker restart` the container: a requested stop gives
+the next start a fresh budget. A requested stop exits 0 and a failed preflight 1.
+
+The finer lifecycle lives in `/var/log/ibgateway/state/phase`:
 
 | Phase | What it means | What to do |
 |---|---|---|
@@ -1030,7 +1044,7 @@ unhealthy. The finer lifecycle lives in `/var/log/ibgateway/state/phase`:
 | `logged-in` | login completed, API available | nothing |
 | `restarting` | the daily restart | wait; clients retry |
 | `existing-session` | the username is logged in elsewhere | close the other session |
-| `needs-human` | nothing will change until a person acts (IBKR rejected the login, now or at an earlier start with the same secret files, or the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts) | fix the cause, then restart the container |
+| `needs-human` | nothing will change until a person acts (IBKR rejected the login, now or at an earlier start with the same secret files, the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts, or the restart budget is exhausted) | fix the cause, then restart the container |
 | `stopping`, `stopped`, `exited`, `test-mode` | shutting down, stopped, IBC ended, offline test | |
 
 **Events.** Every event is one JSON object on one line (`ts`, `src`, `level`, `event`, `msg`,

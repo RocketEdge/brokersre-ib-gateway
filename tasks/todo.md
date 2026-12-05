@@ -211,3 +211,14 @@
 - [x] No check keeps `CLAUDE.md` and `.github/copilot-instructions.md` identical (none found in the review of #48). Done: `tests/bats/ci/agent-contract.bats` (lint job's bats step) diffs them
 - [x] `api-handshake.bats` leaves one `sleep 30` per run behind (it ends by itself after 30 s). Done in the shared helper, not the suite: `serve` starts socat under `setsid`, `stop_servers` signals each listener's process group (never the test's own or a group below 2; fails closed when it cannot read its own)
 - [x] `relay.bats` and `start-xvfb.bats` leave stub `sleep 600` processes behind (1 and 4 per run; their stub `socat`/`Xvfb` scripts run `sleep 600 & wait`), found in the review of #49. Done (branch `fix/stub-sleep-leak`): the stand-ins wait in a builtin (`read -t 600` on a FIFO), so they have no child; a test in each suite fails when the stand-in has one
+
+## Bounded self-healing (2026-12-05, branch `feat/self-healing`, ADR 0019)
+
+- [x] Spec `docs/specs/2026-12-05-self-healing.md` (owner: H1+H2+H3, watchdog on by default)
+- [x] H2 `restart-budget.sh` + `restart-budget.bats`; H3 `liveness.sh` + `liveness.bats` (ends IBC's start script first)
+- [x] Entrypoint: exit 75, budget record/hold, watchdog start/stop; preflight check `self_healing`
+- [x] Container tests `--only self-healing` with a stand-in `ibcstart.sh` (RED 10, GREEN 16/16)
+- [x] Docs: ADR 0019, invariant 6, env-vars, log contract refinement, README, architecture, L33/L41/L42, changes
+- [ ] Lint, full unit + CI bats, full container suite on an image built with `scripts/build-image.sh`, Linux CI
+- [ ] Paper qualification of the locally built image (operator-run), then merge
+- [ ] Observe the watchdog over a multi-day paper soak (BrokerSRE `tools/paper-soak`, L41)

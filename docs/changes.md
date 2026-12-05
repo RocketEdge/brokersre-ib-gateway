@@ -5,6 +5,44 @@ Next step.
 
 ## Change History
 
+### 2026-12-05 — Bounded self-healing: exit 75, a restart budget, a liveness watchdog (ADR 0019)
+
+- **What changed:** (H1) when IBC ends and nobody asked for it, the entrypoint exits 75 instead
+  of passing IBC's status on, and `ibc_exited` carries `data` (`ibc_status`, `phase`,
+  `uptime_s`, `cause`, `exit_code`). (H2) `restart-budget.sh` records every start and end in
+  `state/restart-budget`; after `RESTART_BUDGET` (5) quick failures (within 1800 s, each under
+  600 s) the next start holds in `needs-human` (`needs_human`, `data.reason`
+  `restart_budget_exhausted`); a requested stop resets it; a failed preflight counts and, over
+  budget, holds. (H3) `liveness.sh` ends a logged-in Gateway whose API misses 6 handshakes
+  30 s apart (`api_unresponsive`), on by default (`LIVENESS_ACTION=none` switches it off).
+  Invariant 6 amended in `CLAUDE.md` and `.github/copilot-instructions.md`; the preflight gets
+  the check `self_healing`; env-vars, log contract (refinement, no new version), README,
+  architecture, L33 (partly resolved), L41, L42. `scripts/migrate-from-gnzsnz.sh` knows the 17
+  new names, so a converted file does not list them as unknown (its CI test keeps the two
+  lists in step; it caught the first version, which had changed only the doctor).
+- **Result:** unit tests: `restart-budget.bats` 21/21, `liveness.bats` 17/17, `doctor.bats`
+  179/180 (the TCP-probe test fails the same way on `main` in the local runner image, which has
+  no socat; CI has it). Container tests `--only self-healing` on a dev image (stable 10.50.1j +
+  this `rootfs/`): RED 10 failures before the entrypoint change, then 16/16 PASS: exit 75 with
+  `ibc_exited.data`; Docker restarting a crashing start exactly twice with `RESTART_BUDGET=2`,
+  then a hold, released by `docker restart` and holding again after two more; a hung stand-in
+  Gateway ended by the watchdog (exit 75, `cause` liveness, `ibc_status` 137) with exactly one
+  JVM start; `LIVENESS_ACTION=none` leaving it alone.
+- **What did NOT work / root cause:** the first design stopped only the JVM. IBC 3.24's
+  `ibcstart.sh` runs the JVM in a `while :` loop, traps TERM only to forward it, and starts a
+  new Gateway when an autorestart file exists (the Gateway leaves one after its daily
+  restart), so a killed JVM would have come back under phase `stopping`, with the entrypoint
+  waiting on a script that never ends. The watchdog now SIGKILLs the script first and the
+  entrypoint waits for the watchdog; the stand-in script relaunches its JVM like IBC's, so the
+  test fails if that order is lost. Killing the script made bash print a plain-text `Killed`
+  job notice into the container output (the container test caught it as a non-JSON line);
+  `wait` on IBC now discards its stderr, which also covers an OOM-killed JVM. In the first
+  container run two assertions passed on the old entrypoint (vacuously); they now require the
+  feature's own evidence.
+- **Next step:** a paper qualification of a locally built image; a multi-day paper soak with
+  the watchdog on (BrokerSRE `tools/paper-soak`) to observe the handshake every 30 s and any
+  real hang (L41).
+
 ### 2026-12-05 — Review of the qualification fix: a held container is not "up", Docker's stop facts, one name per run
 
 - **What changed:** five findings of an independent review of the entry below, each fixed
