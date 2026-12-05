@@ -102,18 +102,21 @@ classify() {
   [[ "$output" != *"12345"* ]]
 }
 
-@test "windows that IBC handles or that are part of a normal start are not reported" {
+@test "windows that may stay open in a normal life cycle are not reported" {
   # Without a grace period, so that the list is what is tested and not the end of the input.
   export UNKNOWN_WINDOW_GRACE_S=0
-  for title in "IBKR Gateway" "IB Gateway" "Login" "Configuration" "Second Factor Authentication" \
-    "Existing session detected" "Re-login is required" "Tip of the Day" "Shutdown progress" \
-    "Starting application..." "** no title **" "" "Password Notice" "Login Error" \
+  for title in "IBKR Gateway" "IB Gateway" "Interactive Brokers Gateway" "IBKR Trader Workstation" \
+    "Login" "New Login" "Shutdown progress" "Starting application..." "** no title **" "" \
     "Connecting to server (trying for another 19 seconds)..." \
-    "Attempt 3: connection error, will retry in 5 seconds..." \
-    "Authenticating..." "DUX000000 Trader Workstation Configuration (Simulated Trading)"; do
-    run classify "2026-11-11 23:23:02:900 IBC: detected frame entitled: ${title}; event=Opened"
-    [[ "$output" != *"unknown_window"* ]] || { echo "reported: ${title}"; false; }
+    "Attempt 3: connection error, will retry in 5 seconds" "Authenticating..."; do
+    run classify "2026-11-11 23:23:02:900 IBC: detected frame entitled: ${title}; event=Opened" \
+      '2026-11-11 23:23:09:000 IBC: version: 3.24.2'
+    [ "$output" == "ibc_version" ] || { echo "${title}: got '${output}'"; false; }
   done
+  # The one dialog of the list: the Gateway shows it until its process exits after a STOP.
+  run classify '2026-11-15 15:15:06:000 IBC: detected dialog entitled: Shutdown progress; event=Opened' \
+    '2026-11-15 15:15:38:000 IBC: version: 3.24.2'
+  [ "$output" == "ibc_version" ]
 }
 
 @test "a start-up step nobody has seen yet is not reported: its title ends with an ellipsis" {
@@ -523,14 +526,19 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
   [ "$output" == $'ibc_version\nlogin_dialog\nlogin_completed\nibc_version\nlogin_dialog\nlogin_completed\nunknown_window' ]
 }
 
-@test "REAL completed paper logins: only the paper-account warning relies on the grace period" {
-  # The title "Warning" is deliberately not on the list of known windows: a warning that IBC
-  # does not answer must be reported. Without a grace period it is the only window reported.
+@test "REAL completed paper logins: the dialogs IBC answers at once rely on the grace period" {
+  # Deliberately not on the list of known windows: the paper-account "Warning", the
+  # configuration dialog and the Gateway's "IBKR Gateway" confirmation. Each closed within the
+  # second it opened, so the grace period covers them, and one that is not answered must be
+  # reported. Without a grace period they are exactly the windows reported: two of each of the
+  # first two (one per start), one confirmation.
   REAL="${BATS_TEST_DIRNAME}/../../fixtures/ibc-real-paper-login.log"
   export UNKNOWN_WINDOW_GRACE_S=0
   run bash -c "'${BROKERSRE_LIB}/classify-ibc-log.sh' < '${REAL}' | jq -r .event | grep -c unknown_window"
-  [ "$output" == "2" ]
+  [ "$output" == "5" ]
   [ "$(grep -c 'entitled: Warning; event=Opened' "${REAL}")" == "2" ]
+  [ "$(grep -c 'dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Opened' "${REAL}")" == "2" ]
+  [ "$(grep -c 'dialog entitled: IBKR Gateway; event=Opened' "${REAL}")" == "1" ]
 }
 
 @test "REAL daily restart (10.50.1j): daily_restart, a new IBC, login dialog, login completed" {
@@ -548,13 +556,15 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
 @test "REAL daily restart: the pre-restart Exit Session Setting frame is a known window" {
   # The Gateway opens it about 4.5 minutes before its daily restart and closes it when the
   # restart begins; nobody answers it. Unlisted, it was reported every day. Without a grace
-  # period only the "Restart in progress" dialog is reported, and on purpose: in the real
-  # timeline it is gone within a second, so one still open after the grace is a stuck restart.
+  # period only two dialogs are reported, and on purpose: "Restart in progress", gone within a
+  # second in the real timeline, so one still open after the grace is a stuck restart, and the
+  # configuration dialog of the new login, which IBC closed within the second.
   REAL="${BATS_TEST_DIRNAME}/../../fixtures/ibc-real-paper-daily-restart.log"
   export UNKNOWN_WINDOW_GRACE_S=0
   run bash -c "'${BROKERSRE_LIB}/classify-ibc-log.sh' < '${REAL}' | jq -r .event | grep -c unknown_window"
-  [ "$output" == "1" ]
+  [ "$output" == "2" ]
   [ "$(grep -c 'entitled: Restart in progress; event=Opened' "${REAL}")" == "1" ]
+  [ "$(grep -c 'dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Opened' "${REAL}")" == "1" ]
   [ "$(grep -c 'Exit Session Setting (Simulated Trading); event=Opened' "${REAL}")" == "1" ]
 }
 
@@ -575,6 +585,281 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
     '2026-11-11 23:23:04:160 IBC: Re-login to session'
   [ "$output" == "relogin_required" ]
   [ "$(cat "${LOG_DIR}/state/phase")" == "login" ]
+}
+
+# IBC recognises the windows it handles by a title that CONTAINS a fixed text, without regard to
+# case (SwingUtils.titleContains), and the Gateway decorates some titles with the account id and
+# the trading mode ("DUX000000 Exit Session Setting (Simulated Trading)" in the real
+# daily-restart log). So a window IBC handles is classified from the line IBC's handler logs,
+# and the two rows that still read a title match its text anywhere in it. Each test ends its
+# input with IBC's version line, so an empty or crashed classifier cannot pass it.
+SENTINEL='2026-12-05 10:00:09:000 IBC: version: 3.24.2'
+
+@test "a second-factor or rejected-login dialog is recognised by a title that contains its text" {
+  run classify '2026-12-05 10:00:00:000 IBC: detected dialog entitled: DUX000000 Second Factor Authentication (Simulated Trading); event=Opened' "${SENTINEL}"
+  [ "$output" == $'twofa_dialog\nibc_version' ]
+  run classify '2026-12-05 10:00:00:000 IBC: detected frame entitled: DUX000000 Second Factor Authentication (Simulated Trading); event=Opened' "${SENTINEL}"
+  [ "$output" == $'twofa_dialog\nibc_version' ]
+  run classify '2026-12-05 10:00:00:000 IBC: detected dialog entitled: DUX000000 Unrecognized Username or Password (Simulated Trading); event=Opened' "${SENTINEL}"
+  [ "$output" == $'login_failed_dialog\nlogin_latch_set\nibc_version' ]
+}
+
+# ibc-existing-session-scenarios.txt holds the six messages ExistingSessionDetectedDialogHandler
+# logs (IBC 3.24.2, RocketEdge/ibc 94256a5), copied verbatim; IBC writes "(scenario" nowhere else.
+@test "a competing session is IBC's scenario line, one for each way IBC can answer the dialog" {
+  local message count=0
+  while IFS= read -r message; do
+    run classify "2026-12-05 10:00:00:001 IBC: ${message}" "${SENTINEL}"
+    [ "$output" == $'existing_session\nibc_version' ] || { echo "${message}: got '${output}'"; false; }
+    count=$((count + 1))
+  done <"${BATS_TEST_DIRNAME}/../../fixtures/ibc-existing-session-scenarios.txt"
+  [ "${count}" -eq 6 ]
+}
+
+# IBC answers with scenario 5 only while its own login state is LOGGED_IN, and keeps that
+# session: the state does not change, so no "Login has completed" follows. A phase change here
+# closed the API relay (start-socat.sh opens it in phase logged-in only) until the next login,
+# while the session went on working (review of 2026-12-05, R1).
+@test "a competing session that IBC answers by keeping this logged-in session leaves the phase logged-in" {
+  run bash -c "printf '%s\n' \
+    '2026-12-05 10:00:00:000 IBC: Login has completed' \
+    '2026-12-05 10:05:00:000 IBC: Continue this session and let the other session exit (scenario 5)' \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r '.event + \" \" + .level'"
+  [ "$output" == $'login_completed info\nexisting_session warn' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+}
+
+@test "every other answer to a competing session sets the phase existing-session" {
+  local message count=0
+  while IFS= read -r message; do
+    [[ "${message}" == *"(scenario 5)" ]] && continue
+    rm -f "${LOG_DIR}/state/phase"
+    printf '%s\n' '2026-12-05 10:00:00:000 IBC: Login has completed' "2026-12-05 10:05:00:000 IBC: ${message}" \
+      | "${BROKERSRE_LIB}/classify-ibc-log.sh" >/dev/null
+    [ "$(cat "${LOG_DIR}/state/phase")" == "existing-session" ] || { echo "${message}"; false; }
+    count=$((count + 1))
+  done <"${BATS_TEST_DIRNAME}/../../fixtures/ibc-existing-session-scenarios.txt"
+  [ "${count}" -eq 5 ]
+}
+
+# IBC echoes the label text of a Gateway dialog it has no other handler for after "IBC: "
+# (GatewayDialogHandler.java), so a row anchored only at "IBC: <word>" also matches Gateway
+# text. ibc_version sets the phase login (closing the API relay) and ends every wait for a
+# window; IBC's own line is "version: " and the version number, and nothing after it (review
+# of 2026-12-05, R5 and S-5).
+@test "Gateway text that IBC echoes and that begins with 'version' is no new IBC" {
+  run bash -c "printf '%s\n' \
+    '2026-12-05 10:00:00:000 IBC: Login has completed' \
+    '2026-12-05 10:05:00:000 IBC: version 10.51 of IBKR Gateway is available' \
+    '2026-12-05 10:05:00:500 IBC: version: 2 of the settings file is in use' \
+    '2026-12-05 10:05:01:000 IBC: version: 3.24.2' \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+  [ "$output" == $'login_completed\nibc_version' ]
+}
+
+# The table's columns are separated by single tabs and the phase may be empty. read with
+# IFS=$'\t' cannot parse that: a tab is IFS white space, so two tabs collapse into one and the
+# level moves into the phase column.
+@test "a table row with an empty phase changes no phase and keeps its level" {
+  local table="${LOG_DIR}/table.tsv"
+  printf 'probe_event\tIBC: probe$\t\twarn\nlogin_completed\tIBC: Login has completed$\tlogged-in\tinfo\n' >"${table}"
+  run bash -c "printf '%s\n' '2026-12-05 10:00:00:000 IBC: Login has completed' '2026-12-05 10:00:01:000 IBC: probe' \
+    | IBC_PATTERNS='${table}' '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r '.event + \" \" + .level'"
+  [ "$output" == $'login_completed info\nprobe_event warn' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+}
+
+# A row of the wrong shape is skipped with a warning on stderr, never trusted (review of
+# 2026-12-05, S-6). With a doubled tab the regex column was empty, and an empty regular
+# expression matches every line: every IBC line became that row's event and the phase file got
+# the regex text. The classifier is not stopped for it, because it reads IBC's output pipe; the
+# other rows still classify. The last row counts even without a final newline.
+@test "a malformed table row is skipped with a warning and the other rows still classify" {
+  local table="${LOG_DIR}/table.tsv"
+  printf '%s\n' \
+    $'probe_a\t\tIBC: probe a$\tlogin\twarn' \
+    $'probe_b\tIBC: probe b$\tbogus-phase\twarn' \
+    $'probe_c\tIBC: probe c$\t\tloud' \
+    $'probe_d\t\t\twarn' \
+    $'\tIBC: probe e$\t\twarn' \
+    $'probe_f\tIBC: probe f$\tstopped\twarn' \
+    $'probe_g\tIBC: probe (g$\t\twarn' \
+    $'probe_h\t(IBC: probe h)?\t\twarn' >"${table}"
+  printf '%s' $'login_completed\tIBC: Login has completed$\tlogged-in\tinfo' >>"${table}"
+  run bash -c "printf '%s\n' '2026-12-05 10:00:00:000 IBC: probe a' '2026-12-05 10:00:01:000 IBC: probe b' \
+    '2026-12-05 10:00:02:000 IBC: probe c' '2026-12-05 10:00:03:000 IBC: probe e' \
+    '2026-12-05 10:00:04:000 IBC: probe f' '2026-12-05 10:00:05:000 IBC: probe (g' \
+    '2026-12-05 10:00:06:000 IBC: Login has completed' \
+    | IBC_PATTERNS='${table}' '${BROKERSRE_LIB}/classify-ibc-log.sh' 2>'${LOG_DIR}/stderr' | jq -r .event"
+  [ "$output" == "login_completed" ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+  [ "$(grep -c '^classify-ibc-log: table.tsv line [1-8] skipped: ' "${LOG_DIR}/stderr")" -eq 8 ]
+  [ "$(wc -l <"${LOG_DIR}/stderr")" -eq 8 ]
+}
+
+@test "a table saved with CRLF line ends still classifies, and the level carries no carriage return" {
+  local table="${LOG_DIR}/table.tsv"
+  printf 'probe_event\tIBC: probe$\t\twarn\r\n' >"${table}"
+  run bash -c "printf '%s\n' '2026-12-05 10:00:00:000 IBC: probe' \
+    | IBC_PATTERNS='${table}' '${BROKERSRE_LIB}/classify-ibc-log.sh' 2>&1 | jq -r '.event + \" \" + .level'"
+  [ "$output" == "probe_event warn" ]
+}
+
+# The shipped table passes the loader's checks: a row the loader skips would lose its event in
+# production without a failed test, so a malformed row fails here (review of 2026-12-05, S-6).
+@test "every row of the shipped table is well formed" {
+  run bash -c "'${BROKERSRE_LIB}/classify-ibc-log.sh' </dev/null 2>&1 >/dev/null"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run awk -F'\t' '!/^#/ && NF { rows++; if (NF != 4) bad++ } END { print rows + 0, bad + 0 }' "${IBC_PATTERNS}"
+  [ "$output" == "12 0" ]
+}
+
+# The review of 2026-12-05 fed this to the title-based row: no event at all, because the title
+# is cased as IBC's own source writes it and IBC closed the dialog within the grace period.
+@test "a competing session counts whatever the dialog's title says, and an answered dialog is not reported" {
+  export UNKNOWN_WINDOW_GRACE_S=1
+  local title
+  for title in "Existing Session Detected" "DUX000000 Existing session detected (Simulated Trading)"; do
+    run bash -c "{ printf '%s\n' \
+      '2026-12-05 10:00:00:000 IBC: detected dialog entitled: ${title}; event=Opened' \
+      '2026-12-05 10:00:00:001 IBC: Continue this session and let the other session exit (scenario 5)' \
+      '2026-12-05 10:00:00:200 IBC: detected dialog entitled: ${title}; event=Closed'; sleep 2; \
+      printf '%s\n' '${SENTINEL}'; } | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    [ "$output" == $'existing_session\nibc_version' ] || { echo "${title}: got '${output}'"; false; }
+  done
+}
+
+@test "a re-login is IBC's own line, whatever the dialog's title says" {
+  local title
+  for title in "Re-login is required" "DUX000000 Re-login is required (Simulated Trading)" "Re-Login Is Required"; do
+    run classify "2026-12-05 10:00:00:000 IBC: detected dialog entitled: ${title}; event=Opened" \
+      '2026-12-05 10:00:00:005 IBC: Re-login to session' "${SENTINEL}"
+    [ "$output" == $'relogin_required\nibc_version' ] || { echo "${title}: got '${output}'"; false; }
+  done
+}
+
+# IBC logs "Re-login to session" before it looks for the button (ReloginDialogHandler); without
+# one it logs an error and the dialog stays open. Both cases log the same line, so the grace
+# period tells them apart: the dialog IBC answered closes within it, the other is still open
+# after it (review of 2026-12-05, R4: with no grace period the test proved nothing about that).
+@test "a Re-login dialog that IBC could not answer is reported as well as counted" {
+  export UNKNOWN_WINDOW_GRACE_S=1
+  local opened='2026-12-05 10:00:00:000 IBC: detected dialog entitled: Re-login is required; event=Opened'
+  local handled='2026-12-05 10:00:00:005 IBC: Re-login to session'
+  printf '%s\n' "${opened}" "${handled}" \
+    '2026-12-05 10:00:00:200 IBC: detected dialog entitled: Re-login is required; event=Closed' \
+    >"${LOG_DIR}/answered.log"
+  printf '%s\n' "${opened}" "${handled}" \
+    "2026-12-05 10:00:00:006 IBC: could not handle 'Re-login is required' dialog because the 'Re-login' button wasn't found." \
+    >"${LOG_DIR}/unanswered.log"
+  run bash -c "{ cat '${LOG_DIR}/answered.log'; sleep 2; printf '%s\n' '${SENTINEL}'; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+  [ "$output" == $'relogin_required\nibc_version' ]
+  run bash -c "{ cat '${LOG_DIR}/unanswered.log'; sleep 2; printf '%s\n' '${SENTINEL}'; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+  [ "$output" == $'relogin_required\nunknown_window\nibc_version' ]
+}
+
+@test "a second-factor window in another case is still IBC's initiated line, and reported while open" {
+  export UNKNOWN_WINDOW_GRACE_S=0
+  run classify '2026-12-05 10:00:00:000 IBC: detected dialog entitled: SECOND FACTOR AUTHENTICATION; event=Opened' \
+    '2026-12-05 10:00:00:001 IBC: Second Factor Authentication initiated' "${SENTINEL}"
+  [ "$output" == $'unknown_window\ntwofa_initiated\nibc_version' ]
+}
+
+# Windows IBC answers at once are not on the list: answered, they close within the grace period
+# like every answered dialog of the real logs; still open, IBC failed to answer them.
+ANSWERED_AT_ONCE=(
+  "dialog|Login Error"
+  "dialog|Re-login is required"
+  "dialog|Existing session detected"
+  "dialog|DUX000000 Existing session detected (Simulated Trading)"
+  "dialog|Tip of the Day"
+  "dialog|Cryptocurrency order confirmation"
+  "dialog|Order Preview"
+  "frame|NSE Compliance"
+)
+
+@test "a window IBC answers at once is reported only when it stays open" {
+  export UNKNOWN_WINDOW_GRACE_S=0
+  local entry
+  for entry in "${ANSWERED_AT_ONCE[@]}"; do
+    run classify "2026-12-05 10:00:00:000 IBC: detected ${entry%%|*} entitled: ${entry#*|}; event=Opened" "${SENTINEL}"
+    [ "$output" == $'unknown_window\nibc_version' ] || { echo "${entry}: got '${output}'"; false; }
+  done
+}
+
+@test "a window IBC answers at once is not reported when it closes within the grace period" {
+  export UNKNOWN_WINDOW_GRACE_S=1
+  local entry lines=()
+  for entry in "${ANSWERED_AT_ONCE[@]}"; do
+    lines+=("2026-12-05 10:00:00:000 IBC: detected ${entry%%|*} entitled: ${entry#*|}; event=Opened")
+    lines+=("2026-12-05 10:00:00:300 IBC: detected ${entry%%|*} entitled: ${entry#*|}; event=Closed")
+  done
+  printf '%s\n' "${lines[@]}" >"${LOG_DIR}/answered.log"
+  run bash -c "{ cat '${LOG_DIR}/answered.log'; sleep 2; printf '%s\n' '${SENTINEL}'; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+  [ "$output" == "ibc_version" ]
+}
+
+# Windows that wait for a person and that nobody answers: the Gateway's rejected-login window
+# when it is not the dialog its row reads, the password-expiry notice (this image sets
+# DismissPasswordExpiryWarning=no), a Trades frame (IBC does nothing without ShowAllTrades) and
+# the frame-only windows of IBC as dialogs.
+@test "a window that nobody answers is reported, decorated or not" {
+  export UNKNOWN_WINDOW_GRACE_S=0
+  local entry
+  for entry in "frame|Unrecognized Username or Password" \
+    "frame|DUX000000 Existing session detected (Simulated Trading)" \
+    "frame|DUX000000 Re-login is required (Simulated Trading)" \
+    "frame|Password Notice" "frame|DUX000000 Password Notice (Simulated Trading)" \
+    "frame|Trades" "dialog|NSE Compliance" "dialog|Password Notice"; do
+    run classify "2026-12-05 10:00:00:000 IBC: detected ${entry%%|*} entitled: ${entry#*|}; event=Opened" "${SENTINEL}"
+    [ "$output" == $'unknown_window\nibc_version' ] || { echo "${entry}: got '${output}'"; false; }
+  done
+}
+
+# LoginFrameHandler wants a JFrame titled exactly "Login" or "New Login". A longer title, or a
+# dialog of that title, is not IBC's login window.
+@test "a title that only resembles the login frame is reported" {
+  export UNKNOWN_WINDOW_GRACE_S=0
+  local entry
+  for entry in "dialog|Login" "dialog|New Login" "frame|DUX000000 Login (Simulated Trading)" \
+    "frame|Login required" "dialog|Order Preview - AAPL"; do
+    run classify "2026-12-05 10:00:00:000 IBC: detected ${entry%%|*} entitled: ${entry#*|}; event=Opened" "${SENTINEL}"
+    [ "$output" == $'unknown_window\nibc_version' ] || { echo "${entry}: got '${output}'"; false; }
+  done
+}
+
+# An empty title is exempt for frames only (review of 2026-12-05, S-4): the real logs show it
+# on the Gateway's main frame between title changes, never on a dialog.
+@test "a frame without a title is not reported, even with no grace period" {
+  export UNKNOWN_WINDOW_GRACE_S=0
+  run classify "2026-12-05 10:00:00:000 IBC: detected frame entitled: ; event=Opened" "${SENTINEL}"
+  [ "$output" == "ibc_version" ]
+}
+
+# The generic lines of the list are for frames (review of 2026-12-05, R2): the Gateway's own
+# windows and its start-up frame stay open as frames. Every DIALOG under such a title in the
+# real logs (a confirmation titled "IBKR Gateway", the configuration dialog) closed within a
+# second, so one still open is waiting for an answer. The code card prompt is not listed
+# either (R3): IBC's second-factor handler leaves it open without a line when it cannot select
+# a device.
+@test "a dialog under a generic Gateway title, or a code card or configuration window, is reported when it stays open" {
+  export UNKNOWN_WINDOW_GRACE_S=0
+  local entry
+  for entry in "dialog|IBKR Gateway" "dialog|IB Gateway" "dialog|Interactive Brokers Gateway" \
+    "dialog|IBKR Trader Workstation" "dialog|Connection lost - IBKR Gateway" "dialog|** no title **" \
+    "dialog|" \
+    "dialog|Connecting to server (trying for another 19 seconds)" \
+    "dialog|Attempt 3: connection error, will retry in 5 seconds" \
+    "dialog|DUX000000 Trader Workstation Configuration (Simulated Trading)" "frame|Configuration" \
+    "dialog|Security Code Card Authentication" \
+    "frame|DUX000000 Security Code Card Authentication (Simulated Trading)"; do
+    run classify "2026-12-05 10:00:00:000 IBC: detected ${entry%%|*} entitled: ${entry#*|}; event=Opened" "${SENTINEL}"
+    [ "$output" == $'unknown_window\nibc_version' ] || { echo "${entry}: got '${output}'"; false; }
+  done
 }
 
 # The four tests below come from reading IBC 3.24.2's source, not from a real log (L01): the
@@ -696,8 +981,17 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
   done
 }
 
+@test "the Re-login dialog's own reports are no event: IBC's Re-login to session line is" {
+  run bash -c "printf '%s\n' \
+    '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Re-login is required; event=Opened' \
+    '2026-11-11 23:23:04:158 IBC: detected dialog entitled: Re-login is required; event=Activated' \
+    '2026-11-11 23:23:04:160 IBC: detected dialog entitled: Re-login is required; event=Focused' \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh'"
+  [ -z "$output" ]
+}
+
 @test "a dialog that IBC reports as Opened, Activated and Focused is one event" {
-  for title in "Existing session detected" "Re-login is required" "Unrecognized Username or Password"; do
+  for title in "Unrecognized Username or Password"; do
     run bash -c "printf '%s\n' \
       '2026-11-11 23:23:04:155 IBC: detected dialog entitled: ${title}; event=Opened' \
       '2026-11-11 23:23:04:158 IBC: detected dialog entitled: ${title}; event=Activated' \

@@ -11,7 +11,11 @@
 # Contract:
 #   - patterns come from ${IBC_PATTERNS:-/etc/brokersre/ibc-patterns.tsv}
 #     (event<TAB>regex<TAB>phase<TAB>level); the first matching row wins. The message of each
-#     event is fixed text, never the matched line.
+#     event is fixed text, never the matched line. A row the classifier cannot use (not four
+#     columns, an event that is no snake_case name, an empty or invalid regular expression or
+#     one that matches an empty line, a phase the classifier does not own, a level other than
+#     info, warn or error) is skipped with one line on stderr; the classifier goes on with the
+#     other rows, because it reads IBC's output pipe and must not stop.
 #   - unknown_window: a line "detected (dialog|frame) entitled: <title>; event=Opened" that
 #     matches no row and whose title matches no line of
 #     ${IBC_KNOWN_WINDOWS:-/etc/brokersre/known-windows.txt} starts a wait of
@@ -94,13 +98,62 @@ max_waiting=32
 max_defer_cs=100
 defer_since_cs=-1
 
+# table_row_problem EVENT REGEX PHASE LEVEL TABS: print why a row of the pattern table cannot be
+# used, or nothing for a good row. TABS is the number of tab characters in the row. A bad row
+# is never trusted (review of 2026-12-05, S-6): with a doubled tab the regex column is empty,
+# and an empty regular expression matches every line, so every IBC line became that row's
+# event and the phase file got the regex text. A regex that matches an empty line matches
+# every line in the same way. The phases a row may set are the ones the classifier owns;
+# starting, stopping, stopped, exited and test-mode belong to the entrypoint and the watchdog
+# (docs/log-contract.md, "Phase file").
+table_row_problem() {
+  local event="$1" regex="$2" phase="$3" level="$4" tabs="$5" status=0
+  if [ "${tabs}" -ne 3 ]; then
+    echo "not four columns separated by single tabs"
+  elif ! [[ "${event}" =~ ^[a-z][a-z0-9_]*$ ]]; then
+    echo "the event is not a snake_case name"
+  elif [ -z "${regex}" ]; then
+    echo "the regular expression is empty"
+  elif ! [[ "${phase}" =~ ^(login|2fa-pending|logged-in|restarting|existing-session|needs-human)?$ ]]; then
+    echo "the phase is not one the classifier sets"
+  elif ! [[ "${level}" =~ ^(info|warn|error)$ ]]; then
+    echo "the level is not info, warn or error"
+  else
+    # The status of the match itself: 0 matched, 1 did not, 2 the regex does not compile.
+    # bash prints its own message for status 2; the line below says it once, in our words.
+    # shellcheck disable=SC2319
+    { [[ "" =~ ${regex} ]]; } 2>/dev/null || status=$?
+    if [ "${status}" -eq 0 ]; then
+      echo "the regular expression matches an empty line, so it matches every line"
+    elif [ "${status}" -eq 2 ]; then
+      echo "the regular expression is invalid"
+    fi
+  fi
+}
+
 events=() regexes=() phases=() levels=()
-while IFS=$'\t' read -r event regex phase level; do
-  [[ -z "${event}" || "${event}" == \#* ]] && continue
+# Columns are separated by single tabs; only the phase may be empty (no phase change).
+# read with IFS=$'\t' would merge two tabs into one, because a tab is IFS white space, and move
+# the level into the phase column; the unit separator is not white space and never occurs in
+# the table. A carriage return at the end of a row is dropped (a table saved with CRLF), and
+# the last row counts without a final newline.
+table_name="${PATTERNS_FILE##*/}"
+table_line=0
+while IFS= read -r row || [ -n "${row}" ]; do
+  table_line=$((table_line + 1))
+  row="${row%$'\r'}"
+  [[ -z "${row}" || "${row}" == \#* ]] && continue
+  tabs="${row//[^$'\t']/}"
+  IFS=$'\x1f' read -r event regex phase level <<<"${row//$'\t'/$'\x1f'}"
+  problem="$(table_row_problem "${event}" "${regex}" "${phase}" "${level}" "${#tabs}")"
+  if [ -n "${problem}" ]; then
+    echo "classify-ibc-log: ${table_name} line ${table_line} skipped: ${problem}" >&2
+    continue
+  fi
   events+=("${event}")
   regexes+=("${regex}")
   phases+=("${phase}")
-  levels+=("${level:-info}")
+  levels+=("${level}")
 done <"${PATTERNS_FILE}"
 
 # The list of known windows: the regular expression of each line, and the kind of window it
@@ -156,11 +209,14 @@ write_phase() {
   phase_write "$1" --unless-ending || true
 }
 
-# window_is_known KIND TITLE: true when the title is empty or matches a whole line of the
-# known list that applies to this kind of window (dialog or frame).
+# window_is_known KIND TITLE: true when the title matches a whole line of the known list that
+# applies to this kind of window (dialog or frame), or for a frame with an empty title. The
+# real logs show empty titles on frames only (the Gateway's main window between title
+# changes); a dialog without a title is a question nobody listed, so it waits and is reported
+# like any other (review of 2026-12-05, S-4).
 window_is_known() {
   local kind="$1" title="$2" i
-  [ -z "${title}" ] && return 0
+  [ -z "${title}" ] && [ "${kind}" = frame ] && return 0
   for i in "${!known_windows[@]}"; do
     if [ -n "${known_kinds[${i}]}" ] && [ "${known_kinds[${i}]}" != "${kind}" ]; then continue; fi
     if [[ "${title}" =~ ^(${known_windows[${i}]})$ ]]; then return 0; fi

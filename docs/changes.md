@@ -5,6 +5,174 @@ Next step.
 
 ## Change History
 
+### 2026-12-05 — Review fixes: the Azure health rule reads `existing_session`, table rows are validated, untitled dialogs are reported
+
+- **What changed:**
+  - Azure pack: the health rule (rule B) also alerts on a recent `existing_session` event, its
+    eighth condition, so scenario 5 reaches Azure while the phase stays `logged-in`. New
+    scenario `health.existing-session-kept.kql`; the Bicep alert description and the README row
+    say so.
+  - The `existing_session` runbook covers its two triggers, a login elsewhere that may come from
+    a leaked password, and the two paths that leave the phase at `existing-session` while the
+    session works (a restart is the way out).
+  - Classifier: a row of the pattern table it cannot use is skipped with one line on stderr: not
+    four columns, an event that is no snake_case name, an empty or invalid regular expression or
+    one that matches an empty line, a phase the classifier does not own, or a level other than
+    info, warn or error. A carriage return at the end of a row is dropped, and the last row
+    counts without a final newline. The classifier does not stop for a bad row: it reads IBC's
+    output pipe.
+  - An untitled dialog is reported like any other unknown dialog; the empty-title exemption is
+    for frames only.
+  - `ibc_version` requires nothing after the version number (`IBC: version: [0-9][^ ]*$`).
+  - Sidecar, still 0.3.1 and unpublished: `existing_session` is unknown before any feed line was
+    read, like the other event rules.
+  - Docs: the claim that IBC's scenario logic presumes a re-login returns to `LOGGED_IN` is
+    replaced by "the source does not say". L09 records `manual` mode, scenario 3 after a
+    re-login and scenario 5 without a button; L10 records untitled dialogs. The `Shutdown
+    progress` figure now comes from its log (the next IBC about 28 s after the dialog opened).
+- **Result:**
+  - New tests, each watched to fail first: an untitled dialog is reported; echoed text
+    `version: 2 of ...` is no new IBC; a malformed table row is skipped with a warning while the
+    other rows classify; the sidecar's `existing_session` is unknown before any feed line. Two
+    guard tests pin what already held: an untitled frame is not reported, and every row of the
+    shipped table passes the loader. A third, the CRLF table, came with its code. Mutants that
+    remove the frame exemption, the carriage-return strip or the last-line read each fail a
+    test.
+  - Azure `run.sh kql`: 28 queries passed; the new scenario fails when broken. Sidecar: 1038
+    passed, ruff, black and mypy clean.
+  - A fourth review found no correctness bug and four smaller points, all fixed: the check for a
+    regex that matches an empty line had no test (now `(IBC: probe h)?`, and a mutant that
+    disables the check fails it); bash printed its own line beside ours for an invalid regex
+    (now silenced, and the test counts every stderr line); the runbook said the other login
+    was refused and the phase stayed `logged-in`, while IBC's own notes on the sequence put a
+    re-login first; the KQL scenario's messages were raw IBC lines instead of event names.
+- **What did not work / what was learned:**
+  - The change that kept scenario 5 off the phase adapted the sidecar but not the Azure rule or
+    the runbook, which read the same phase; the third review found both. When the meaning of a
+    phase changes, every reader changes with it: the sidecar rules, `azure/kql`, the runbooks
+    and the agent's vendored table.
+  - The new table parser gave a doubled tab a meaning (an empty column) and trusted it, so one
+    stray tab made a row match every line. A format with meaningful empty columns needs a
+    validating loader.
+  - "Scenario 5 presumes a re-login returns to `LOGGED_IN`" came from reading IBC's code without
+    its history: `git blame` dates the scenario logic to 2021 and the `LOGGING_IN` state after a
+    re-login to 2022.
+- **Next step:** merge, then re-vendor the table into the agent (`RocketEdge/brokersre`). Real
+  logs still wanted (L09): a competing session against a logged-in paper gateway, and a
+  re-login followed by a competing session, to see whether IBC answers it with scenario 3 or 5.
+  A candidate row for IBC's own error when it cannot answer the existing-session dialog waits for
+  that log. A skipped table row reaches the container log only, not `events.jsonl`; an event for
+  it would add an event name to the contract, so it waits for a table that can come from
+  outside the image (today `IBC_PATTERNS` is an undocumented override, and the shipped table is
+  checked by a test).
+
+### 2026-12-05 — A competing session that IBC answers by keeping this session no longer closes the API relay; the known-window list is for frames
+
+- **What changed:**
+  - The classifier splits each row of `ibc-patterns.tsv` on single tabs. It read rows with
+    `IFS=$'\t'`, which merges two tabs, so the documented empty phase ("no phase change") had
+    never worked: the level moved into the phase column.
+  - IBC's scenario 5 (this gateway is logged in, keeps its session and tells the other one to
+    exit; the image's `ExistingSessionDetectedAction=primary`) has its own row first: the event
+    `existing_session`, level warn, no phase change. The other five scenarios still set
+    `existing-session`.
+  - `ibc_version` matches `IBC: version: [0-9]`. The synthetic fixture said `IBC: version 3.24.2`,
+    which no real log does; it now has IBC's real form.
+  - `known-windows.txt`: the generic Gateway titles, the start-up titles and `** no title **` are
+    `frame:` lines. The configuration dialog and the Security Code Card prompt are no longer
+    listed. `Shutdown progress` stays for both kinds.
+  - Sidecar 0.3.1: the `existing_session` alert also fires for 15 minutes after the event, so
+    scenario 5 still reaches the operator although the phase stays `logged-in`. The unused
+    `_phase_is` helper is gone.
+  - Docs: `log-contract.md` gains a dated correction, and its `existing_session`, `ibc_version`,
+    `relogin_required` and phase rows are updated. L01 counts twelve rows. L09 records the two
+    phase decisions that rest on IBC's source; L10 records the frame-only list, the silent
+    re-shown dialog and the sidecar's silence about `unknown_window` while logged in. The
+    sidecar README is updated, and so are both agent contracts.
+- **Result:**
+  - New tests, each watched to fail first:
+    - scenario 5 from `logged-in` keeps `logged-in`; the other five set `existing-session`;
+    - a row with an empty phase changes no phase and keeps its level;
+    - echoed Gateway text beginning `version` is no new IBC;
+    - dialogs under generic Gateway titles, the configuration dialog and the code card prompt
+      are reported when they stay open;
+    - the sidecar alerts on a fresh `existing_session` while the phase is `logged-in`.
+  - The re-login test now uses a grace period, so it shows that an answered dialog is not
+    reported and an unanswered one is.
+  - Without a grace period the real paper login now reports five answered dialogs and the daily
+    restart two; with the default grace none, as before.
+  - `classify.bats`, `login-latch.bats` and `screenshot.bats`: 120/120. Sidecar: ruff, black and
+    mypy clean, pytest 1037 passed.
+- **What did not work / what was learned:**
+  - The second review of the branch found the relay bug (R1), after the first review and my own
+    tests had passed scenario 5. The tests checked the event and never the phase it leaves.
+    IBC chooses scenario 5 only in its state `LOGGED_IN` and then changes no state, so the phase
+    `existing-session` could only be left by the next login: the relay stayed closed on a working
+    session.
+  - The root cause was older than the branch. The title-based row did the same, and the table
+    format promised an empty phase that the parser could not read. A table format that no row
+    exercises is untested; the new parser test pins it.
+  - Making scenario 5 change no phase would have silenced the sidecar's phase-only alert, so the
+    alert reads the event too.
+  - Reading `GatewayDialogHandler` showed that IBC echoes Gateway label text after the `IBC:` prefix, so a
+    row anchored on one word of IBC's text can match Gateway text.
+- **Next step:** re-vendor the merged table into the agent (`RocketEdge/brokersre`), and publish
+  sidecar 0.3.1 through `sidecar-publish.yml` on merge. A real log of a competing session against
+  a logged-in paper gateway would confirm scenario 5 and the re-login's return to `logged-in`
+  (L09).
+
+### 2026-12-05 — Windows IBC handles are classified from IBC's own lines; the known-window list holds only windows that may stay open
+
+- **What changed:**
+  - `existing_session` now matches the line IBC's existing-session handler logs for each dialog
+    it recognises (`... (scenario 1)` to `(scenario 6)`), and `relogin_required` matches IBC's
+    `Re-login to session`. Neither reads the dialog's title any more.
+  - `twofa_dialog` and `login_failed_dialog`, the two rows that still read a title, match their
+    text anywhere in it.
+  - `known-windows.txt` lists only windows that may stay open past the grace period with nobody
+    having to act: the Gateway frames, the start-up steps, the configuration dialog, `Shutdown
+    progress`, `Exit Session Setting`, the login frame (`frame:Login`, `frame:New Login`) and the
+    Security Code Card prompt.
+  - Windows IBC answers at once are no longer listed. Neither are windows that wait for a
+    person: `Password Notice`, which this image leaves open, `Trades` and a manual-mode
+    existing-session dialog.
+  - New fixture `tests/fixtures/ibc-existing-session-scenarios.txt` holds IBC's six handler
+    messages, copied verbatim. The synthetic log gains the scenario line after its
+    existing-session dialog.
+  - `log-contract.md` records this as a dated refinement and now states which changes need a new
+    version. Also updated: L09, L10 and both agent contracts.
+- **Result:**
+  - The new tests in `classify.bats` pin the exact output and end each input with IBC's version
+    line, so an empty or crashed classifier cannot pass them.
+  - Seven of them fail against the first version of this change (commit 0bece8a), each on a case
+    the review found. One example: the dialog `Existing Session Detected`, which IBC
+    answers within the grace period, gave no event.
+  - `classify.bats`, `login-latch.bats` and `screenshot.bats` pass 115/115 in the image (`soak`
+    tag, gateway `main` f344a15).
+- **What did NOT work / root cause:**
+  - The first version (0bece8a) kept reading titles. It widened the rows and the known-window
+    list to containment, because IBC matches with `SwingUtils.titleContains` and the first real
+    daily restart showed a decorated title (`DUX000000 Exit Session Setting (Simulated Trading)`).
+  - The independent review found two problems with that. First, IBC also ignores case, and its
+    own source writes `Existing Session Detected`. Such a dialog matched no row, and because IBC
+    closed it within the grace period it raised nothing at all.
+  - Second, the widened list hid windows that need a person: decorated frames that no handler
+    takes, and the password-expiry notice, which this image leaves open
+    (`DismissPasswordExpiryWarning=no`).
+  - Root cause: a title is the Gateway's text, so it cannot tell whether IBC handled the window.
+    IBC's handler lines can, and since the grace period exists (2026-11-16), a window IBC
+    answered closes before it could be reported. Listing such a window only ever hid a failure
+    to answer it.
+  - The commit's first account was also wrong: an answered decorated dialog used to raise no
+    `unknown_window`; it raised nothing.
+- **Next step:**
+  - The agent (`RocketEdge/brokersre`) already counts a re-login from `Re-login to session`. It
+    still reads the existing-session and rejected-login dialogs by exact title.
+  - In one pull request there: vendor this table, take `existing_session` from the scenario
+    lines, match the rejected-login text by containment, and delete the three entries of
+    `KNOWN_DIFFERENCES` (its L46); the agreement test fails until they are gone.
+  - Still unobserved: a real competing session or second-factor dialog (L01, L09).
+
 ### 2026-12-05 — The first real daily restart: a real fixture, and the Exit Session Setting frame is a known window
 
 - **What changed:** `known-windows.txt` lists the frame `<account id> Exit Session Setting`

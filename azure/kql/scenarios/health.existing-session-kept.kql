@@ -1,0 +1,21 @@
+// Scenario for rule B: the gateway logged in 50 minutes ago. Two minutes ago someone logged in
+// with its IBKR username elsewhere, and IBC kept this gateway's session and told the other one
+// to exit (scenario 5). The phase stays logged-in, so rule A stays silent; the event is the only
+// sign that the username was used twice: existing_session. Msg is the event name, as the
+// classifier writes it for every table row (never the raw IBC line).
+// Query: alert-health.kql
+// Expect: kept|existing_session
+let IbGwEvents_CL =
+    union
+        (print Offset = 1h, Src = "entrypoint", Level = "info", Event = "container_start"),
+        (print Offset = 50m, Src = "ibc", Level = "info", Event = "login_completed"),
+        (print Offset = 2m, Src = "ibc", Level = "warn", Event = "existing_session")
+    | sort by Offset desc
+    | project TimeGenerated = now() - Offset, Instance = "kept", Host = "ibgw-vm",
+        BootId = "eeeeeeeeeeeeeeee", Seq = tolong(row_number()), Src, Level, Event, Msg = Event;
+let IbGwMetrics_CL =
+    range Step from 0 to 20 step 1
+    | extend Offset = 10m - Step * 30s
+    | project TimeGenerated = now() - Offset, Instance = "kept", Host = "ibgw-vm",
+        BootId = "eeeeeeeeeeeeeeee", Seq = tolong(Step), Phase = "logged-in",
+        MemWorkingSetBytes = tolong(900000000), MemLimitBytes = tolong(2147483648), OomKills = tolong(0);

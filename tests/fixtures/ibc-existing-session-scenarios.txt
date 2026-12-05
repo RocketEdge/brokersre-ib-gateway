@@ -1,0 +1,6 @@
+User must choose whether to continue with this session (scenario 1)
+End this session and let the other session proceed (scenario 2)
+Don't know the type of the other session, so continue this one (scenario 3)
+Other session must be primary or primary override, so end this session and let the other one proceed (scenario 4)
+Continue this session and let the other session exit (scenario 5)
+Other session may be primary, so end this session and let the other one proceed (scenario 6)

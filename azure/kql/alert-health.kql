@@ -1,7 +1,7 @@
 // Alert rule B "health" (azure/bicep/modules/alerts.bicep, every 5 minutes).
 // Dimensions: Instance, Condition
 //
-// One rule, seven conditions (alert rules are billed per rule, so they share one). Fires per
+// One rule, eight conditions (alert rules are billed per rule, so they share one). Fires per
 // gateway instance and condition:
 //   memory_high     memory working set above 85 % of the container limit for 10 minutes
 //                   (every sample of the last 10 minutes, at least 10 samples); never fires for
@@ -14,7 +14,11 @@
 //   login_stalled   the login made no progress (event login_stalled) and has not resumed
 //                   (login_resumed) since, in the container start that is running now;
 //   needs_human     the gateway asked for a human (event needs_human) in the last 15 minutes;
-//   unknown_window  a window IBC does not know stayed open (event unknown_window) in the last 15 minutes.
+//   unknown_window  a window IBC does not know stayed open (event unknown_window) in the last 15 minutes;
+//   existing_session  another session of the gateway's IBKR username was detected (event
+//                   existing_session) in the last 15 minutes. Also when IBC kept this gateway's
+//                   logged-in session and told the other one to exit (scenario 5): the phase then
+//                   stays logged-in, so rule A (not_logged_in) never fires for it.
 // Returns one row per instance and condition; nothing during the maintenance window (the daily
 // restart logs out on purpose). The rule looks back two days (overrideQueryTimeRange) so that
 // a state reported once, hours ago, is still known.
@@ -89,6 +93,6 @@ let oom_kill =
         Detail = strcat(Kills, " OOM kill(s) in 15 min");
 union memory_high, restart_loop, oom_kill,
     unresolved("disk_low", "disk_ok"), unresolved("login_stalled", "login_resumed"),
-    recent("needs_human"), recent("unknown_window")
+    recent("needs_human"), recent("unknown_window"), recent("existing_session")
 | where not(in_maintenance)
 | project Instance, Condition, Detail
