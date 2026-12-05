@@ -128,18 +128,19 @@ can shape is echoed. The events carry no password and no username.
 | `login_failed_dialog` | error | `needs-human` | `detected dialog entitled: Unrecognized Username or Password; event=Opened` | real log, 10.50.1g |
 | `existing_session` | warn | `existing-session` | `detected dialog entitled: Existing session detected; event=Opened` | IBC source |
 | `relogin_required` | warn | `login` | `detected dialog entitled: Re-login is required; event=Opened` (IBC's own `Re-login to session` for the same dialog is not a second event) | IBC source |
-| `daily_restart` | info | `restarting` | `autorestart file found at <path>: authentication will not be required`, a line of IBC's start script without timestamp or `IBC:` prefix | IBC source |
+| `daily_restart` | info | `restarting` | `autorestart file found at <path>: authentication will not be required`, a line of IBC's start script without timestamp or `IBC:` prefix | real log, 10.50.1j (2026-12-05 UTC) |
 | `login_dialog` | info | `login` | `IBC: Login dialog WINDOW_OPENED` | real log, 10.50.1g |
 | `ibc_version` | info | `login` | `IBC: version` | real log, 10.50.1g |
-| `unknown_window` | warn | (none) | a window whose title is in neither this table nor `known-windows.txt` has stayed open for `UNKNOWN_WINDOW_GRACE_S` seconds (default 10; `0`: reported the moment it opens). What ends the wait without an event: IBC reports the window closed (of several waiting windows with one title, the newest counts as the one that closed), a new IBC starts (its `version` line: the Gateway process was replaced), or IBC's output ends. A frame whose title ends with an ellipsis is a start-up step, never unknown | real: the paper-account `Warning` that IBC accepts after every paper login is gone after 0.3 s and is not reported (`tests/fixtures/ibc-real-paper-login.log`); list from IBC source and three real starts |
+| `unknown_window` | warn | (none) | a window whose title is in neither this table nor `known-windows.txt` has stayed open for `UNKNOWN_WINDOW_GRACE_S` seconds (default 10; `0`: reported the moment it opens). What ends the wait without an event: IBC reports the window closed (of several waiting windows with one title, the newest counts as the one that closed), a new IBC starts (its `version` line: the Gateway process was replaced), or IBC's output ends. A frame whose title ends with an ellipsis is a start-up step, never unknown | real: the paper-account `Warning` that IBC accepts after every paper login is gone after 0.3 s and is not reported (`tests/fixtures/ibc-real-paper-login.log`); the frame `<account id> Exit Session Setting` that the Gateway shows for about 4.5 minutes before its daily restart is a known window (`tests/fixtures/ibc-real-paper-daily-restart.log`), its `Restart in progress` dialog deliberately is not; list from IBC source and three real starts |
 | `needs_human` | error | `needs-human` | more than `TWOFA_MAX_PROMPTS` second-factor prompts without a login (off by default) | IBC source |
 
 "Real log" means the line was seen in this image's IBC output and is covered by
 `tests/fixtures/ibc-real-failed-login.log` (a rejected login, 2026-11-11) or
-`tests/fixtures/ibc-real-paper-login.log` (two completed paper logins, 2026-11-15 UTC).
+`tests/fixtures/ibc-real-paper-login.log` (two completed paper logins, 2026-11-15 UTC) or
+`tests/fixtures/ibc-real-paper-daily-restart.log` (a scheduled daily restart of a logged-in paper
+session, 2026-12-05 UTC).
 "IBC source" means the exact text IBC 3.24.2's code logs, not yet confirmed by a real log:
-the paper login asked for no second factor, and no session has run through a daily restart
-or met a competing session yet ([limitations](limitations.md), L01). IBC reports every window as `event=Opened`, then
+the paper login asked for no second factor, and no session has met a competing session yet ([limitations](limitations.md), L01). IBC reports every window as `event=Opened`, then
 `Activated`, then `Focused`; dialog rows match `Opened` only, so one dialog is one event.
 `twofa_dialog` may never appear with Gateway 10.16 and later: according to IBC's source the
 login frame itself turns into the prompt there and only `twofa_initiated` is logged. Count

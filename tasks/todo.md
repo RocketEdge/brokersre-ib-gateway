@@ -29,7 +29,7 @@
 - [x] Classifier patterns checked against a real log (login window title, one event per dialog); real scrubbed fixture added
 - [x] VNC password out of the process list; log rotation (`rotating-append.sh`) and a restart-safe mirror
 - [x] Reference compose hardened and started as shipped by the container suite; quick start rewritten for Windows and Linux; README version table generated from `versions.json`
-- [ ] Repeat the paper login with working credentials: record a successful session, second-factor prompt, daily restart and competing session; extend the real fixtures; close L01 to L03
+- [ ] Repeat the paper login with working credentials: record a successful session, second-factor prompt, daily restart and competing session; extend the real fixtures; close L01 to L03 (successful session 2026-11-15, daily restart 2026-12-05: `tests/fixtures/ibc-real-paper-daily-restart.log`)
 - [ ] Paired change in the BrokerSRE agent: its copy of the IBC patterns carries the same two wrong assumptions (login window title, three log lines per dialog)
 - [ ] Next: log contract v2 (events and metrics on the log volume, `needs-human` phase), preflight `doctor`, relay gated on login, runtime heap
 
@@ -39,7 +39,7 @@
 - [x] Phase `needs-human` (rejected login; optional `TWOFA_MAX_PROMPTS`), `unknown_window`, entrypoint hold
 - [x] Relay gated on the login (`RELAY_MODE`); runtime heap (`JAVA_HEAP_MB`); exit on OutOfMemoryError
 - [x] Preflight `doctor` (command and at start); resource sampler (`metrics/metrics.jsonl`, last sample at shutdown)
-- [ ] Needs a real session: L09 to L13 in `docs/limitations.md` (second-factor wording, relay across a daily restart, JVM figures, memory under load)
+- [ ] Needs a real session: L09 to L13 in `docs/limitations.md` (second-factor wording, JVM figures, memory under load; the relay across a daily restart was observed 2026-12-05, L12 resolved)
 - [ ] The BrokerSRE agent must learn phase `needs-human` and the v2 events (paired change in its repository)
 
 ## Roadmap P1: qualification (2026-11-12, branch `feat/p1-canary`, stacked on `feat/p1-contract-v2`)
@@ -128,7 +128,7 @@
 - [x] Sidecar 0.2.2 (#32) reviewed independently and merged on 2026-11-16 (`cbfd49c`); the published digest sent the `resolved` in both paper scenarios (L20). The item as first written: review the sidecar 0.2.2 pull request from the branch `fix/sidecar-resolved-and-skew` when it is opened: no `resolved` followed a short stop of the gateway while a second channel (Teams) was unreachable, because the firing message's result is recorded only when every channel has finished
 - [x] `sidecar/README.md` said "Not verified against a logged-in gateway"; corrected in the sidecar 0.2.2 pull request (#32) from what L20 records, and L20 extended with what 0.2.1 showed on 2026-11-16
 - [ ] Track owed resolutions until a channel accepts them (a sidecar release after 0.3.0, L34): a `resolved` is sent once today, so a stop or kill while it is queued, or every attempt failing, loses it; also resolve or drop the episodes of a class switched off before a restart. Weigh the option the review inferred (not probed): queue resolutions and heartbeats before the state write and announcements and escalations after it, which narrows that window
-- [ ] Observe with a real paper login: a daily restart, a second-factor prompt and a competing session (L01, L02, L09, L12)
+- [ ] Observe with a real paper login: a second-factor prompt and a competing session (L01, L02, L09; the daily restart was observed 2026-12-05 and L12 resolved)
 - [ ] Decide what `tail-gateway-logs.sh` should do about `ibgateway.*.log`, a name that was not seen (L03), and correct its header (lines 4 to 7, which call the name unverified documentation) with that decision: a change under `rootfs/` rebuilds the image
 
 ## The README's examples, run as written (2026-11-16/17, branch `docs/readme-examples-checked`)

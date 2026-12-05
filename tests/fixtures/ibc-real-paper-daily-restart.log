@@ -1,0 +1,88 @@
+# REAL LOG, scrubbed: IBC 3.24.2 + IB Gateway 10.50.1j (paper), 2026-12-05 UTC: the scheduled daily restart (AutoRestartTime 11:45 PM, America/New_York) of a logged-in paper session, from the Gateway's pre-restart Exit Session Setting frame to the completed login of the restarted Gateway. Kept: the "IBC:" lines and the start script's "autorestart file found" line (the JVM command line, the IBC settings dump and the dialog structure dumps are dropped). The account id in window titles is replaced by DUX000000, a made-up id of the same shape, and the per-user settings directory in the autorestart path by a made-up 40-letter name; no credential appears in IBC output. The running IBC stamps lines in the TIME_ZONE of the container (America/New_York); the new IBC stamps its first lines in UTC, then the container's zone again.
+2026-12-04 23:40:30:871 IBC: detected frame entitled: DUX000000 Exit Session Setting (Simulated Trading); event=Activated
+2026-12-04 23:40:30:872 IBC: detected frame entitled: DUX000000 Exit Session Setting (Simulated Trading); event=Focused
+2026-12-04 23:40:30:872 IBC: detected frame entitled: DUX000000 Exit Session Setting (Simulated Trading); event=Opened
+2026-12-04 23:45:00:829 IBC: detected dialog entitled: Restart in progress; event=Opened
+2026-12-04 23:45:00:830 IBC: detected frame entitled: DUX000000 Exit Session Setting (Simulated Trading); event=Lost focus
+2026-12-04 23:45:00:830 IBC: detected frame entitled: DUX000000 Exit Session Setting (Simulated Trading); event=Deactivated
+2026-12-04 23:45:00:831 IBC: detected dialog entitled: Restart in progress; event=Activated
+2026-12-04 23:45:00:831 IBC: detected dialog entitled: Restart in progress; event=Focused
+2026-12-04 23:45:00:834 IBC: detected frame entitled: DUX000000 Exit Session Setting (Simulated Trading); event=Closed
+autorestart file found at /home/ibgateway/Jts/settings/abcdefghijklmnopabcdefghijklmnopabcdefgh/autorestart: authentication will not be required
+2026-12-05 04:45:04:988 IBC: version: 3.24.2
+2026-12-05 04:45:04:991 IBC: using default settings provider: ini file is /run/brokersre/config.ini
+2026-12-05 04:45:04:991 IBC: using default login manager: will get username and password from settings; FIX username and password (if required) from settings
+2026-12-05 04:45:04:991 IBC: using default main window manager
+2026-12-05 04:45:04:991 IBC: using default trading mode manager: constructor parameter args but trading mode not present - will be taken from settings
+2026-12-05 04:45:04:992 IBC: using default config dialog manager
+2026-12-05 04:45:04:997 IBC: CommandServer is starting with port 7462
+2026-12-05 04:45:05:010 IBC: CommandServer listening on address: 127.0.0.1 port: 7462
+2026-12-05 04:45:05:010 IBC: CommandServer started and is ready to accept commands
+2026-12-05 04:45:05:066 IBC: TWS Settings directory is: /home/ibgateway/Jts/settings
+2026-12-05 04:45:05:066 IBC: Re-starting session
+2026-12-05 04:45:05:069 IBC: Ensuring /home/ibgateway/Jts/settings/jts.ini contains required minimal lines
+2026-12-05 04:45:05:070 IBC: Found setting: [Logon]/s3store=true
+2026-12-05 04:45:05:070 IBC: Found setting: [Logon]/Locale=en
+2026-12-05 04:45:05:070 IBC: Found setting: [Logon]/displayedproxymsg=1
+2026-12-05 04:45:05:070 IBC: Found setting: [Logon]/UseSSL=true
+2026-12-05 04:45:05:070 IBC: Found setting: [IBGateway]/ApiOnly=true
+2026-12-05 04:45:05:071 IBC: Found setting: [IBGateway]/TrustedIPs=127.0.0.1
+2026-12-05 04:45:05:071 IBC: Confirmed /home/ibgateway/Jts/settings/jts.ini contains required minimal lines
+2026-12-05 04:45:05:071 IBC: Starting Gateway
+2026-12-04 23:45:06:499 IBC: Getting config dialog
+2026-12-04 23:45:06:499 IBC: Getting config dialog
+2026-12-04 23:45:06:499 IBC: Creating config dialog future
+2026-12-04 23:45:06:499 IBC: Getting config dialog
+2026-12-04 23:45:06:501 IBC: Getting main window
+2026-12-04 23:45:06:501 IBC: Waiting for config dialog future to complete
+2026-12-04 23:45:06:501 IBC: Creating main window future
+2026-12-04 23:45:06:501 IBC: Waiting for config dialog future to complete
+2026-12-04 23:45:07:635 IBC: detected frame entitled: IBKR Gateway; event=Activated
+2026-12-04 23:45:07:637 IBC: detected frame entitled: IBKR Gateway; event=Focused
+2026-12-04 23:45:07:638 IBC: detected frame entitled: IBKR Gateway; event=Opened
+2026-12-04 23:45:07:638 IBC: Found Gateway main window
+2026-12-04 23:45:07:638 IBC: detected frame entitled: IBKR Gateway; event=Lost focus
+2026-12-04 23:45:07:638 IBC: Got main window from future
+2026-12-04 23:45:07:638 IBC: detected frame entitled: IBKR Gateway; event=Deactivated
+2026-12-04 23:45:07:639 IBC: detected frame entitled: IBKR Gateway; event=Activated
+2026-12-04 23:45:07:638 IBC: Invoking config dialog menu
+2026-12-04 23:45:07:641 IBC: detected frame entitled: IBKR Gateway; event=Focused
+2026-12-04 23:45:07:641 IBC: detected frame entitled: IBKR Gateway; event=Opened
+2026-12-04 23:45:07:642 IBC: Login dialog WINDOW_OPENED: LoginState is LOGGED_OUT
+2026-12-04 23:45:07:690 IBC: detected frame entitled: IBKR Gateway; event=Lost focus
+2026-12-04 23:45:07:691 IBC: detected frame entitled: IBKR Gateway; event=Deactivated
+2026-12-04 23:45:07:691 IBC: detected frame entitled: Authenticating...; event=Opened
+2026-12-04 23:45:07:691 IBC: detected frame entitled: Authenticating...; event=Activated
+2026-12-04 23:45:07:691 IBC: detected frame entitled: Authenticating...; event=Focused
+2026-12-04 23:45:10:280 IBC: detected frame entitled: Starting application...; event=Lost focus
+2026-12-04 23:45:10:280 IBC: detected frame entitled: Starting application...; event=Closed
+2026-12-04 23:45:10:280 IBC: Login has completed
+2026-12-04 23:45:10:310 IBC: detected dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Opened
+2026-12-04 23:45:10:310 IBC: detected frame entitled: Starting application...; event=Deactivated
+2026-12-04 23:45:10:310 IBC: Got config dialog from future
+2026-12-04 23:45:10:310 IBC: detected dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Activated
+2026-12-04 23:45:10:310 IBC: Got config dialog from future
+2026-12-04 23:45:10:310 IBC: Got config dialog from future
+2026-12-04 23:45:10:311 IBC: detected dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Focused
+2026-12-04 23:45:10:323 IBC: detected dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Lost focus
+2026-12-04 23:45:10:323 IBC: detected dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Deactivated
+2026-12-04 23:45:10:323 IBC: detected dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Activated
+2026-12-04 23:45:10:323 IBC: detected dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Focused
+2026-12-04 23:45:10:324 IBC: Setting ReadOnlyApi
+2026-12-04 23:45:10:436 IBC: Read-Only API checkbox is already set to: false
+2026-12-04 23:45:10:446 IBC: 'Bypass Order Precautions for API Orders' is already selected
+2026-12-04 23:45:10:447 IBC: 'Bypass Bond warning for API Orders.' is already selected
+2026-12-04 23:45:10:447 IBC: 'Bypass negative yield to worst confirmation for API Orders.' is already selected
+2026-12-04 23:45:10:447 IBC: 'Bypass Called Bond warning for API Orders' is already selected
+2026-12-04 23:45:10:447 IBC: 'Bypass "same action pair trade" warning for API orders.' is already selected
+2026-12-04 23:45:10:447 IBC: 'Bypass price-based volatility risk warning for API Orders.' is already selected
+2026-12-04 23:45:10:447 IBC: Checkbox 'Bypass US Stocks market data in shares warning for API Orders' not found
+2026-12-04 23:45:10:447 IBC: 'Bypass Redirect Order warning for Stock API Orders' is already selected
+2026-12-04 23:45:10:447 IBC: 'Bypass No Overfill Protection precaution for destinations where implied natively.' is already selected
+2026-12-04 23:45:10:447 IBC: Setting Auto restart time
+2026-12-04 23:45:10:468 IBC: Auto restart time already set to 11:45 PM
+2026-12-04 23:45:10:486 IBC: Configuration tasks completed
+2026-12-04 23:45:10:486 IBC: Click button: OK
+2026-12-04 23:45:10:565 IBC: detected dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Lost focus
+2026-12-04 23:45:10:565 IBC: detected dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Deactivated
+2026-12-04 23:45:10:565 IBC: detected dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Closed

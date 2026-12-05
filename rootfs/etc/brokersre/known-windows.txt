@@ -14,6 +14,9 @@
 # Deliberately NOT listed: "Warning". Every paper login opens a dialog with that title (this is
 # not a brokerage account) and IBC accepts it at once, but the title says nothing about the
 # content. The grace period covers the one IBC answers; a warning nobody answers is reported.
+# Nor "Restart in progress": the Gateway's dialog of its daily restart (REAL, 10.50.1j,
+# tests/fixtures/ibc-real-paper-daily-restart.log) is gone within a second, when the Gateway
+# exits and a new IBC starts; one still open after the grace period is a restart that hangs.
 #
 # REAL: the Gateway window (the login window, the main window and a confirmation dialog share
 # the title)
@@ -52,6 +55,12 @@ Unrecognized Username or Password
 .*Configuration.*
 # REAL: shown while the Gateway closes after IBC's STOP
 Shutdown progress
+# REAL: the frame the Gateway opens about 4.5 minutes before its daily restart and closes when
+# the restart begins; nobody answers it (IB Gateway 10.50.1j, 2026-12-05,
+# tests/fixtures/ibc-real-paper-daily-restart.log). Its title starts with the account id
+# ("<account id> Exit Session Setting (Simulated Trading)" on a paper account). IBC 3.24.2 has
+# no handler for it. Frames only, the kind seen: a DIALOG of that title may want an answer.
+frame:.*Exit Session Setting.*
 # IBC: confirmation dialogs it opens or dismisses
 Tip of the Day
 NSE Compliance
