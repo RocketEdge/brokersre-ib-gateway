@@ -412,6 +412,8 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   API through the relay (`GATEWAY_HOST`, 4004/4003), never the loopback port, and cannot use
   the IBC command server. A new gateway event that puts the gateway into `needs-human` needs
   its cause added to `notify/rules.py`, or the alert says only that the phase is `needs-human`.
+  A cause read from an event's `data` also needs its key allow-listed in `EVENT_DATA_WORDS`
+  or `EVENT_DATA_COUNTS` (`model/events.py`): the parser drops every other `data` key.
 - The sidecar's Python version is written in seven places that change together:
   `requires-python`, the black target, the ruff target and mypy's `python_version` in
   `sidecar/pyproject.toml`, `sidecar/.python-version`, the `FROM python:<minor>-slim@<digest>`
@@ -585,8 +587,8 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   (info), a failed or overdue write `notify_queued_unsaved` (warning). The
   state is saved again after the shutdown flush (`Notifier.save_on_stop`; compose gives
   the sidecar `stop_grace_period: 20s`). A `resolved` is sent once and not tracked: a
-  stop or kill while it is queued, or every attempt failing, loses it (L34, planned for
-  0.2.3). A change to the ladder state bumps `notifier-state.vN` and keeps reading the
+  stop or kill while it is queued, or every attempt failing, loses it (L34, planned for a
+  release after 0.3.0). A change to the ladder state bumps `notifier-state.vN` and keeps reading the
   previous version.
 - Sidecar `clock_skew`: IBKR's time request is whole seconds and IBKR documents neither
   truncation nor rounding. `skew_exceeds` counts a reading only when it is beyond the limit

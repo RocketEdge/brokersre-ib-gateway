@@ -164,9 +164,9 @@ def _order(event: GatewayEvent) -> tuple[datetime, int]:
 def _watchdog_tripped(gateway: GatewaySnapshot) -> bool:
     """Report whether the image's liveness watchdog is ending this boot's Gateway (ADR 0019).
 
-    The watchdog acts only on a logged-in Gateway and always ends the container: it emits
-    ``api_unresponsive``, then writes the phase ``stopping`` (for up to about 95 s), then
-    ``exited``, and the container exits 75. So an ``api_unresponsive`` of the current boot
+    The watchdog acts only on a logged-in Gateway and always ends the container: it writes
+    the phase ``stopping`` (only over ``logged-in``, for up to about 95 s), then emits
+    ``api_unresponsive``; the phase then becomes ``exited`` and the container exits 75. So an ``api_unresponsive`` of the current boot
     means this boot is being ended without a request, unless a ``shutdown_requested`` came
     after it (a person stopped the container during the trip: that is a requested stop).
     An ``api_unresponsive`` of an earlier boot says nothing about this one.
@@ -358,7 +358,7 @@ class RuleEngine:
         """Active while the gateway is down because a shutdown was requested.
 
         Only a requested stop writes ``stopped``. ``stopping`` is written by a requested stop
-        right after ``shutdown_requested`` and by the image's liveness watchdog right after
+        right after ``shutdown_requested`` and by the image's liveness watchdog right before
         ``api_unresponsive`` (ADR 0019), so in ``stopping`` the event of this boot decides:
         the watchdog's trip is ``gateway_exited`` (inactive here), a ``shutdown_requested``
         makes this active, and without either the verdict is unknown. The feed is read

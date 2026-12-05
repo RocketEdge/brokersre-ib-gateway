@@ -250,6 +250,8 @@ sees:
 |---|---|---|
 | Stopped on request (`docker stop`, compose down) | event `shutdown_requested`, phase `stopping` then `stopped` | `gateway_stopped` (info) within seconds |
 | IBC ends on its own | phase `exited` | `gateway_exited` (critical) within seconds |
+| The image's liveness watchdog ends a logged-in Gateway whose API stopped answering ([ADR 0019](adr/0019-bounded-self-healing.md)) | phase `stopping`, event `api_unresponsive`, phase `exited`, then a new boot id | `gateway_exited` (critical) from the event on, through the restart and its 15-minute hold, as one episode; never `gateway_stopped` |
+| The image's restart budget holds a start after quick failures in a row (ADR 0019) | event `needs_human` with `data.reason` `restart_budget_exhausted`, phase `needs-human` | `needs_human` (critical) naming the budget and its counts, and that `docker restart` releases it once the cause is fixed |
 | Killed (out of memory, `docker kill`, host crash) and not back | the phase file keeps its last value; no feed line; no API answer | `gateway_silent` after 5 minutes, and `api_unhealthy` after 5 minutes when it was logged in |
 | Killed and restarted | a new boot id without `shutdown_requested` in the previous boot | `gateway_exited` (critical) as soon as the new boot writes, held for 15 minutes; `restart_storm` at 3 starts in 30 minutes |
 | The Gateway process restarts inside the container (IBC's daily restart) | phase `restarting`, same boot id | nothing; the probe reconnects after the login |
