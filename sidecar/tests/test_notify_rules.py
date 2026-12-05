@@ -320,6 +320,7 @@ def test_event_conditions_are_undecidable_before_any_feed_line_was_read() -> Non
     assert states[AlertClass.LOGIN_FAILED] is UNKNOWN
     assert states[AlertClass.UNKNOWN_WINDOW] is UNKNOWN
     assert states[AlertClass.GATEWAY_SILENT] is UNKNOWN
+    assert states[AlertClass.EXISTING_SESSION] is UNKNOWN
 
 
 @pytest.mark.parametrize(

@@ -382,6 +382,17 @@ class RuleEngine:
         ``existing_session`` event is the only sign that someone else used the username. So a
         recent event is active too, for ``event_hold_s`` like any point event.
 
+        Before any feed line was read the event half is undecidable, so the verdict is
+        unknown unless the phase alone makes it active, as for the sibling event rules
+        (``_login_failed``, ``_unknown_window``).
+
+        Two paths leave the phase at ``existing-session`` while this gateway's session works,
+        because IBC's login state never left logged-in and no ``Login has completed``
+        follows (image ``docs/limitations.md``, L09): ``manual`` mode, in which a person kept
+        this session (IBC logs scenario 1 in every login state), and scenario 3 after a
+        re-login, if IBC is still in its logging-in state then (inferred from IBC's source).
+        The alert stays active there until the next login, which is what the runbook asks for.
+
         Args:
             gateway: The snapshot whose phase and ``last_events`` are read.
             known: Whether the phase file gave a known phase.
@@ -389,7 +400,9 @@ class RuleEngine:
         """
         if known and gateway.phase == Phase.EXISTING_SESSION:
             return Evaluation(_ACTIVE, f"gateway phase is {Phase.EXISTING_SESSION.value}")
-        if gateway.feeds_seen and self._fresh(gateway, "existing_session", now):
+        if not gateway.feeds_seen:
+            return _UNKNOWN
+        if self._fresh(gateway, "existing_session", now):
             return Evaluation(_ACTIVE, "the gateway reported another session of this IBKR username")
         return _INACTIVE if known else _UNKNOWN
 
