@@ -81,7 +81,7 @@ The essential part of [`compose/docker-compose.sidecar.yml`](../compose/docker-c
 ```yaml
 services:
   sidecar:
-    image: ghcr.io/rocketedge/brokersre-ib-gateway-sidecar:0.3.0   # pin by digest in production
+    image: ghcr.io/rocketedge/brokersre-ib-gateway-sidecar:0.3.1   # pin by digest in production
     restart: unless-stopped
     stop_grace_period: 20s   # stopping takes up to 13 s; Docker's default is 10 s
     read_only: true
