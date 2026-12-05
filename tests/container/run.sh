@@ -3,18 +3,21 @@
 # Container-level tests: run against a built image with the Docker CLI, no IBKR credentials,
 # never contacting IBKR's login servers (the IBC smoke test runs with --network none).
 #
-# Usage: IMAGE=brokersre-ib-gateway:stable tests/container/run.sh [--only ibc-smoke]   (the image scripts/build-image.sh built)
+# Usage: IMAGE=brokersre-ib-gateway:stable tests/container/run.sh [--only ibc-smoke|self-healing]   (the image scripts/build-image.sh built)
 #   --only ibc-smoke   run the IBC smoke test alone (no network, IBC starts, the command server
 #                      answers, STOP ends the Gateway tidily): the check scripts/build-image.sh
 #                      and .ps1 run after a build. It needs only the Docker CLI and no host path
 #                      (its secrets are in a volume), so it also runs inside a container that
 #                      reaches the daemon through its socket.
+#   --only self-healing  run the self-healing tests alone (ADR 0019: exit 75, restart budget,
+#                      liveness watchdog), with a stand-in for IBC's start script; no Gateway
+#                      starts. They bind-mount tests/container/ibc-stub from the host.
 # Exit code: 0 when every test passed, 2 on a usage error. Each test prints PASS/FAIL with its
 # reason.
 set -uo pipefail
 
 usage() {
-  echo "usage: IMAGE=<image> $0 [--only ibc-smoke]" >&2
+  echo "usage: IMAGE=<image> $0 [--only ibc-smoke|self-healing]" >&2
   exit 2
 }
 only=""
@@ -23,7 +26,7 @@ case "$#:${1:-}" in
   2:--only) only="$2" ;;
   *) usage ;;
 esac
-case "${only}" in "" | ibc-smoke) ;; *) usage ;; esac
+case "${only}" in "" | ibc-smoke | self-healing) ;; *) usage ;; esac
 
 # quiet_grep <grep arguments...>: grep that says only yes or no, reading ALL of its input.
 # Not `grep -q`: under pipefail a quiet grep exits at its first match, the writer in front of
@@ -155,6 +158,143 @@ ibc_smoke() {
   fi
 }
 
+# events_match JQ-FILTER: true when the events ibgw-test printed (every start of it, oldest
+# first) satisfy the filter, applied with the image's jq to the array of events.
+events_match() { docker logs ibgw-test 2>&1 | docker run --rm -i --entrypoint jq "${IMAGE}" -es "$1" >/dev/null 2>&1; }
+# container_ended: true once ibgw-test exists and is not running.
+container_ended() { [ "$(docker inspect -f '{{.State.Running}}' ibgw-test 2>/dev/null)" = "false" ]; }
+# exit_code: the exit code of ibgw-test's last run.
+exit_code() { docker inspect -f '{{.State.ExitCode}}' ibgw-test 2>/dev/null; }
+# logs_volume_cat PATH: print a file of the volume ibgw-test-logs (relative to the log dir),
+# also when no container uses the volume.
+logs_volume_cat() { docker run --rm -v ibgw-test-logs:/l --entrypoint cat "${IMAGE}" "/l/$1" 2>/dev/null; }
+# event_lines NAME: the event lines named NAME, for a failure message.
+event_lines() { docker logs ibgw-test 2>&1 | grep "\"event\":\"$1\"" | cut -c1-400; }
+
+# self_healing: the bounded self-healing of ADR 0019, offline. A stand-in for IBC's start script
+# (tests/container/ibc-stub, mounted as IBC_PATH) plays the three failures the image heals: IBC
+# ending on its own after a login (H1: exit 75, so any restart policy starts a new login), a
+# start that fails every time (H2: the restart budget holds the container for a person) and a
+# hung Gateway (H3: the watchdog ends it). No Gateway starts, and --network none keeps IBKR out
+# of reach even if a check went wrong. Called by the full suite and by `--only self-healing`.
+self_healing() {
+  echo "== self-healing (offline, --network none, a stand-in for IBC's start script; ADR 0019) =="
+  local stub_dir host_stub restarts
+  local -a stub
+  stub_dir="$(cd "$(dirname "$0")/ibc-stub" && pwd)"
+  host_stub="${stub_dir}"
+  if command -v cygpath >/dev/null 2>&1; then host_stub="$(cygpath -m "${stub_dir}")"; fi
+  stub=(--network none -e IBC_PATH=/opt/ibc-stub -v "${host_stub}:/opt/ibc-stub:ro" -v ibgw-test-logs:/var/log/ibgateway)
+
+  # H1. IBC ends with status 0 two seconds after a login nobody asked to end.
+  docker rm -f ibgw-test >/dev/null 2>&1 || true
+  docker volume rm ibgw-test-logs >/dev/null 2>&1 || true
+  run_container "${stub[@]}" -e STUB_MODE=exit-after-login
+  if wait_for 90 container_ended && [ "$(exit_code)" = "75" ] \
+    && events_match 'map(select(.event == "ibc_exited")) | length == 1 and .[0].level == "warn"
+        and .[0].data.ibc_status == "0" and .[0].data.cause == "ibc" and .[0].data.phase == "logged-in"
+        and .[0].data.exit_code == "75" and (.[0].data.uptime_s | test("^[0-9]+$"))'; then
+    pass "H1: IBC ending on its own after a login ends the container with 75 (ibc_exited: status, cause, phase, uptime)"
+  else
+    fail "H1 exit 75" "exit=$(exit_code) ibc_exited: $(event_lines ibc_exited)"
+  fi
+  if [ "$(logs_volume_cat state/phase)" = "exited" ]; then pass "H1: the phase is exited"; else fail "H1 phase" "phase is $(logs_volume_cat state/phase)"; fi
+  if logs_volume_cat state/restart-budget | grep -Eq '^v1 start [0-9]+ [0-9a-f]{16}$' \
+    && logs_volume_cat state/restart-budget | grep -Eq '^v1 end [0-9]+ [0-9a-f]{16} ibc$'; then
+    pass "H1: the restart budget recorded the start and its unrequested end"
+  else
+    fail "H1 budget record" "$(logs_volume_cat state/restart-budget | tr '\n' '|')"
+  fi
+
+  # H2. Every start fails at once; Docker restarts it (on-failure); RESTART_BUDGET=2.
+  docker rm -f ibgw-test >/dev/null 2>&1 || true
+  docker volume rm ibgw-test-logs >/dev/null 2>&1 || true
+  run_container "${stub[@]}" -e STUB_MODE=crash -e RESTART_BUDGET=2 --restart on-failure:10
+  if wait_for 120 events_match 'any(.event == "needs_human" and .data.reason == "restart_budget_exhausted")'; then
+    pass "H2: after RESTART_BUDGET quick failures the next start holds (needs_human, reason restart_budget_exhausted)"
+  else
+    fail "H2 hold" "restarts=$(docker inspect -f '{{.RestartCount}}' ibgw-test 2>/dev/null) needs_human: $(event_lines needs_human)"
+  fi
+  if events_match '(map(select(.event == "needs_human" and .data.reason == "restart_budget_exhausted")) | .[0]) as $h
+        | $h.level == "error" and $h.data.quick_failures == "2" and $h.data.budget == "2"
+          and $h.data.window_s == "1800" and $h.data.min_uptime_s == "600"
+          and (map(select(.event == "ibc_starting")) | length) == 2
+          and (map(select(.event == "ibc_starting" and .boot_id == $h.boot_id)) | length) == 0'; then
+    pass "H2: two starts tried IBC, the held start did not (and the event names the budget)"
+  else
+    fail "H2 events" "ibc_starting: $(event_lines ibc_starting | wc -l) needs_human: $(event_lines needs_human)"
+  fi
+  sleep 5
+  restarts="$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' ibgw-test 2>/dev/null)"
+  if [ "${restarts}" = "true 2" ]; then pass "H2: the held container stays up; Docker restarted it exactly twice"; else fail "H2 restarts" "running/restarts: ${restarts}"; fi
+  if in_container 'test "$(cat /var/log/ibgateway/state/phase)" = needs-human && ! TRADING_MODE=paper /usr/local/lib/brokersre/healthcheck.sh >/dev/null 2>&1'; then
+    pass "H2: held start: phase needs-human, unhealthy"
+  else
+    fail "H2 phase" "phase $(in_container 'cat /var/log/ibgateway/state/phase' 2>/dev/null)"
+  fi
+  if docker logs ibgw-test 2>&1 | quiet_grep -e dummyuser -e dummypassword; then fail "H2 secrecy" "a credential appears in the events"; else pass "H2: no credential in the events"; fi
+  # A person restarts the container: a requested stop gives the next start a fresh budget, and
+  # the same failure is then held again after two more quick failures.
+  docker restart -t 30 ibgw-test >/dev/null 2>&1
+  if wait_for 120 events_match '(map(.event == "needs_human" and .data.reason == "restart_budget_exhausted") | index(true)) as $h
+        | $h != null and ([.[$h:][] | select(.event == "ibc_starting")] | length) >= 1'; then
+    pass "H2: docker restart releases the hold (a start after the hold tries IBC again)"
+  else
+    fail "H2 release" "ibc_starting: $(event_lines ibc_starting | wc -l)"
+  fi
+  if logs_volume_cat state/restart-budget | grep -Eq '^v1 end [0-9]+ [0-9a-f]{16} requested$'; then pass "H2: the restart was recorded as a requested end"; else fail "H2 requested" "$(logs_volume_cat state/restart-budget | tr '\n' '|')"; fi
+  if wait_for 120 events_match '(map(select(.event == "needs_human" and .data.reason == "restart_budget_exhausted")) | length) == 2'; then
+    pass "H2: after the release the budget counts afresh and holds again"
+  else
+    fail "H2 second hold" "needs_human: $(event_lines needs_human | wc -l)"
+  fi
+
+  # H3. A logged-in Gateway whose API never answers; the stand-in starts a new JVM whenever the
+  # last one ends (as IBC's script does with an autorestart file), so the watchdog must end the
+  # script first. Short settings: probe every second, two failures, two seconds per stop step.
+  local -a fast=(-e LIVENESS_GRACE_S=0 -e LIVENESS_INTERVAL_S=1 -e LIVENESS_FAILURES=2 -e LIVENESS_STOP_GRACE_S=2 -e LIVENESS_KILL_GRACE_S=2)
+  docker rm -f ibgw-test >/dev/null 2>&1 || true
+  docker volume rm ibgw-test-logs >/dev/null 2>&1 || true
+  run_container "${stub[@]}" -e STUB_MODE=hang "${fast[@]}"
+  if wait_for 90 container_ended && [ "$(exit_code)" = "75" ] \
+    && events_match '(map(select(.event == "api_unresponsive")) | .[0]) as $a | (map(select(.event == "ibc_exited")) | .[0]) as $x
+        | (map(select(.event == "api_unresponsive")) | length) == 1 and $a.src == "healthcheck" and $a.level == "error"
+          and $a.data.failures == "2" and $a.data.interval_s == "1" and $a.data.port == "4002"
+          and $x.data.cause == "liveness" and $x.data.ibc_status == "137" and $x.data.exit_code == "75" and $a.seq < $x.seq'; then
+    pass "H3: a hung Gateway is ended by the watchdog (api_unresponsive, then ibc_exited cause liveness, exit 75)"
+  else
+    fail "H3 watchdog" "exit=$(exit_code) running=$(docker inspect -f '{{.State.Running}}' ibgw-test 2>/dev/null) api_unresponsive: $(event_lines api_unresponsive) ibc_exited: $(event_lines ibc_exited)"
+  fi
+  if container_ended && [ "$(logs_volume_cat stub-jvm-starts | wc -l | tr -d ' ')" = "1" ]; then
+    pass "H3: IBC's start script was ended first, so no new Gateway started"
+  else
+    fail "H3 relaunch" "the stand-in JVM started $(logs_volume_cat stub-jvm-starts | wc -l | tr -d ' ') times"
+  fi
+  if logs_volume_cat state/restart-budget | grep -Eq '^v1 end [0-9]+ [0-9a-f]{16} liveness$'; then pass "H3: the budget recorded the end as liveness"; else fail "H3 budget record" "$(logs_volume_cat state/restart-budget | tr '\n' '|')"; fi
+  # Killing IBC's start script must not leave bash's plain-text job notice ("Killed") in the
+  # container's output, which carries JSON events only.
+  if [ -z "$(docker logs ibgw-test 2>&1 | grep -v '^{' | head -3)" ]; then
+    pass "H3: the container's output is JSON events only (no shell job notice)"
+  else
+    fail "H3 output" "non-JSON lines: $(docker logs ibgw-test 2>&1 | grep -v '^{' | head -3 | cut -c1-200)"
+  fi
+
+  # LIVENESS_ACTION=none: the same hung Gateway is left alone (the behaviour before ADR 0019).
+  docker rm -f ibgw-test >/dev/null 2>&1 || true
+  docker volume rm ibgw-test-logs >/dev/null 2>&1 || true
+  run_container "${stub[@]}" -e STUB_MODE=hang -e LIVENESS_ACTION=none "${fast[@]}"
+  if wait_for 30 in_container 'test "$(cat /var/log/ibgateway/state/phase)" = logged-in'; then sleep 10; fi
+  if [ "$(docker inspect -f '{{.State.Running}}' ibgw-test 2>/dev/null)" = "true" ] \
+    && in_container 'test "$(cat /var/log/ibgateway/state/phase)" = logged-in' \
+    && ! docker logs ibgw-test 2>&1 | quiet_grep '"event":"api_unresponsive"'; then
+    pass "H3: LIVENESS_ACTION=none leaves a hung Gateway running (no api_unresponsive)"
+  else
+    fail "H3 none" "running=$(docker inspect -f '{{.State.Running}}' ibgw-test 2>/dev/null) phase=$(in_container 'cat /var/log/ibgateway/state/phase' 2>/dev/null)"
+  fi
+  docker rm -f ibgw-test >/dev/null 2>&1 || true
+  docker volume rm ibgw-test-logs >/dev/null 2>&1 || true
+}
+
 # finish: print the verdict and exit 0 when no test failed, 1 otherwise.
 finish() {
   echo
@@ -168,6 +308,10 @@ finish() {
 
 if [ "${only}" = ibc-smoke ]; then
   ibc_smoke
+  finish
+fi
+if [ "${only}" = self-healing ]; then
+  self_healing
   finish
 fi
 
@@ -549,6 +693,8 @@ if wait_for "${SMOKE_TIMEOUT}" gateway_jvm_running; then pass "after the release
 if in_container 'test ! -e /var/log/ibgateway/state/login-rejected'; then pass "after the release the record is gone"; else fail "latch release" "the record is still there"; fi
 docker rm -f ibgw-test >/dev/null 2>&1 || true
 docker volume rm ibgw-test-logs >/dev/null 2>&1 || true
+
+self_healing
 
 echo "== reference compose (compose/docker-compose.example.yml) =="
 # The example is what users copy, so it is tested as shipped: its hardening settings are

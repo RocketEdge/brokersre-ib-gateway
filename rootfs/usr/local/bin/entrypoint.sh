@@ -31,8 +31,14 @@ source "${BROKERSRE_LIB}/java-env.sh"
 source "${BROKERSRE_LIB}/start-ibc.sh"
 # shellcheck source=/dev/null
 source "${BROKERSRE_LIB}/login-latch.sh"
+# shellcheck source=/dev/null
+source "${BROKERSRE_LIB}/restart-budget.sh"
 
-IBC_PID="" XVFB_PID="" VNC_PID="" SOCAT_PID="" TAIL_PID="" SAMPLER_PID=""
+IBC_PID="" XVFB_PID="" VNC_PID="" SOCAT_PID="" TAIL_PID="" SAMPLER_PID="" LIVENESS_PID=""
+# Restart budget (ADR 0019, H2): BUDGET_ACTIVE=yes once this start is recorded (IBC_LAUNCH
+# is not no); BUDGET_EXHAUSTED=yes when the quick failures before it reached RESTART_BUDGET.
+BUDGET_ACTIVE="no" BUDGET_EXHAUSTED="no"
+CONTAINER_START_EPOCH="${EPOCHSECONDS}"
 
 # hold_for_human: keep the container up, in the phase it has, until it is stopped.
 #
@@ -45,6 +51,35 @@ hold_for_human() {
     sleep 3600 &
     wait $! 2>/dev/null || true
   done
+}
+
+# hold_restart_budget: hold this start because the restart budget is exhausted (ADR 0019, H2).
+#
+# The starts before it each ended within RESTART_BUDGET_MIN_UPTIME_S, so another login would
+# most likely end the same way, and every login of a live account pushes a second factor to a
+# phone. Like the login latch: phase needs-human, one needs_human event that names the budget
+# and the way out, the credentials dropped before the one child of this state (the sampler)
+# starts, then hold. A requested stop (docker restart) records `requested` and so gives the
+# next start a fresh budget. Uses RESTART_BUDGET_COUNT and RESTART_BUDGET_LIMIT, which
+# restart_budget_exhausted set. Never returns.
+hold_restart_budget() {
+  local window min_uptime
+  window="$(restart_budget_setting RESTART_BUDGET_WINDOW_S 1800 1)"
+  min_uptime="$(restart_budget_setting RESTART_BUDGET_MIN_UPTIME_S 600 1)"
+  set_phase needs-human
+  log_event_data entrypoint error needs_human \
+    "$(json_object reason restart_budget_exhausted quick_failures "${RESTART_BUDGET_COUNT}" budget "${RESTART_BUDGET_LIMIT}" window_s "${window}" min_uptime_s "${min_uptime}")" \
+    "restart budget exhausted: ${RESTART_BUDGET_COUNT} starts within ${window} s each ended within ${min_uptime} s, so no login is attempted. Find the cause in the events of those starts (ibc_exited, api_unresponsive, doctor_failed), then restart the container (docker restart): a requested stop gives the next start a fresh budget. RESTART_BUDGET=0 switches the breaker off"
+  unset TWS_USERID TWS_PASSWORD VNC_SERVER_PASSWORD
+  "${BROKERSRE_LIB}/sampler.sh" &
+  SAMPLER_PID=$!
+  hold_for_human
+}
+
+# stop_liveness: end the liveness watchdog at once (SIGTERM ends its loop; see liveness.sh).
+# Does not wait. Safe to call twice and without a watchdog.
+stop_liveness() {
+  if [ -n "${LIVENESS_PID}" ]; then kill -TERM "${LIVENESS_PID}" 2>/dev/null || true; fi
 }
 
 # stop_sampler: ask the sampler for its last sample and wait for it, at most 6 s.
@@ -69,6 +104,10 @@ stop_sampler() {
 shutdown() {
   trap - TERM INT
   log_event entrypoint info shutdown_requested "SIGTERM/SIGINT received; stopping IB Gateway tidily"
+  # Recorded first: should the stop outlast Docker's grace period and end in SIGKILL, the next
+  # start still knows that this end was asked for (ADR 0019, H2).
+  if [ "${BUDGET_ACTIVE}" = "yes" ]; then restart_budget_record_end requested || true; fi
+  stop_liveness
   set_phase stopping
   if [ -n "${IBC_PID}" ] && kill -0 "${IBC_PID}" 2>/dev/null; then
     if [ "${IBC_COMMAND_SERVER_PORT}" != "0" ] && tcp_open 127.0.0.1 "${IBC_COMMAND_SERVER_PORT}" 1; then
@@ -109,6 +148,16 @@ log_event_data entrypoint info container_start \
   "$(json_object gateway_version "${IB_GATEWAY_VERSION}" channel "${IB_GATEWAY_CHANNEL}" ibc_version "${IBC_VERSION}" ibc_release "${IBC_RELEASE_TAG:-}" trading_mode "${TRADING_MODE:-}" instance "${IBGW_INSTANCE:-default}")" \
   "brokersre-ib-gateway ${IB_GATEWAY_VERSION} (${IB_GATEWAY_CHANNEL}) IBC ${IBC_VERSION} starting as uid $(id -u)"
 
+# Restart budget (restart-budget.sh, ADR 0019, H2): count the quick failures of the starts
+# before this one, then record this start, before anything can reach IBKR. A start that is
+# over budget is held further down (after the preflight, so its findings are still reported).
+# Not in test mode (IBC_LAUNCH=no): no login, so nothing to bound.
+if [ "${IBC_LAUNCH}" != "no" ]; then
+  BUDGET_ACTIVE="yes"
+  if restart_budget_exhausted; then BUDGET_EXHAUSTED="yes"; fi
+  restart_budget_record_start || true
+fi
+
 # Preflight (doctor.sh): name every configuration problem and its fix before anything starts.
 # A start is stopped only on positive evidence that a check failed: exit status 1 AND the
 # verdict `fail` in the result file this run wrote (DOCTOR_STRICT=no turns a failure into a
@@ -123,6 +172,10 @@ rm -f "${doctor_result_file}" 2>/dev/null || true
 "${BROKERSRE_LIB}/doctor.sh" --startup || doctor_status=$?
 if [ -r "${doctor_result_file}" ]; then read -r doctor_verdict <"${doctor_result_file}" || true; fi
 if [ "${doctor_status}" -eq 1 ] && [ "${doctor_verdict}" = "fail" ]; then
+  # Over budget, a failing preflight holds instead of exiting: a configuration error stops after
+  # the budget rather than looping for ever (L33). Within it, it exits as before and counts.
+  if [ "${BUDGET_EXHAUSTED}" = "yes" ]; then hold_restart_budget; fi
+  if [ "${BUDGET_ACTIVE}" = "yes" ]; then restart_budget_record_end preflight || true; fi
   set_phase exited
   exit 1
 elif [ "${doctor_status}" -ne 0 ]; then
@@ -147,6 +200,7 @@ if [ "${IBC_LAUNCH}" != "no" ] && login_latch_apply; then
   SAMPLER_PID=$!
   hold_for_human
 fi
+if [ "${BUDGET_EXHAUSTED}" = "yes" ]; then hold_restart_budget; fi
 
 set_ports
 render_config
@@ -170,11 +224,36 @@ if [ "${IBC_LAUNCH}" = "no" ]; then
   exit 0
 fi
 
+# The watchdog's trip marker of an earlier start must not explain this start's end: without a
+# tmpfs, /run/brokersre survives `docker restart`.
+rm -f "${RUN_DIR}/liveness-tripped" 2>/dev/null || true
 start_ibc
+# Liveness watchdog (liveness.sh, ADR 0019, H3): ends a logged-in Gateway whose API stopped
+# answering. It gets the process id of IBC's start script, which it ends first so that the
+# script cannot start a new Gateway (see liveness_end_ibc_script). LIVENESS_ACTION=none: none.
+if [ "${LIVENESS_ACTION:-exit}" != "none" ]; then
+  LIVENESS_IBC_PID="${IBC_PID}" "${BROKERSRE_LIB}/liveness.sh" &
+  LIVENESS_PID=$!
+fi
 rc=0
-wait "${IBC_PID}" || rc=$?
-log_event ibc warn ibc_exited "IBC process exited with status ${rc}"
-if [ "$(current_phase)" = "needs-human" ]; then
+# stderr of the wait goes nowhere: when IBC's start script dies of a signal (the watchdog's
+# SIGKILL, an OOM kill), bash reports the job as a plain-text "Killed" line on stderr, which
+# would break the log contract (the container's output is JSON events only).
+wait "${IBC_PID}" 2>/dev/null || rc=$?
+ended_phase="$(current_phase)"
+end_cause="ibc"
+if [ -e "${RUN_DIR}/liveness-tripped" ]; then
+  end_cause="liveness"
+  # The watchdog ended IBC's start script and is now ending the Gateway JVM (at most about
+  # LIVENESS_STOP_GRACE_S + LIVENESS_KILL_GRACE_S + 15 s): let it finish, so the container does
+  # not end under a Gateway that is still logging out.
+  if [ -n "${LIVENESS_PID}" ]; then wait "${LIVENESS_PID}" 2>/dev/null || true; fi
+fi
+stop_liveness
+if [ "${ended_phase}" = "needs-human" ]; then
+  log_event_data ibc warn ibc_exited \
+    "$(json_object ibc_status "${rc}" phase "${ended_phase}" uptime_s "$((EPOCHSECONDS - CONTAINER_START_EPOCH))" cause "${end_cause}")" \
+    "IBC process exited with status ${rc}"
   # IBC was stopped on purpose because only a person can go on (for example: the second factor
   # was not approved after TWOFA_MAX_PROMPTS prompts). Exiting here would let a restart policy
   # start the next login at once, and the next, defeating the cap. The container stays up,
@@ -183,6 +262,13 @@ if [ "$(current_phase)" = "needs-human" ]; then
   log_event entrypoint error needs_human "IBC has stopped and the gateway waits for a person; restart the container to log in again"
   hold_for_human
 fi
+# Nobody asked IBC to end (ADR 0019, H1): exit 75 (EX_TEMPFAIL), whatever IBC's own status, so
+# that every restart policy, `on-failure` ones included, starts a new login; the restart budget
+# counts this end, so a start that keeps failing ends in a hold instead of a loop.
+log_event_data ibc warn ibc_exited \
+  "$(json_object ibc_status "${rc}" phase "${ended_phase}" uptime_s "$((EPOCHSECONDS - CONTAINER_START_EPOCH))" cause "${end_cause}" exit_code 75)" \
+  "IBC process exited with status ${rc}"
+if [ "${BUDGET_ACTIVE}" = "yes" ]; then restart_budget_record_end "${end_cause}" || true; fi
 stop_sampler
 set_phase exited
-exit "${rc}"
+exit 75
