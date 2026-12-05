@@ -226,14 +226,18 @@ docker exec "$C" cat /var/log/ibgateway/state/phase
 docker exec "$C" sh -c 'jq -es "group_by(.boot_id) | all(([.[].seq] | sort) as \$s | \$s == [range(\$s[0]; \$s[0] + length)])" /var/log/ibgateway/events/events.jsonl'
 # C20 [L] {"ts":"...","src":"metrics","boot_id":"...","seq":280,"phase":"test-mode","mem_working_set_bytes":18833408,"oom_kills":0,...}
 docker exec "$C" tail -n 1 /var/log/ibgateway/metrics/metrics.jsonl
-# C21 [L] {"schema":"brokersre.doctor.v1","result":"warn","checks":[...12 checks...]}, exit 0
+# C21 [L] {"schema":"brokersre.doctor.v1","result":"warn","checks":[...14 checks...]}, exit 0
 #         (the warning: no AUTO_RESTART_TIME was set for this run)
 docker run --rm -v "$PWD/compose/secrets:/run/secrets:ro" -e TWS_USERID_FILE=/run/secrets/ib-username \
   -e TWS_PASSWORD_FILE=/run/secrets/ib-password -e TRADING_MODE=paper "$IMAGE" doctor --json
 ```
 
 **The image alone notifies nobody.** It produces a health status, a phase file, events and
-samples; it sends no e-mail, page or message, and it restarts nothing. Notification, and a
+samples; it sends no e-mail, page or message. It restarts nothing itself; since
+[ADR 0019](adr/0019-bounded-self-healing.md) its
+liveness watchdog ends a logged-in Gateway whose API stopped answering and the container exits
+75, so that the container's restart policy starts a new login, and after `RESTART_BUDGET`
+quick failures in a row a start holds in `needs-human` instead of logging in. Notification, and a
 probe that makes a real API call instead of a TCP connection, are the job of the optional
 sidecar and of the Azure Log Analytics pack, which are separate components. Without them, or
 without your own monitoring reading the outputs above, a gateway that waits for a second
@@ -310,7 +314,8 @@ Read [limitations.md](limitations.md) in full; the points an auditor should not 
   archived ([ADR 0015](adr/0015-login-controller-succession.md)).
 - The arm64 image has never completed a login on real hardware (L05).
 - IBKR's bundled jars carry CVEs that this image cannot patch (L08).
-- The image alerts nobody and restarts nothing (see above).
+- The image alerts nobody, and the only Gateway it ends unasked is a logged-in one whose API
+  stopped answering; the restart is then the container runtime's (see above, ADR 0019).
 - The licence is MIT: no warranty and no service level.
 
 Interactive Brokers, IBKR, IB Gateway and Trader Workstation are trademarks of Interactive

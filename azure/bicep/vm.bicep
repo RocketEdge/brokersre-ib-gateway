@@ -28,8 +28,10 @@
 //           you may change later is in the VM's userData: redeploy this template with the
 //           new values, then run /usr/local/sbin/apply-config.sh on the VM (az vm
 //           run-command). It refuses to restart the gateway without --restart-gateway.
-// 2FA       Nothing here approves or bypasses the second factor, and nothing restarts a
-//           running gateway on its own: patches never reboot (patchRebootSetting), the Docker
+// 2FA       Nothing here approves or bypasses the second factor, and nothing here restarts a
+//           running gateway on its own (the image's liveness watchdog may end a logged-in
+//           Gateway whose API stopped answering, within its restart budget, ADR 0019):
+//           patches never reboot (patchRebootSetting), the Docker
 //           packages are excluded from the patch window, the daemon keeps containers alive
 //           across its own restart (live-restore) and the stack unit is not bound to the
 //           Docker unit. The last two are by configuration and by reading systemd's rules;

@@ -219,6 +219,9 @@
 - [x] Entrypoint: exit 75, budget record/hold, watchdog start/stop; preflight check `self_healing`
 - [x] Container tests `--only self-healing` with a stand-in `ibcstart.sh` (RED 10, GREEN 16/16)
 - [x] Docs: ADR 0019, invariant 6, env-vars, log contract refinement, README, architecture, L33/L41/L42, changes
+- [x] Independent review (1 critical, 5 important, 13 suggestions): budget counts failures in a row (C1), trip only over
+  `logged-in`, bounded `pgrep`/`pkill`, shutdown ends IBC's start script, L33 container test, docs (I2, I3, S11-S13)
+- [x] Sidecar 0.3.0: budget hold named in `needs_human`, watchdog trip reported as `gateway_exited`; five runbooks
 - [ ] Lint, full unit + CI bats, full container suite on an image built with `scripts/build-image.sh`, Linux CI
 - [ ] Paper qualification of the locally built image (operator-run), then merge
 - [ ] Observe the watchdog over a multi-day paper soak (BrokerSRE `tools/paper-soak`, L41)

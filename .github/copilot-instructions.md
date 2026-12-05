@@ -90,8 +90,10 @@ All of these must be green before claiming a change done; run them fresh.
    liveness watchdog (`liveness.sh`, `LIVENESS_ACTION=none` turns it off) may end a logged-in
    Gateway whose API missed `LIVENESS_FAILURES` handshakes in a row, never in another phase.
    An end nobody asked for exits 75 for the restart policy, and the restart budget
-   (`restart-budget.sh`) holds a start in `needs-human` after `RESTART_BUDGET` quick failures,
-   so no failure loops into endless logins. The second-factor cap (`TWOFA_MAX_PROMPTS`)
+   (`restart-budget.sh`) holds a start in `needs-human` after `RESTART_BUDGET` quick failures
+   in a row, so no fast failure loops into endless logins (L42 names what it does not bound).
+   A watchdog trip and a requested stop both end IBC's start script first, or its loop starts
+   a new Gateway (`liveness_stop_gateway`). The second-factor cap (`TWOFA_MAX_PROMPTS`)
    stops IBC and holds the container in phase `needs-human`; it never restarts, answers or
    bypasses anything. The rejected-login latch (`login-latch.sh`, ADR 0016) does the same at
    a start whose secret files IBKR already rejected: no IBC, phase `needs-human`, container

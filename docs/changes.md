@@ -5,6 +5,46 @@ Next step.
 
 ## Change History
 
+### 2026-12-05 — Review of bounded self-healing: failures in a row, a safer trip, a stop that ends IBC's loop
+
+- **What changed:** an independent review of the branch found one critical, five important
+  and thirteen smaller defects; all are fixed or recorded as limitations, except the paper
+  qualification it asked for (I5, next step). The restart budget counts quick
+  failures **in a row** (each under `RESTART_BUDGET_MIN_UPTIME_S`, each at most
+  `RESTART_BUDGET_WINDOW_S` after the one before) instead of every quick failure begun in the
+  last 1800 s, and a `liveness` end records the last answered handshake as its epoch. The
+  watchdog sets `stopping` only over `logged-in` (`phase_write --only-from`, one step under
+  the phase lock) and abandons the trip otherwise; its marker holds the last answered
+  handshake; it waits the STOP grace only when the STOP was delivered; its `pgrep` and `pkill`
+  have timeouts and the entrypoint's wait for it is capped; `LIVENESS_ACTION` also takes `off`
+  and `no` in any case. The shutdown on SIGTERM uses the watchdog's stop sequence, ending IBC's
+  start script first. Epochs with a leading zero are skipped (they made bash print plain text
+  into the JSON output); the record keeps max(100, 2 × budget + 10) lines. The preflight warns
+  about the test hooks and no longer claims a hang is reported without
+  `HEALTHCHECK_API=handshake`. The sidecar (0.3.0) names a budget hold and reports a watchdog
+  trip as `gateway_exited`; five runbooks, the schema's `data` description, the Azure health
+  alert text, `vm.bicep`, `evidence.md` (now 14 checks), the log contract's check list, L41
+  and L42 say what the image now does.
+- **Result:** see the verification table of the pull request; container tests `--only
+  self-healing` 20/20 on a dev image, of which two failed on the image built before the
+  fixes ("a start whose API never answered is recorded as useful for 0 s": the end carried the
+  trip's time; "a requested stop ends IBC's start script first": exit 137 after 30 s, two JVM
+  starts, no `shutdown_complete`). The L33 test, which passed on the old code because it pins
+  existing behaviour, failed on a mutant without the preflight hold (ten restarts instead of a
+  hold). New unit tests failed on the old code first (budget, liveness, log, doctor).
+- **What did NOT work / root cause:** the first budget rule counted starts begun within the
+  last 1800 s. With a budget of 5 it held only failures less than 360 s apart, and every
+  watchdog cycle is longer (180 s grace, six probes 30 s apart, up to 95 s of stop, a new
+  login), so a Gateway whose API never answered after login would have logged in without end,
+  pushing a second factor about every seven minutes. The unit tests used failures seconds
+  apart and never a realistic cycle; the new tests use 361 s and 450 s cycles. The old
+  shutdown had the same blind spot as the first watchdog design: it asked IBC to STOP and sent
+  TERM, but IBC's `while :` loop starts a new Gateway when an autorestart file exists, so a
+  `docker stop` ran into Docker's kill. The spec's claim that the sidecar ignores the new
+  events was an assumption, not a check: it knew `needs_human` and `stopping` and misread both.
+- **Next step:** a paper qualification of a locally built image with all of this; the
+  BrokerSRE paper soak to watch the watchdog over days (L41).
+
 ### 2026-12-05 — Bounded self-healing: exit 75, a restart budget, a liveness watchdog (ADR 0019)
 
 - **What changed:** (H1) when IBC ends and nobody asked for it, the entrypoint exits 75 instead

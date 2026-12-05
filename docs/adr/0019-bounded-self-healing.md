@@ -43,30 +43,45 @@ All three changes keep the rule that a state that needs a person holds the conta
 2. **H2: a restart budget** (`restart-budget.sh`). Every start records `v1 start <epoch>
    <boot_id>` in `state/restart-budget` on the log volume before anything reaches IBKR; every
    end the entrypoint sees records `v1 end <epoch> <boot_id> <kind>` (`requested`, `ibc`,
-   `liveness`, `preflight`). A start counts the **quick failures** before it: starts after the
-   last `requested` end, begun within `RESTART_BUDGET_WINDOW_S` (1800), that lived less than
-   `RESTART_BUDGET_MIN_UPTIME_S` (600); a start's life ends at its own end line, else at the
-   next start (a kill writes nothing), else now. At `RESTART_BUDGET` (5; 0 = off) quick failures
-   the start does not log in: phase `needs-human`, `needs_human` with `data.reason`
-   `restart_budget_exhausted`, credentials dropped, container held. A start held so fails its
-   preflight into the hold too, instead of exiting. A requested stop (`docker restart`, a
-   re-create, a daemon or host shutdown) records `requested` first in the shutdown, so the
-   next start has a fresh budget: the person who looked decides when the next login happens. A
-   record that cannot be read never holds a start (held only on positive evidence); it keeps
-   its last 100 lines.
+   `liveness`, `preflight`). A start counts the **quick failures in a row** before it: walking
+   back from the newest earlier start, after the last `requested` end, each start counts while
+   it lived less than `RESTART_BUDGET_MIN_UPTIME_S` (600) and began at most
+   `RESTART_BUDGET_WINDOW_S` (1800) before the start after it (the newest: before now). The
+   walk stops at the first start that lived long, a gap longer than the window, or a start
+   whose times do not add up (it began after its successor, or its end is before its start).
+   A start's life ends at its own end line, else at the next start (a kill writes nothing),
+   else now; a `liveness` end carries the time of the last answered handshake (the start
+   itself when none was answered), because a Gateway that stopped answering stopped being
+   useful then. At `RESTART_BUDGET` (5; 0 = off) quick failures the start does not log in:
+   phase `needs-human`, `needs_human` with `data.reason` `restart_budget_exhausted`,
+   credentials dropped, container held. A start held so fails its preflight into the hold too,
+   instead of exiting. A requested stop (`docker restart`, a re-create, a daemon or host
+   shutdown) records `requested` first in the shutdown, so the next start has a fresh budget:
+   the person who looked decides when the next login happens. A record that cannot be read
+   never holds a start (held only on positive evidence); it keeps its last
+   max(100, 2 × `RESTART_BUDGET` + 10) lines.
 3. **H3: a liveness watchdog, on by default** (`liveness.sh`, beside IBC). While the phase is
    `logged-in`, after `LIVENESS_GRACE_S` (180) in that phase, every `LIVENESS_INTERVAL_S` (30)
    it runs the TWS API handshake (`api-handshake.sh`: no client id, no request) with a
    `LIVENESS_TIMEOUT_S` (5) timeout; another phase or one answer starts it over. After
-   `LIVENESS_FAILURES` (6) failures in a row it emits `api_unresponsive` (error, `src`
-   `healthcheck`, `data`: failures, interval_s, port), writes `${RUN_DIR}/liveness-tripped`,
-   sets phase `stopping`, ends IBC's start script with SIGKILL (context 4; SIGKILL because the
-   script traps TERM), then asks IBC to STOP, waits `LIVENESS_STOP_GRACE_S` (60), sends the
-   JVM SIGTERM, waits `LIVENESS_KILL_GRACE_S` (30), sends SIGKILL. The entrypoint, whose wait
-   for the script returns at once, waits for the watchdog to finish, then exits 75 with
-   `cause` `liveness`; the end counts against the budget. `LIVENESS_ACTION=none` switches it
-   off. It never answers, types or bypasses anything and never acts outside `logged-in`, so a
-   login, a second factor and a daily restart (phase `restarting`) are left alone.
+   `LIVENESS_FAILURES` (6) failures in a row it sets phase `stopping` only if the phase is
+   still `logged-in` (one step under the phase lock; otherwise the trip is abandoned and the
+   count starts over), emits `api_unresponsive` (error, `src` `healthcheck`, `data`: failures,
+   interval_s, port), writes `${RUN_DIR}/liveness-tripped` with the epoch of the last answered
+   handshake (or `never`), ends IBC's start script with SIGKILL (context 4; SIGKILL because
+   the script traps TERM), then asks IBC to STOP and, only if the command was delivered, waits
+   `LIVENESS_STOP_GRACE_S` (60); then sends the JVM SIGTERM, waits `LIVENESS_KILL_GRACE_S`
+   (30), sends SIGKILL. Every `pgrep` and `pkill` it runs has a timeout. The entrypoint, whose
+   wait for the script returns at once, waits for the watchdog to finish (at most both graces
+   plus 60 s, then it kills the watchdog), then exits 75 with `cause` `liveness`; the end
+   counts against the budget. `LIVENESS_ACTION=none` (or `off`, `no`, in any case) switches
+   it off. It never answers, types or bypasses anything and never acts outside `logged-in`,
+   so a login, a second factor and a daily restart (phase `restarting`) are left alone.
+4. **A requested stop ends IBC's start script first.** The shutdown on SIGTERM uses the
+   watchdog's stop sequence (script SIGKILL, STOP, JVM SIGTERM, SIGKILL; graces 60 s and
+   10 s). Found by this change's container test: the old shutdown sent IBC STOP and TERM, and
+   with an autorestart file present IBC's loop started a new Gateway, so `docker stop` ran
+   into Docker's kill (exit 137, no `shutdown_complete`) after a second JVM start.
 
 Invariant 6 now reads: nothing in this image restarts the Gateway on its own, except that the
 liveness watchdog may end a logged-in Gateway whose API has stopped answering, and the
@@ -100,9 +115,15 @@ Negative:
   handshake has no client id and makes no request, but it is a connection the Gateway logs.
 - Any requested stop resets the budget, including a host reboot: a crash loop that a reboot
   interrupts gets five more logins.
-- The watchdog has not met a real hung Gateway; the container tests use a stand-in. Between
-  the watchdog's last reading of the phase and its trip, the classifier may write another phase
-  (a re-login starting); the trip then ends that login, and the budget counts it.
+- The watchdog has not met a real hung Gateway; the container tests use a stand-in. It reads
+  the phase once per tick, so a daily restart that passes through `restarting` and back to
+  `logged-in` between two ticks gets no fresh grace period (six failures are still needed).
+- The streak rule lets a slow, steady loop through: a failure that recurs less often than
+  `RESTART_BUDGET_WINDOW_S`, or a start that lives at least `RESTART_BUDGET_MIN_UPTIME_S`
+  before failing, never fills the budget. Each such login waits half an hour or more.
+- An orchestrator that restarts unhealthy containers (an autoheal tool, a Kubernetes
+  `livenessProbe`) stops a held container with SIGTERM, which records `requested` and gives
+  it a fresh budget, so the hold no longer bounds anything (L42).
 - Exit 75 is new to anyone who read the container's exit code as IBC's.
 
 ## Revisit trigger
