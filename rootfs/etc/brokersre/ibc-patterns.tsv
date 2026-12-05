@@ -28,8 +28,9 @@
 # IBC reports each dialog three times (event=Opened, Activated, Focused); dialog patterns match
 # only event=Opened so that one dialog is one event (twofa_dialog also matches Activated).
 # A window no row classifies is checked against known-windows.txt; one still open after the
-# grace period is reported as unknown_window, so a title in another case, or a window that IBC
-# failed to answer, is reported rather than missed. The login window and the Gateway main
+# grace period is reported as unknown_window. So a window IBC handles under a title in another
+# case is counted from IBC's handler line when IBC answers it, and reported when it stays open;
+# either way it is not missed. The login window and the Gateway main
 # window share the title "IBKR Gateway", so the login dialog is recognised by IBC's own
 # "Login dialog WINDOW_OPENED" line, never by the frame title.
 # IBC leaves the "Unrecognized Username or Password" dialog open and does not retry, so that
@@ -56,8 +57,13 @@
 #     ExistingSessionDetectedDialogHandler.java logs for each dialog it recognises (on
 #     WINDOW_OPENED), which ends in "(scenario 1)" to "(scenario 6)" for the six ways it can
 #     answer, scenario 1 being ExistingSessionDetectedAction=manual (2026-12-05). No other line
-#     of IBC 3.24.2's own text ends in that suffix; IBC echoes Gateway text in a few lines (a
-#     window title, followed by "; event=..."), which therefore cannot end in it either.
+#     of IBC 3.24.2's own text ends in that suffix. IBC does echo the label text of a dialog
+#     whose title contains "Gateway" right after "IBC: " (GatewayDialogHandler.java), so a
+#     Gateway text ending in it would count; accepted as negligible (review of 2026-12-05).
+#   ibc_version matched "IBC: version" at first, and so the same echo of a Gateway text that
+#     begins with "version": a new IBC to the classifier, which set the phase login and ended
+#     every wait for a window. IBC's own line is "version: <number>" (IbcTws.java; REAL:
+#     "IBC: version: 3.24.2"), and the row requires that since 2026-12-05.
 #   existing_session set the phase existing-session for every scenario at first, which closed
 #     the API relay. In scenario 5 IBC keeps this session, which is logged in (IBC chooses
 #     scenario 5 only in its state LOGGED_IN): the state does not change, so no "Login has
@@ -77,4 +83,4 @@ existing_session	IBC: .* \(scenario [12346]\)$	existing-session	warn
 relogin_required	IBC: Re-login to session$	login	warn
 daily_restart	^autorestart file found at .*: authentication will not be required$	restarting	info
 login_dialog	IBC: Login dialog WINDOW_OPENED	login	info
-ibc_version	IBC: version	login	info
+ibc_version	IBC: version: [0-9]	login	info

@@ -1,5 +1,5 @@
 # SYNTHETIC FIXTURE - not a real log. Wording modelled on IBC 3.24.x; replace with scrubbed real lines in Phase 0.
-2026-11-01 09:00:00:001 IBC: version 3.24.2
+2026-11-01 09:00:00:001 IBC: version: 3.24.2
 2026-11-01 09:00:00:120 IBC: Starting IBC
 2026-11-01 09:00:03:400 IBC: detected frame entitled: IB Gateway; event=Opened
 2026-11-01 09:00:03:450 IBC: Login dialog WINDOW_OPENED: Username=ABC123 Password=hunter2hunter2
