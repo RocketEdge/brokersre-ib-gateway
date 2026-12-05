@@ -692,14 +692,25 @@ SENTINEL='2026-12-05 10:00:09:000 IBC: version: 3.24.2'
 }
 
 # IBC logs "Re-login to session" before it looks for the button (ReloginDialogHandler); without
-# one it logs an error and the dialog stays open.
+# one it logs an error and the dialog stays open. Both cases log the same line, so the grace
+# period tells them apart: the dialog IBC answered closes within it, the other is still open
+# after it (review of 2026-12-05, R4: with no grace period the test proved nothing about that).
 @test "a Re-login dialog that IBC could not answer is reported as well as counted" {
-  export UNKNOWN_WINDOW_GRACE_S=0
-  run classify '2026-12-05 10:00:00:000 IBC: detected dialog entitled: Re-login is required; event=Opened' \
-    '2026-12-05 10:00:00:005 IBC: Re-login to session' \
+  export UNKNOWN_WINDOW_GRACE_S=1
+  local opened='2026-12-05 10:00:00:000 IBC: detected dialog entitled: Re-login is required; event=Opened'
+  local handled='2026-12-05 10:00:00:005 IBC: Re-login to session'
+  printf '%s\n' "${opened}" "${handled}" \
+    '2026-12-05 10:00:00:200 IBC: detected dialog entitled: Re-login is required; event=Closed' \
+    >"${LOG_DIR}/answered.log"
+  printf '%s\n' "${opened}" "${handled}" \
     "2026-12-05 10:00:00:006 IBC: could not handle 'Re-login is required' dialog because the 'Re-login' button wasn't found." \
-    "${SENTINEL}"
-  [ "$output" == $'unknown_window\nrelogin_required\nibc_version' ]
+    >"${LOG_DIR}/unanswered.log"
+  run bash -c "{ cat '${LOG_DIR}/answered.log'; sleep 2; printf '%s\n' '${SENTINEL}'; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+  [ "$output" == $'relogin_required\nibc_version' ]
+  run bash -c "{ cat '${LOG_DIR}/unanswered.log'; sleep 2; printf '%s\n' '${SENTINEL}'; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+  [ "$output" == $'relogin_required\nunknown_window\nibc_version' ]
 }
 
 @test "a second-factor window in another case is still IBC's initiated line, and reported while open" {
