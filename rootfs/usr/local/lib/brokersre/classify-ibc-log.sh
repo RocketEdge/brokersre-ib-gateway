@@ -161,11 +161,14 @@ write_phase() {
   phase_write "$1" --unless-ending || true
 }
 
-# window_is_known KIND TITLE: true when the title is empty or matches a whole line of the
-# known list that applies to this kind of window (dialog or frame).
+# window_is_known KIND TITLE: true when the title matches a whole line of the known list that
+# applies to this kind of window (dialog or frame), or for a frame with an empty title. The
+# real logs show empty titles on frames only (the Gateway's main window between title
+# changes); a dialog without a title is a question nobody listed, so it waits and is reported
+# like any other (review of 2026-12-05, S-4).
 window_is_known() {
   local kind="$1" title="$2" i
-  [ -z "${title}" ] && return 0
+  [ -z "${title}" ] && [ "${kind}" = frame ] && return 0
   for i in "${!known_windows[@]}"; do
     if [ -n "${known_kinds[${i}]}" ] && [ "${known_kinds[${i}]}" != "${kind}" ]; then continue; fi
     if [[ "${title}" =~ ^(${known_windows[${i}]})$ ]]; then return 0; fi

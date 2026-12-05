@@ -784,6 +784,14 @@ ANSWERED_AT_ONCE=(
   done
 }
 
+# An empty title is exempt for frames only (review of 2026-12-05, S-4): the real logs show it
+# on the Gateway's main frame between title changes, never on a dialog.
+@test "a frame without a title is not reported, even with no grace period" {
+  export UNKNOWN_WINDOW_GRACE_S=0
+  run classify "2026-12-05 10:00:00:000 IBC: detected frame entitled: ; event=Opened" "${SENTINEL}"
+  [ "$output" == "ibc_version" ]
+}
+
 # The generic lines of the list are for frames (review of 2026-12-05, R2): the Gateway's own
 # windows and its start-up frame stay open as frames. Every DIALOG under such a title in the
 # real logs (a confirmation titled "IBKR Gateway", the configuration dialog) closed within a
@@ -795,6 +803,7 @@ ANSWERED_AT_ONCE=(
   local entry
   for entry in "dialog|IBKR Gateway" "dialog|IB Gateway" "dialog|Interactive Brokers Gateway" \
     "dialog|IBKR Trader Workstation" "dialog|Connection lost - IBKR Gateway" "dialog|** no title **" \
+    "dialog|" \
     "dialog|Connecting to server (trying for another 19 seconds)" \
     "dialog|Attempt 3: connection error, will retry in 5 seconds" \
     "dialog|DUX000000 Trader Workstation Configuration (Simulated Trading)" "frame|Configuration" \
