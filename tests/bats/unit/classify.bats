@@ -645,11 +645,13 @@ SENTINEL='2026-12-05 10:00:09:000 IBC: version: 3.24.2'
 # IBC echoes the label text of a Gateway dialog it has no other handler for after "IBC: "
 # (GatewayDialogHandler.java), so a row anchored only at "IBC: <word>" also matches Gateway
 # text. ibc_version sets the phase login (closing the API relay) and ends every wait for a
-# window; IBC's own line is "version: " and the version number (review of 2026-12-05, R5).
+# window; IBC's own line is "version: " and the version number, and nothing after it (review
+# of 2026-12-05, R5 and S-5).
 @test "Gateway text that IBC echoes and that begins with 'version' is no new IBC" {
   run bash -c "printf '%s\n' \
     '2026-12-05 10:00:00:000 IBC: Login has completed' \
     '2026-12-05 10:05:00:000 IBC: version 10.51 of IBKR Gateway is available' \
+    '2026-12-05 10:05:00:500 IBC: version: 2 of the settings file is in use' \
     '2026-12-05 10:05:01:000 IBC: version: 3.24.2' \
     | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
   [ "$output" == $'login_completed\nibc_version' ]

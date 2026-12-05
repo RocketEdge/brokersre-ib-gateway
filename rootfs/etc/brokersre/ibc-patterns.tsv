@@ -63,7 +63,8 @@
 #   ibc_version matched "IBC: version" at first, and so the same echo of a Gateway text that
 #     begins with "version": a new IBC to the classifier, which set the phase login and ended
 #     every wait for a window. IBC's own line is "version: <number>" (IbcTws.java; REAL:
-#     "IBC: version: 3.24.2"), and the row requires that since 2026-12-05.
+#     "IBC: version: 3.24.2"), and the row requires that, with nothing after the number,
+#     since 2026-12-05.
 #   existing_session set the phase existing-session for every scenario at first, which closed
 #     the API relay. In scenario 5 IBC keeps this session, which is logged in (IBC chooses
 #     scenario 5 only in its state LOGGED_IN): the state does not change, so no "Login has
@@ -83,4 +84,4 @@ existing_session	IBC: .* \(scenario [12346]\)$	existing-session	warn
 relogin_required	IBC: Re-login to session$	login	warn
 daily_restart	^autorestart file found at .*: authentication will not be required$	restarting	info
 login_dialog	IBC: Login dialog WINDOW_OPENED	login	info
-ibc_version	IBC: version: [0-9]	login	info
+ibc_version	IBC: version: [0-9][^ ]*$	login	info
