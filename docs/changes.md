@@ -5,6 +5,38 @@ Next step.
 
 ## Change History
 
+### 2026-12-05 — Dialog titles are recognised the way IBC recognises them: by containment
+
+- **What changed:** the dialog rows `twofa_dialog`, `login_failed_dialog` and
+  `existing_session` of `ibc-patterns.tsv` match their text anywhere in the title;
+  `relogin_required` is classified from IBC's own line `Re-login to session` instead of the
+  dialog's report. `known-windows.txt` lists the windows IBC handles by containment as
+  `.*<text>.*` (all but `Login`, `New Login` and `Order Preview`, which IBC recognises by more
+  than a contained text) and marks the three that IBC handles only as a frame with `frame:`.
+  `log-contract.md` records it as a refinement without a new version (no key, event, phase or
+  path changed).
+- **Result:**
+  - Before, in the image: a dialog `DUX000000 Second Factor Authentication (Simulated Trading)`
+    raised `unknown_window` and no `twofa_dialog`, and the same for the existing-session and
+    re-login dialogs; the phase stayed where it was. The four new behaviour tests failed for
+    exactly that reason, and the `frame:` test failed because a dialog titled `Password Notice`
+    was not reported.
+  - After: `classify.bats`, `login-latch.bats` and `screenshot.bats` 111/111 in the image
+    (`soak` tag, gateway `main` f344a15). A guard test checks that titles which only resemble an
+    exact-title window (`DUX000000 Login (Simulated Trading)`, `Order Preview - AAPL`) are still
+    reported.
+- **What did NOT work / root cause:** the rows were written from the titles IBC's source names
+  and compared them whole. IBC itself compares with `SwingUtils.titleContains` (case ignored),
+  and the first real daily restart showed that the Gateway decorates a title with the account
+  id and the trading mode (`DUX000000 Exit Session Setting (Simulated Trading)`). A decorated
+  existing-session dialog would have left the phase unchanged (`logged-in` in mid-session)
+  while IBC was handling a competing session. The re-login row had a second problem: it counted the dialog, not what IBC
+  did with it. Case is still compared: a title in another case is reported as an unknown window
+  (towards reporting too much), not missed.
+- **Next step:** the agent (`RocketEdge/brokersre`) classifies the same dialogs by exact title:
+  vendor this table there and switch its dialog matching to containment in one pull request
+  (its L46). A real competing session or second-factor dialog is still unobserved (L01, L09).
+
 ### 2026-12-05 — The first real daily restart: a real fixture, and the Exit Session Setting frame is a known window
 
 - **What changed:** `known-windows.txt` lists the frame `<account id> Exit Session Setting`

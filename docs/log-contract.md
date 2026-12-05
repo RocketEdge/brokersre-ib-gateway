@@ -35,6 +35,19 @@ everything below is an addition a reader may ignore):
 - the container exits with **75** when IBC ended and nobody asked for it (it used to pass IBC's
   own status on, often 0); see "Container exit status".
 
+**Refined again on 2026-12-05 without a new version** (window titles; no key, event, phase or
+path changed):
+
+- the dialog rows `twofa_dialog`, `login_failed_dialog` and `existing_session` match their text
+  anywhere in the title, as IBC does, so a title the Gateway decorates with the account id is
+  still classified (it used to raise `unknown_window` and leave the phase unchanged);
+- `relogin_required` comes from IBC's line `Re-login to session` instead of the dialog's
+  report: same meaning, a few milliseconds later, and only for a dialog IBC handled;
+- `known-windows.txt` recognises IBC's windows the same way, except `Login`, `New Login` and
+  `Order Preview` (IBC wants more than a contained text), and lists the three titles that IBC
+  handles only as a frame with `frame:`: a *dialog* titled `Password Notice`, `NSE Compliance`
+  or `Trades` is now reported as `unknown_window`, because IBC leaves it alone.
+
 ## Events: one JSON object per line, on stdout and in `events/events.jsonl`
 
 ```json
@@ -121,13 +134,13 @@ can shape is echoed. The events carry no password and no username.
 | Event | Level | Phase set | Source line pattern | Evidence |
 |---|---|---|---|---|
 | `twofa_initiated` | warn | `2fa-pending` | `IBC: Second Factor Authentication initiated` | IBC source |
-| `twofa_dialog` | warn | `2fa-pending` | `detected dialog entitled: Second Factor Authentication; event=Opened\|Activated` | IBC source |
+| `twofa_dialog` | warn | `2fa-pending` | `detected dialog\|frame entitled: <title containing Second Factor Authentication>; event=Opened\|Activated` | IBC source |
 | `twofa_timeout` | warn | `login` | `IBC: Re-login after second factor authentication timeout in` | IBC source |
 | `login_completed` | info | `logged-in` | `IBC: Login has completed` at the end of the line (IBC's stop message `Login has completed: exiting via ...` is not a login) | real log, 10.50.1g (2026-11-15 UTC) |
 | `login_failed` | error | `login` | `IBC: Login failed` | IBC source |
-| `login_failed_dialog` | error | `needs-human` | `detected dialog entitled: Unrecognized Username or Password; event=Opened` | real log, 10.50.1g |
-| `existing_session` | warn | `existing-session` | `detected dialog entitled: Existing session detected; event=Opened` | IBC source |
-| `relogin_required` | warn | `login` | `detected dialog entitled: Re-login is required; event=Opened` (IBC's own `Re-login to session` for the same dialog is not a second event) | IBC source |
+| `login_failed_dialog` | error | `needs-human` | `detected dialog entitled: <title containing Unrecognized Username or Password>; event=Opened` | real log, 10.50.1g (undecorated title) |
+| `existing_session` | warn | `existing-session` | `detected dialog entitled: <title containing Existing session detected>; event=Opened` | IBC source |
+| `relogin_required` | warn | `login` | `IBC: Re-login to session` (the whole message), which IBC logs once for each `Re-login is required` dialog it handles; the dialog's own reports are no event | IBC source |
 | `daily_restart` | info | `restarting` | `autorestart file found at <path>: authentication will not be required`, a line of IBC's start script without timestamp or `IBC:` prefix | real log, 10.50.1j (2026-12-05 UTC) |
 | `login_dialog` | info | `login` | `IBC: Login dialog WINDOW_OPENED` | real log, 10.50.1g |
 | `ibc_version` | info | `login` | `IBC: version` | real log, 10.50.1g |
@@ -142,6 +155,11 @@ session, 2026-12-05 UTC).
 "IBC source" means the exact text IBC 3.24.2's code logs, not yet confirmed by a real log:
 the paper login asked for no second factor, and no session has met a competing session yet ([limitations](limitations.md), L01). IBC reports every window as `event=Opened`, then
 `Activated`, then `Focused`; dialog rows match `Opened` only, so one dialog is one event.
+A dialog row matches its text anywhere in the title, because IBC's handlers recognise their
+windows that way (`SwingUtils.titleContains`) and the Gateway decorates some titles with the
+account id and the trading mode (`<account id> Exit Session Setting (Simulated Trading)`, real
+log of 2026-12-05). The classifier compares with regard to case; IBC does not, so a title in
+another case is reported as an unknown window rather than missed silently.
 `twofa_dialog` may never appear with Gateway 10.16 and later: according to IBC's source the
 login frame itself turns into the prompt there and only `twofa_initiated` is logged. Count
 prompts by `twofa_initiated`.

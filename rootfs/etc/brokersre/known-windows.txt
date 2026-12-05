@@ -40,16 +40,26 @@ IB Gateway
 Interactive Brokers Gateway
 IBKR Trader Workstation
 .*Gateway
-# IBC: login and session dialogs it drives itself
+# IBC: login and session windows it drives itself. IBC recognises most of its windows by a
+# title that CONTAINS a text (SwingUtils.titleContains), and the Gateway decorates some titles
+# with the account id and the trading mode (see "Exit Session Setting" below), so those lines
+# match the text anywhere in the title, as IBC does. IBC compares without regard to case; these
+# lines do not, so a title in another case is reported (towards reporting too much). IBC wants
+# "Login" and "New Login" exactly (LoginFrameHandler), so they stay exact. A handler that
+# accepts a JFrame only is listed with "frame:"; no prefix says "dialog only", so the lines of
+# dialog-only handlers also cover a frame of that title.
 Login
 New Login
-Login Error
-Second Factor Authentication
-Security Code Card Authentication
-Existing session detected
-Re-login is required
-Password Notice
-Unrecognized Username or Password
+.*Login Error.*
+.*Second Factor Authentication.*
+.*Security Code Card Authentication.*
+.*Existing session detected.*
+.*Re-login is required.*
+frame:.*Password Notice.*
+# REAL: the Gateway's own dialog after rejected credentials (the failed login of 2026-11-11,
+# undecorated). IBC has no handler for it; the row login_failed_dialog of ibc-patterns.tsv
+# classifies it, by containment like the other dialog rows.
+.*Unrecognized Username or Password.*
 # REAL: the configuration dialog IBC opens after a login; its title starts with the account id
 # ("<account id> Trader Workstation Configuration (Simulated Trading)" on a paper account)
 .*Configuration.*
@@ -61,9 +71,11 @@ Shutdown progress
 # ("<account id> Exit Session Setting (Simulated Trading)" on a paper account). IBC 3.24.2 has
 # no handler for it. Frames only, the kind seen: a DIALOG of that title may want an answer.
 frame:.*Exit Session Setting.*
-# IBC: confirmation dialogs it opens or dismisses
-Tip of the Day
-NSE Compliance
+# IBC: confirmation windows it opens or dismisses (by containment, as above). "Order Preview"
+# stays exact: IBC handles that dialog only when it also warns about blind trading
+# (BlindTradingWarningDialogHandler).
+.*Tip of the Day.*
+frame:.*NSE Compliance.*
 Order Preview
-Trades
-Cryptocurrency order confirmation
+frame:.*Trades.*
+.*Cryptocurrency order confirmation.*
