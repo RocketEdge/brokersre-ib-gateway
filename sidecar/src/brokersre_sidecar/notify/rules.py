@@ -108,6 +108,32 @@ _INACTIVE = Evaluation(Condition.INACTIVE)
 _UNKNOWN = Evaluation(Condition.UNKNOWN)
 
 
+def _budget_cause(event: GatewayEvent) -> str:
+    """Name a start that the gateway's restart budget held (ADR 0019), from its event.
+
+    Args:
+        event: The ``needs_human`` event whose ``data.reason`` is ``restart_budget_exhausted``.
+            Its ``quick_failures`` and ``budget`` are ASCII digits when present (the parser
+            keeps nothing else), so the text stays numbers and fixed words.
+
+    Returns:
+        The cause for the ``needs_human`` detail: the two counts when the event carries both,
+        that no login is attempted, and the way out (fix the cause, then a requested stop,
+        which gives the next start a fresh budget).
+    """
+    failures = event.data.get("quick_failures")
+    budget = event.data.get("budget")
+    counts = (
+        f" ({failures} quick failures, budget {budget})"
+        if failures is not None and budget is not None
+        else ""
+    )
+    return (
+        f"the restart budget is exhausted{counts}, so this start does not log in; "
+        "fix the cause, then a docker restart releases it with a fresh budget"
+    )
+
+
 def skew_exceeds(skew_s: float, limit_s: float) -> bool:
     """Report whether a measured clock skew is PROVABLY beyond ``limit_s``.
 
@@ -277,13 +303,16 @@ class RuleEngine:
     def _needs_human(gateway: GatewaySnapshot, known: bool) -> Evaluation:
         """Active while the phase is ``needs-human``; the detail names the cause when known.
 
-        The gateway reaches the phase in three ways, each announced by one event: IBKR rejected
+        The gateway reaches the phase in four ways, each announced by one event: IBKR rejected
         the login in this start (``login_failed_dialog``), the second factor was not approved
-        after the configured number of prompts (``needs_human``), or the gateway did not log
-        in at all because IBKR had rejected the same secret files at an earlier start
-        (``login_rejected_latched``, the gateway's rejected-login latch). The newest of the
-        three names the cause; on a tie the order below decides, so the result is the same on
-        every evaluation. Without any of them the detail is the bare phase.
+        after the configured number of prompts (``needs_human``), the gateway did not log in
+        at all because IBKR had rejected the same secret files at an earlier start
+        (``login_rejected_latched``, the gateway's rejected-login latch), or the gateway's
+        restart budget held the start after too many quick failures (``needs_human`` whose
+        ``data.reason`` is ``restart_budget_exhausted``, ADR 0019; a crash loop, a watchdog
+        that keeps tripping or a failing preflight, never a second factor). The newest of the
+        three events names the cause; on a tie the order below decides, so the result is the
+        same on every evaluation. Without any of them the detail is the bare phase.
         """
         if not known:
             return _UNKNOWN
@@ -306,6 +335,8 @@ class RuleEngine:
             if event is not None and (newest is None or event.ts > newest.ts):
                 newest = event
                 cause = text
+        if newest is not None and newest.data.get("reason") == "restart_budget_exhausted":
+            cause = _budget_cause(newest)
         if cause:
             detail += f": {cause}"
         return Evaluation(_ACTIVE, detail)

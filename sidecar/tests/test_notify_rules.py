@@ -194,6 +194,52 @@ def test_needs_human_after_unapproved_prompts_says_so() -> None:
     )
 
 
+BUDGET_HOLD = {"reason": "restart_budget_exhausted", "quick_failures": "5", "budget": "5"}
+
+
+def test_a_start_the_restart_budget_holds_names_the_budget_not_the_second_factor() -> None:
+    # ADR 0019: the gateway's restart budget holds a start with needs_human and
+    # data.reason restart_budget_exhausted. The cause is a crash loop, a watchdog that keeps
+    # tripping or a failing preflight, never a second factor; the person must find the
+    # cause and release the hold with a requested stop.
+    events = {
+        "needs_human": gateway_event("needs_human", T0 - timedelta(seconds=5), data=BUDGET_HOLD)
+    }
+    gateway = {"phase": "needs-human", "last_events": events}
+    assert evaluate(gateway=gateway)[AlertClass.NEEDS_HUMAN] is ACTIVE
+    assert details(gateway=gateway)[AlertClass.NEEDS_HUMAN] == (
+        "gateway phase is needs-human: the restart budget is exhausted "
+        "(5 quick failures, budget 5), so this start does not log in; "
+        "fix the cause, then a docker restart releases it with a fresh budget"
+    )
+
+
+def test_a_budget_hold_without_its_counts_still_names_the_budget() -> None:
+    events = {
+        "needs_human": gateway_event(
+            "needs_human", T0 - timedelta(seconds=5), data={"reason": "restart_budget_exhausted"}
+        )
+    }
+    gateway = {"phase": "needs-human", "last_events": events}
+    assert details(gateway=gateway)[AlertClass.NEEDS_HUMAN] == (
+        "gateway phase is needs-human: the restart budget is exhausted, "
+        "so this start does not log in; "
+        "fix the cause, then a docker restart releases it with a fresh budget"
+    )
+
+
+def test_a_budget_hold_after_an_older_rejected_login_names_the_budget() -> None:
+    # The rejection belongs to an earlier start; the newest event names the cause.
+    events = {
+        "login_failed_dialog": gateway_event("login_failed_dialog", T0 - timedelta(hours=2)),
+        "needs_human": gateway_event("needs_human", T0 - timedelta(seconds=5), data=BUDGET_HOLD),
+    }
+    gateway = {"phase": "needs-human", "last_events": events}
+    assert details(gateway=gateway)[AlertClass.NEEDS_HUMAN].startswith(
+        "gateway phase is needs-human: the restart budget is exhausted"
+    )
+
+
 def test_needs_human_after_a_latched_start_names_the_earlier_rejection() -> None:
     # The gateway's rejected-login latch: at a start whose secret files IBKR already rejected
     # it does not log in at all. There is no login_failed_dialog in this start, only

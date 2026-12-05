@@ -79,6 +79,67 @@ def test_optional_event_fields_degrade_to_safe_values() -> None:
     assert (event.src, event.level, event.boot_id, event.seq) == ("unknown", "info", None, None)
 
 
+def test_an_event_keeps_the_restart_budget_fields_of_its_data_and_nothing_else() -> None:
+    # The gateway's restart budget holds a start with needs_human and data that names why
+    # (ADR 0019). The rules need the reason and two counts; every other value is dropped
+    # here, so a value the gateway may ever put there cannot reach a notification.
+    data = {
+        "reason": "restart_budget_exhausted",
+        "quick_failures": "5",
+        "budget": "5",
+        "window_s": "1800",
+        "min_uptime_s": "600",
+        "note": "CANARY_USER DU1234567",
+    }
+    event = parse_event(event_line("needs_human", data=data))
+    assert event is not None
+    assert dict(event.data) == {
+        "reason": "restart_budget_exhausted",
+        "quick_failures": "5",
+        "budget": "5",
+    }
+    assert "CANARY" not in repr(event)
+    assert "DU1234567" not in repr(event)
+
+
+def test_a_count_written_as_a_json_number_is_kept_as_its_digits() -> None:
+    event = parse_event(event_line("needs_human", data={"quick_failures": 5, "budget": 0}))
+    assert event is not None
+    assert dict(event.data) == {"quick_failures": "5", "budget": "0"}
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"reason": "CANARY_USER"},
+        {"reason": "Restart_Budget_Exhausted"},
+        {"quick_failures": "five"},
+        {"quick_failures": "-1"},
+        {"quick_failures": "1e3"},
+        {"quick_failures": " 5"},
+        {"quick_failures": "1234567"},
+        {"quick_failures": chr(0xFF15)},  # a fullwidth digit: str.isdigit() would accept it
+        {"quick_failures": True},
+        {"quick_failures": -1},
+        {"quick_failures": 2.5},
+        {"budget": None},
+        "reason=restart_budget_exhausted",
+        ["reason", "restart_budget_exhausted"],
+        None,
+    ],
+)
+def test_data_outside_the_vocabulary_is_dropped(data: object) -> None:
+    event = parse_event(event_line("needs_human", data=data))
+    assert event is not None
+    assert dict(event.data) == {}
+
+
+def test_an_event_without_data_has_empty_data() -> None:
+    event = parse_event(event_line("login_completed"))
+    assert event is not None
+    assert dict(event.data) == {}
+
+
 def test_a_metrics_line_keeps_only_measured_known_numeric_keys() -> None:
     sample = parse_metrics(
         metrics_line(

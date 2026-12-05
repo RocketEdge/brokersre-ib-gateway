@@ -6,22 +6,46 @@ Alert class `needs_human` · default severity critical · [all runbooks](../READ
 
 The gateway's phase is `needs-human`: nothing will change until a person acts. The container
 stays up and reports unhealthy on purpose; it does not exit, so a restart policy cannot send
-another login. The message names the cause when it is known. There are three:
+another login. The message names the cause when it is known. There are four:
 
 | Event before the phase | Cause |
 |---|---|
 | `login_failed_dialog` | IBKR rejected the username or password in this start. |
 | `login_rejected_latched` | IBKR rejected these credentials at an earlier start and the secret files have not changed since. This start did not log in at all (the rejected-login latch, [ADR 0016](../../adr/0016-rejected-login-latch.md)). |
 | `needs_human` | The second factor was not approved after `TWOFA_MAX_PROMPTS` prompts. |
+| `needs_human` with `data.reason` `restart_budget_exhausted` | The restart budget held this start ([ADR 0019](../../adr/0019-bounded-self-healing.md)). The message says "the restart budget is exhausted" and names the count of quick failures and the budget. |
+
+**The restart budget.** Every start of the gateway is a login, and on a live account a
+second-factor push to a phone. So the gateway counts its **quick failures**: starts since
+the last requested stop, begun within `RESTART_BUDGET_WINDOW_S` (30 minutes by default),
+that ended within `RESTART_BUDGET_MIN_UPTIME_S` (10 minutes by default). Such a start ended
+because IBC ended by itself, because the image's liveness watchdog ended a Gateway whose
+API stopped answering, because the preflight failed, or because the container was killed.
+A start that finds `RESTART_BUDGET` (5 by default) quick failures before it does not log
+in: it holds in `needs-human`. This is not about a second factor and not about the
+credentials: a gateway that failed again and again would most likely fail the same way
+once more.
 
 The alert is sent again on the escalation channels 10 and 30 minutes after it began.
 
 ## Check first
 
-- Which of the three events came last:
+- Which of the events came last:
   `docker compose ... logs --since 2h ib-gateway`.
 - The preflight shows the latch and when IBKR refused:
   `docker compose ... run --rm ib-gateway doctor` (check `login_latch`).
+
+For a restart-budget hold:
+
+- What ended the earlier starts. Each start that failed left one of these events on the log
+  volume: `ibc_exited` (IBC ended; its `data.cause` is `ibc` when it ended by itself and
+  `liveness` when the watchdog ended it), `api_unresponsive` (the watchdog found the API
+  not answering) or `doctor_failed` (the preflight stopped the start):
+  `docker compose ... exec ib-gateway grep -e ibc_exited -e api_unresponsive -e doctor_failed //var/log/ibgateway/events/events.jsonl`.
+- The budget's own record, one line per start and end (times and boot ids only):
+  `docker compose ... exec ib-gateway cat //var/log/ibgateway/state/restart-budget`.
+- Look for the other alerts of the last hour: [restart_storm](../restart_storm/README.md),
+  [gateway_exited](../gateway_exited/README.md), [resource_alert](../resource_alert/README.md).
 
 ## What to do
 
@@ -45,14 +69,32 @@ with `LOGIN_LATCH=clear`, then remove that setting again.
 2. Restart the container: `docker compose ... restart ib-gateway`.
 3. Approve the prompt.
 
+**The restart budget is exhausted** (`needs_human`, "the restart budget is exhausted"):
+
+1. Find the cause from the events above. `doctor_failed` names the setting and its fix;
+   `ibc_exited` with an `oom_kill` beside it is memory
+   ([resource_alert](../resource_alert/README.md)); repeated `api_unresponsive` is a Gateway
+   that hangs after its login ([api_unhealthy](../api_unhealthy/README.md)).
+2. Fix it. `docker compose ... run --rm ib-gateway doctor` checks the settings without a
+   login.
+3. With the person who approves the second factor ready, restart the container:
+   `docker compose ... restart ib-gateway`. A requested stop is recorded, so the next start
+   has a fresh budget and logs in.
+
 ## What not to do
 
 - Do not restart without changing anything. With the latch the gateway holds again without
   a login; without it every restart sends the rejected credentials again, and repeated
-  failed logins can lock the account.
-- Do not set `LOGIN_LATCH=off` to get past this alert.
-- Do not delete `state/login-rejected` or the log volume to "reset" the gateway: the record
-  is what protects the account.
+  failed logins can lock the account. After a budget hold a restart releases the hold, and
+  the loop it stopped starts again.
+- Do not set `LOGIN_LATCH=off` to get past this alert, and do not set `RESTART_BUDGET=0` to
+  get past a budget hold.
+- Do not delete `state/login-rejected`, `state/restart-budget` or the log volume to "reset"
+  the gateway: the records are what protect the account.
+- Do not add a tool that restarts unhealthy containers (an autoheal container, a Kubernetes
+  `livenessProbe`). The gateway is unhealthy on purpose in this phase, and such a restart is
+  a requested stop: it would reset the budget and start the loop again, with a login each
+  time.
 
 ## When it clears
 
