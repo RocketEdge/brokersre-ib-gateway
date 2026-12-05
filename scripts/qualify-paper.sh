@@ -22,7 +22,8 @@
 # found by users. This script starts the image in the hardened reference configuration
 # (read-only root, no capabilities), lets it log in to a PAPER account once, and checks what a
 # desk relies on: the phase reaches logged-in, the health check agrees, the API answers its
-# handshake, the relay opens, the container stays up after the login, the event sequence is
+# handshake, the relay opens, the Gateway stays logged in after the login (the container runs,
+# the phase still reads logged-in, no event says the session ended), the event sequence is
 # complete and gap-free, no window was left unhandled, and a stop logs out inside the grace
 # period. The verdict comes from those required checks: QUALIFIED only when every one of them
 # was recorded as passed and no check failed. A required check that could not run (the
@@ -38,9 +39,15 @@
 #     the protocol handshake only), so no order can be placed, changed or cancelled;
 #   - one session per username: do not run two qualifications with the same username at once;
 #   - the result holds no username, password or account id. The log volume a failed run keeps
-#     is not part of the result: its raw IBC log can contain the username.
+#     is not part of the result: its raw logs (ibc/ibc.log, jts/launcher.log) can hold the
+#     username, the full account id (in a window title), the host name and a session id. Keep
+#     it private and never paste them into an issue;
+#   - every run has a name of its own (ibgw-qualify-<epoch seconds>-<random>) and refuses to
+#     start when a container or volume of that name exists, so an earlier run's kept evidence
+#     is never reused or removed.
 #
-# Exit status: 0 qualified; 1 not qualified (see result.json); 2 usage error.
+# Exit status: 0 qualified; 1 not qualified (see result.json), or refused to start because a
+# container or volume of the run's name exists (no result.json); 2 usage error.
 # Needs only bash and the docker CLI on the host: JSON is built and read with the jq inside
 # the image. QUALIFY_DOCKER_ARGS adds arguments to `docker run` (the offline test passes
 # --network none).
@@ -98,8 +105,11 @@ host_path() {
 }
 
 mkdir -p "${out_dir}"
-name="ibgw-qualify-$$"
 started_epoch="${EPOCHSECONDS:-$(date +%s)}"
+# A name of its own for every run: epoch seconds and 32 random bits. Not `$$`: Git Bash's
+# process ids are small counters that repeat, and a later run reused an earlier run's kept log
+# volume (2026-12-05 review).
+name="ibgw-qualify-${started_epoch}-$(printf '%04x%04x' "${RANDOM}" "${RANDOM}")"
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 checks="" # newline-separated "status<TAB>name<TAB>detail"
 reason=""
@@ -115,6 +125,14 @@ settled=" (no wait for late reports: the login did not complete)"
 required_checks="login healthcheck api_handshake relay stays_up event_sequence unknown_windows expected_events graceful_stop"
 # The events a completed login must have written (log contract v2).
 expected_events="container_start ibc_starting login_dialog login_completed relay_opened"
+# The events that say the Gateway's session ended or waits for a person: IBC ended, the
+# entrypoint holds the container for a person, the liveness watchdog found the API dead
+# (api_unresponsive, from the self-healing change of ADR 0019; an image without it never
+# writes the event). A good run has none: the events are copied before the script's own stop.
+# The entrypoint can hold a container after IBC ended, so "it still runs" alone is no proof
+# that the Gateway stayed logged in (2026-12-05 review).
+ended_events="ibc_exited needs_human api_unresponsive"
+settle_phase=""
 events_file="${out_dir}/events.jsonl"
 # The image reports a window nobody handles only once it has stayed open for its grace period
 # (UNKNOWN_WINDOW_GRACE_S, 10 s unless QUALIFY_DOCKER_ARGS sets it). The verdict on such
@@ -144,6 +162,16 @@ running() { [ "$(docker inspect -f '{{.State.Running}}' "${name}" 2>/dev/null)" 
 # image_jq <jq arguments...>: the image's own jq, reading standard input (the host may have no
 # jq). It runs in a throwaway container, so it works whether or not the gateway still runs.
 image_jq() { docker run --rm -i --entrypoint jq "${image}" "$@"; }
+# exit_facts: how the stopped container ended, for a reason or a detail: "exit code N", plus
+# ", OOMKilled: out of memory" when the kernel ended it for lack of memory. It asks Docker, so
+# it must run before the cleanup removes the container.
+exit_facts() {
+  local code oom
+  code="$(docker inspect -f '{{.State.ExitCode}}' "${name}" 2>/dev/null)"
+  oom="$(docker inspect -f '{{.State.OOMKilled}}' "${name}" 2>/dev/null)"
+  printf 'exit code %s' "${code:-unknown}"
+  if [ "${oom}" = "true" ]; then printf ', OOMKilled: out of memory'; fi
+}
 
 # shellcheck disable=SC2317,SC2329  # invoked through the EXIT trap
 cleanup() {
@@ -164,10 +192,18 @@ cleanup() {
     echo
     echo "kept for diagnosis: log volume ${name}-logs (the container and ${name}-settings, which held the session token, are removed)"
     echo "read the IBC log:  MSYS_NO_PATHCONV=1 docker run --rm --network none -v ${name}-logs:/l:ro --entrypoint cat ${image} /l/ibc/ibc.log"
-    echo "the raw IBC log can contain the username (never the password or the session token): keep it private"
+    echo "its raw logs (ibc/ibc.log, jts/launcher.log) can hold the username, the full account id (in a window title), the host name and a session id: keep it private and never paste them into an issue"
     echo "remove it:         docker volume rm ${name}-logs"
   fi
 }
+# Refuse a name that is taken, before the trap is set: the run would mount an existing volume,
+# and its cleanup would remove a container and volumes that are not its own.
+for taken in "container:${name}" "volume:${name}-settings" "volume:${name}-logs"; do
+  if docker "${taken%%:*}" inspect "${taken#*:}" >/dev/null 2>&1; then
+    echo "qualify-paper.sh: ${taken%%:*} ${taken#*:} already exists (an earlier run's evidence?); refusing to start, nothing was started or removed" >&2
+    exit 1
+  fi
+done
 trap cleanup EXIT
 
 echo "qualifying ${image} (paper, read-only API, one login attempt)"
@@ -190,7 +226,7 @@ if [ -z "${reason}" ]; then
   last=""
   while true; do
     if ! running; then
-      reason="the container exited before the login completed (exit code $(docker inspect -f '{{.State.ExitCode}}' "${name}" 2>/dev/null))"
+      reason="the container exited before the login completed ($(exit_facts))"
       break
     fi
     now="$(phase)"
@@ -232,26 +268,39 @@ fi
 # --- checks on a logged-in Gateway ------------------------------------------------------
 if [ -z "${reason}" ]; then
   check pass login "phase logged-in after ${login_seconds} s"
+  # A check inside a container that has stopped is recorded as such, without a reason of its
+  # own: the stop is the finding, and stays_up below reports it with Docker's facts. The loop
+  # ends at the first failed try on a stopped container (it used to try 30 times, 2 s apart,
+  # and the stop was reported a minute late, as an unhealthy Gateway).
   healthy=0
   for _ in $(seq 1 30); do
     if in_container 'TRADING_MODE=paper /usr/local/lib/brokersre/healthcheck.sh' >/dev/null 2>&1; then
       healthy=1
       break
     fi
+    running || break
     sleep 2
   done
-  if [ "${healthy}" -eq 1 ]; then check pass healthcheck "healthy"; else
+  if [ "${healthy}" -eq 1 ]; then
+    check pass healthcheck "healthy"
+  elif ! running; then
+    check fail healthcheck "the container stopped before the health check passed"
+  else
     check fail healthcheck "not healthy within 60 s of logging in"
     reason="${reason:-the health check did not turn healthy}"
   fi
   if handshake="$(in_container '/usr/local/lib/brokersre/api-handshake.sh 127.0.0.1 4002 10' 2>&1)"; then
     check pass api_handshake "${handshake#ok: }"
+  elif ! running; then
+    check fail api_handshake "not run: the container stopped"
   else
     check fail api_handshake "${handshake:-no output}"
     reason="${reason:-the API did not answer its handshake}"
   fi
   if in_container 'timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.1/4004"' 2>/dev/null; then
     check pass relay "relay port 4004 open after login"
+  elif ! running; then
+    check fail relay "not run: the container stopped"
   else
     check fail relay "relay port 4004 closed although the phase is logged-in"
     reason="${reason:-the relay did not open}"
@@ -269,6 +318,8 @@ if [ -z "${reason}" ]; then
     done
     exit 1' 2>/dev/null)"; then
     check info resources "${resources}"
+  elif ! running; then
+    check info resources "no resource sample: the container stopped"
   else
     check info resources "no resource sample in phase logged-in within 45 s"
   fi
@@ -285,6 +336,9 @@ if [ -z "${reason}" ]; then
   after_login_s=$((SECONDS - logged_in_at))
   if running; then
     stayed_up=1
+    # Running is not enough (the entrypoint holds a container after IBC ended): stays_up also
+    # wants the phase still logged-in at this moment.
+    settle_phase="$(phase)"
     settled=" reported within ${window_settle_s} s of the login (grace period ${window_grace_s} s: a window that opened up to ${window_margin_s} s after the login is covered)"
   else
     settled=" reported before the container stopped, about ${after_login_s} s after the login"
@@ -300,16 +354,52 @@ if docker cp "${name}:/var/log/ibgateway/events/events.jsonl" "$(host_path "${ou
 fi
 if [ -n "${login_seconds}" ]; then
   if [ "${stayed_up}" -eq 1 ]; then
-    check pass stays_up "still running ${after_login_s} s after the login"
+    # Still running: the Gateway also has to be logged in, by the phase and by the events.
+    lost=""
+    if [ "${settle_phase}" != "logged-in" ]; then lost="phase ${settle_phase:-unknown}"; fi
+    if [ "${events_ok}" -eq 1 ]; then
+      # shellcheck disable=SC2016  # $ended, $names and $e are jq variables
+      if ended_event="$(image_jq -r -s --arg ended "${ended_events}" '($ended | split(" ")) as $names
+        | [.[] | select(.event as $e | any($names[]; . == $e))] | first // empty
+        | "\(.event): \(.msg // "")"' <"${events_file}" 2>/dev/null)"; then
+        if [ -n "${ended_event}" ]; then lost="${lost:+${lost}; }event ${ended_event}"; fi
+      else
+        lost="${lost:+${lost}; }events.jsonl could not be read"
+      fi
+    fi
+    if [ -z "${lost}" ]; then
+      check pass stays_up "still running and logged in ${after_login_s} s after the login"
+    else
+      check fail stays_up "the container still runs ${after_login_s} s after the login, but the Gateway did not stay logged in (${lost})"
+      reason="${reason:-the Gateway did not stay logged in (${lost})}"
+    fi
   else
-    exit_code="$(docker inspect -f '{{.State.ExitCode}}' "${name}" 2>/dev/null)"
+    # Stopped: say when, on one clock (Docker's FinishedAt minus the ts of login_completed,
+    # both UTC from the same kernel), not when this script noticed, and how (exit code, OOM).
+    stop_facts="$(exit_facts)"
+    finished_at="$(docker inspect -f '{{.State.FinishedAt}}' "${name}" 2>/dev/null)"
     last_event="unknown (events.jsonl could not be copied)"
+    stopped_after=""
     if [ "${events_ok}" -eq 1 ]; then
       last_event="$(image_jq -r -s 'if length == 0 then "none" else (last | "\(.event // "?"): \(.msg // "")") end' \
         <"${events_file}" 2>/dev/null)" || last_event="unknown (events.jsonl could not be read)"
+      if [[ "${finished_at}" =~ ^[0-9]{4}- ]] && [[ "${finished_at}" != 0001-* ]]; then
+        # shellcheck disable=SC2016  # $finished is a jq variable
+        stopped_after="$(image_jq -r -s --arg finished "${finished_at}" '
+          def epoch: (sub("[.][0-9]+"; "") | fromdateiso8601)
+            + ((capture("(?<f>[.][0-9]+)").f | "0" + . | tonumber) // 0);
+          [.[] | select(.event == "login_completed") | .ts] | first // empty
+          | ($finished | epoch) - epoch | if . < 0 then 0 else . end | . + 0.5 | floor' \
+          <"${events_file}" 2>/dev/null)" || stopped_after=""
+      fi
     fi
-    check fail stays_up "the container stopped about ${after_login_s} s after the login (exit code ${exit_code:-unknown}; last event: ${last_event})"
-    reason="${reason:-the container stopped about ${after_login_s} s after the login (exit code ${exit_code:-unknown})}"
+    stopped="the container was seen stopped about ${after_login_s} s after the login"
+    if [[ "${stopped_after}" =~ ^[0-9]+$ ]]; then
+      stopped="the container stopped about ${stopped_after} s after the login"
+      settled=" reported before the container stopped, about ${stopped_after} s after the login"
+    fi
+    check fail stays_up "${stopped} (${stop_facts}; last event: ${last_event})"
+    reason="${reason:-${stopped} (${stop_facts})}"
   fi
 fi
 # A login that did not complete keeps its single failure: without a copy nothing is added, and
