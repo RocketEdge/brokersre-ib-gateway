@@ -36,6 +36,7 @@ setup() {
     '  esac' \
     'fi' \
     'printf "ibc-cmd %s\n" "$*" >>"${CALLS}"' \
+    'if [ -e "${WORK}/stop_fails" ]; then exit 1; fi' \
     'if [ "$(cat "${WORK}/dies_on")" = "$1" ]; then printf "no\n" >"${WORK}/alive"; fi' >"${WORK}/bin/ibc-cmd"
   printf '%s\n' '#!/usr/bin/env bash' '[ "$(cat "${WORK}/alive" 2>/dev/null)" = "yes" ]' >"${WORK}/bin/pgrep"
   printf '%s\n' '#!/usr/bin/env bash' 'printf "pkill %s\n" "$*" >>"${CALLS}"' \
@@ -179,6 +180,98 @@ handshakes() {
   ! grep -q '^pkill' "${CALLS}"
 }
 
+@test "the trip writes the last answered handshake into the marker" {
+  # The restart budget counts a trip's start as living until then, not until the trip.
+  export LIVENESS_GRACE_S=0 LIVENESS_FAILURES=2 LIVENESS_STOP_GRACE_S=1
+  printf '0\n' >"${WORK}/handshake"
+  tick_at 1000000
+  tick_at 1000030
+  printf '1\n' >"${WORK}/handshake"
+  tick_at 1000060
+  tick_at 1000090
+  [ "${TICK}" -eq 10 ]
+  liveness_trip
+  [ "$(cat "${RUN_DIR}/liveness-tripped")" = "1000030" ]
+}
+
+@test "a trip of an API that never answered writes never into the marker" {
+  export LIVENESS_GRACE_S=0 LIVENESS_FAILURES=2 LIVENESS_STOP_GRACE_S=1
+  tick_at 1000000
+  tick_at 1000030
+  [ "${TICK}" -eq 10 ]
+  liveness_trip
+  [ "$(cat "${RUN_DIR}/liveness-tripped")" = "never" ]
+}
+
+@test "a trip is abandoned when the phase has left logged-in since the last probe" {
+  # The phase is read before the probes; IBC may have moved it on meanwhile (a re-login, or
+  # needs-human, which must hold and never exit into the restart policy).
+  local phase rc
+  export LIVENESS_STOP_GRACE_S=1
+  liveness_read_settings
+  for phase in needs-human login restarting; do
+    printf '%s\n' "${phase}" >"${LOG_DIR}/state/phase"
+    LIVENESS_STREAK=6
+    rc=0
+    liveness_trip || rc=$?
+    [ "${rc}" -eq 1 ]
+    [ "$(cat "${LOG_DIR}/state/phase")" = "${phase}" ]
+    [ "${LIVENESS_STREAK}" -eq 0 ]
+  done
+  [ ! -e "${RUN_DIR}/liveness-tripped" ]
+  [ ! -e "${CALLS}" ]
+  [ ! -e "${EVENTS}" ] || ! grep -q api_unresponsive "${EVENTS}"
+}
+
+@test "a STOP that could not be sent goes straight to SIGTERM, without the STOP grace" {
+  export LIVENESS_STOP_GRACE_S=30 LIVENESS_KILL_GRACE_S=5
+  printf 'TERM\n' >"${WORK}/dies_on"
+  : >"${WORK}/stop_fails"
+  liveness_read_settings
+  SECONDS=0
+  liveness_stop_gateway
+  [ "${SECONDS}" -lt 5 ]
+  run cat "${CALLS}"
+  [ "${lines[0]}" = "ibc-cmd STOP" ]
+  [ "${lines[1]}" = 'pkill -TERM -f ibcalpha\.ibc' ]
+  [ "${#lines[@]}" -eq 2 ]
+}
+
+@test "a pgrep or pkill that hangs cannot hold the stop for ever" {
+  # Reading a stuck process's command line can block; each look is bounded.
+  export LIVENESS_STOP_GRACE_S=1 LIVENESS_KILL_GRACE_S=1
+  printf '%s\n' '#!/usr/bin/env bash' 'exec sleep 120' >"${WORK}/bin/hang"
+  chmod +x "${WORK}/bin/hang"
+  export LIVENESS_PGREP="${WORK}/bin/hang" LIVENESS_PKILL="${WORK}/bin/hang"
+  liveness_read_settings
+  SECONDS=0
+  liveness_stop_gateway
+  [ "${SECONDS}" -lt 40 ]
+}
+
+@test "the stop takes its grace periods as arguments (the entrypoint's shutdown uses it)" {
+  export LIVENESS_STOP_GRACE_S=60 LIVENESS_KILL_GRACE_S=60
+  printf 'never\n' >"${WORK}/dies_on"
+  liveness_read_settings
+  SECONDS=0
+  liveness_stop_gateway 1 1
+  [ "${SECONDS}" -lt 10 ]
+  run cat "${CALLS}"
+  [ "${lines[2]}" = 'pkill -KILL -f ibcalpha\.ibc' ]
+}
+
+@test "LIVENESS_ACTION accepts none, off and no, in any case" {
+  local value
+  for value in none NONE off Off no NO; do
+    LIVENESS_ACTION="${value}" liveness_read_settings
+    [ "${LIVENESS_ACTION_EFFECTIVE}" = "none" ]
+    LIVENESS_ACTION="${value}" run liveness_invalid_settings
+    [ "${output}" = "" ]
+  done
+  LIVENESS_ACTION=EXIT liveness_read_settings
+  [ "${LIVENESS_ACTION_EFFECTIVE}" = "exit" ]
+}
+
 @test "a Gateway that ignores STOP gets SIGTERM, then SIGKILL" {
   export LIVENESS_STOP_GRACE_S=1 LIVENESS_KILL_GRACE_S=1
   printf 'never\n' >"${WORK}/dies_on"
@@ -261,18 +354,22 @@ handshakes() {
 }
 
 @test "SIGTERM ends the loop at once, without a trip" {
+  # Descriptors closed: an orphaned sleep must not keep bats waiting if the trap is missing. The
+  # exit status tells a handled TERM (0, the loop ended) from death by the signal (143).
+  local rc=0 waited=0
   export LIVENESS_INTERVAL_S=3600 LIVENESS_GRACE_S=3600
-  bash "${BROKERSRE_LIB}/liveness.sh" &
+  bash "${BROKERSRE_LIB}/liveness.sh" 3>&- >/dev/null 2>&1 &
   LOOP_PID=$!
   sleep 0.5
   kill -TERM "${LOOP_PID}"
-  local waited=0
   while kill -0 "${LOOP_PID}" 2>/dev/null && [ "${waited}" -lt 30 ]; do
     sleep 0.1
     waited=$((waited + 1))
   done
-  ! kill -0 "${LOOP_PID}" 2>/dev/null
-  wait "${LOOP_PID}" || true
+  run kill -0 "${LOOP_PID}"
+  [ "${status}" -ne 0 ]
+  wait "${LOOP_PID}" || rc=$?
   LOOP_PID=""
+  [ "${rc}" -eq 0 ]
   [ ! -e "${EVENTS}" ] || ! grep -q api_unresponsive "${EVENTS}"
 }

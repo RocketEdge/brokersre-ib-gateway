@@ -172,6 +172,26 @@ phase_fn() { bash -c "source '${BROKERSRE_LIB}/log.sh'; phase_write \"\$@\"" _ "
   done
 }
 
+@test "phase_write --only-from=PHASE writes only over that phase, and says when it did not" {
+  # The liveness watchdog moves logged-in to stopping in one step under the lock, so that a phase
+  # IBC wrote after the watchdog's last look (needs-human, a re-login) is never overwritten.
+  mkdir -p "${LOG_DIR}/state"
+  echo logged-in >"${LOG_DIR}/state/phase"
+  run phase_fn stopping --only-from=logged-in
+  [ "$status" -eq 0 ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "stopping" ]
+  for phase in needs-human login restarting stopped; do
+    echo "${phase}" >"${LOG_DIR}/state/phase"
+    run phase_fn stopping --only-from=logged-in
+    [ "$status" -eq 3 ]
+    [ "$(cat "${LOG_DIR}/state/phase")" == "${phase}" ]
+  done
+  rm -f "${LOG_DIR}/state/phase"
+  run phase_fn stopping --only-from=logged-in
+  [ "$status" -eq 3 ]
+  [ ! -e "${LOG_DIR}/state/phase" ]
+}
+
 @test "the entrypoint's own write is never refused (it is the one that ends the gateway)" {
   mkdir -p "${LOG_DIR}/state"
   echo stopping >"${LOG_DIR}/state/phase"

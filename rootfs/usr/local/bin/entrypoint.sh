@@ -33,6 +33,10 @@ source "${BROKERSRE_LIB}/start-ibc.sh"
 source "${BROKERSRE_LIB}/login-latch.sh"
 # shellcheck source=/dev/null
 source "${BROKERSRE_LIB}/restart-budget.sh"
+# Functions only (sourced): the stop sequence the shutdown shares with the watchdog, and the
+# watchdog's settings.
+# shellcheck source=/dev/null
+source "${BROKERSRE_LIB}/liveness.sh"
 
 IBC_PID="" XVFB_PID="" VNC_PID="" SOCAT_PID="" TAIL_PID="" SAMPLER_PID="" LIVENESS_PID=""
 # Restart budget (ADR 0019, H2): BUDGET_ACTIVE=yes once this start is recorded (IBC_LAUNCH
@@ -110,16 +114,15 @@ shutdown() {
   stop_liveness
   set_phase stopping
   if [ -n "${IBC_PID}" ] && kill -0 "${IBC_PID}" 2>/dev/null; then
-    if [ "${IBC_COMMAND_SERVER_PORT}" != "0" ] && tcp_open 127.0.0.1 "${IBC_COMMAND_SERVER_PORT}" 1; then
-      "${BROKERSRE_LIB}/ibc-cmd.sh" STOP >/dev/null 2>&1 || true
-    else
-      kill -TERM "${IBC_PID}" 2>/dev/null || true
-    fi
-    for _ in $(seq 1 60); do
-      kill -0 "${IBC_PID}" 2>/dev/null || break
-      sleep 1
-    done
-    if kill -0 "${IBC_PID}" 2>/dev/null; then kill -KILL "${IBC_PID}" 2>/dev/null || true; fi
+    # IBC's start script goes first (SIGKILL), then the Gateway: STOP through the command server
+    # (waited for up to 60 s when delivered), SIGTERM, 10 s, SIGKILL. The same sequence as the
+    # watchdog's (liveness_stop_gateway). Why the script first: it starts a new Gateway when the
+    # one it waits for ends while an autorestart file exists, which the Gateway leaves after its
+    # first daily restart, and a stop must never log in again (review of 2026-12-05, S8; before,
+    # the stop sent STOP, the script relaunched, and the container was killed at Docker's grace).
+    LIVENESS_IBC_PID="${IBC_PID}" liveness_stop_gateway 60 10
+    # Reap the killed script here, its job notice discarded: the output is JSON events only.
+    wait "${IBC_PID}" 2>/dev/null || true
   fi
   stop_sampler
   for p in "${TAIL_PID}" "${SOCAT_PID}" "${VNC_PID}" "${XVFB_PID}"; do
@@ -230,8 +233,10 @@ rm -f "${RUN_DIR}/liveness-tripped" 2>/dev/null || true
 start_ibc
 # Liveness watchdog (liveness.sh, ADR 0019, H3): ends a logged-in Gateway whose API stopped
 # answering. It gets the process id of IBC's start script, which it ends first so that the
-# script cannot start a new Gateway (see liveness_end_ibc_script). LIVENESS_ACTION=none: none.
-if [ "${LIVENESS_ACTION:-exit}" != "none" ]; then
+# script cannot start a new Gateway (see liveness_end_ibc_script). LIVENESS_ACTION=none (or
+# off, no): none.
+liveness_read_settings
+if [ "${LIVENESS_ACTION_EFFECTIVE}" = "exit" ]; then
   LIVENESS_IBC_PID="${IBC_PID}" "${BROKERSRE_LIB}/liveness.sh" &
   LIVENESS_PID=$!
 fi
@@ -242,12 +247,27 @@ rc=0
 wait "${IBC_PID}" 2>/dev/null || rc=$?
 ended_phase="$(current_phase)"
 end_cause="ibc"
+useful_until=""
 if [ -e "${RUN_DIR}/liveness-tripped" ]; then
   end_cause="liveness"
   # The watchdog ended IBC's start script and is now ending the Gateway JVM (at most about
-  # LIVENESS_STOP_GRACE_S + LIVENESS_KILL_GRACE_S + 15 s): let it finish, so the container does
-  # not end under a Gateway that is still logging out.
-  if [ -n "${LIVENESS_PID}" ]; then wait "${LIVENESS_PID}" 2>/dev/null || true; fi
+  # LIVENESS_STOP_GRACE_S + LIVENESS_KILL_GRACE_S + 15 s, plus the bounded looks): let it finish,
+  # so the container does not end under a Gateway that is still logging out. The wait is capped
+  # (review S7): a watchdog that never returns must not leave the container in phase stopping,
+  # neither exited nor held; the container's end then takes the JVM with it.
+  if [ -n "${LIVENESS_PID}" ]; then
+    liveness_cap=$((LIVENESS_STOP_GRACE + LIVENESS_KILL_GRACE + 60))
+    for ((liveness_waited = 0; liveness_waited < liveness_cap * 2; liveness_waited++)); do
+      kill -0 "${LIVENESS_PID}" 2>/dev/null || break
+      sleep 0.5
+    done
+    kill -KILL "${LIVENESS_PID}" 2>/dev/null || true
+    wait "${LIVENESS_PID}" 2>/dev/null || true
+  fi
+  # The marker holds the last answered handshake, or `never`: the start was useful until then
+  # (for the restart budget; a start that never answered lived 0 s).
+  read -r useful_until <"${RUN_DIR}/liveness-tripped" 2>/dev/null || true
+  if [ "${useful_until}" = "never" ]; then useful_until="${RESTART_BUDGET_STARTED_AT:-}"; fi
 fi
 stop_liveness
 if [ "${ended_phase}" = "needs-human" ]; then
@@ -268,7 +288,7 @@ fi
 log_event_data ibc warn ibc_exited \
   "$(json_object ibc_status "${rc}" phase "${ended_phase}" uptime_s "$((EPOCHSECONDS - CONTAINER_START_EPOCH))" cause "${end_cause}" exit_code 75)" \
   "IBC process exited with status ${rc}"
-if [ "${BUDGET_ACTIVE}" = "yes" ]; then restart_budget_record_end "${end_cause}" || true; fi
+if [ "${BUDGET_ACTIVE}" = "yes" ]; then restart_budget_record_end "${end_cause}" "${useful_until}" || true; fi
 stop_sampler
 set_phase exited
 exit 75

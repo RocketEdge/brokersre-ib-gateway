@@ -21,18 +21,28 @@
 # Rule: every LIVENESS_INTERVAL_S, while the phase is logged-in and has been for at least
 # LIVENESS_GRACE_S, run the handshake against 127.0.0.1 on the trading mode's API port with a
 # LIVENESS_TIMEOUT_S timeout. Any other phase starts the count and the grace period over; one
-# answer starts the count over. After LIVENESS_FAILURES failures in a row:
-#   1. emit api_unresponsive (error, src healthcheck, data: failures, interval_s, port);
-#   2. create ${RUN_DIR}/liveness-tripped, which tells the entrypoint why IBC ended;
-#   3. set the phase to stopping (the relay closes; IBC's late lines cannot move it back);
+# answer starts the count over (and is remembered as the last answer). After LIVENESS_FAILURES
+# failures in a row:
+#   1. move the phase from logged-in to stopping in one step under the phase lock
+#      (phase_write --only-from=logged-in): when IBC has meanwhile written another phase
+#      (needs-human, a re-login), the trip is abandoned and the count starts over, so a state
+#      that waits for a person is never turned into an exit. stopping closes the relay, and
+#      IBC's late lines cannot move it back;
+#   2. emit api_unresponsive (error, src healthcheck, data: failures, interval_s, port);
+#   3. write ${RUN_DIR}/liveness-tripped, which tells the entrypoint why IBC ended; it holds the
+#      epoch of the last answered handshake, or `never`, for the restart budget (a start that
+#      the watchdog ended was useful only until then);
 #   4. end IBC's start script (LIVENESS_IBC_PID) with SIGKILL, so that it cannot start a new
 #      Gateway when this one ends (see liveness_end_ibc_script); the entrypoint, whose wait for
 #      that script now returns, waits for this watchdog to finish step 5;
-#   5. ask IBC to STOP through its command server, wait up to LIVENESS_STOP_GRACE_S for the JVM
-#      to end, then SIGTERM it, wait up to LIVENESS_KILL_GRACE_S, then SIGKILL it.
+#   5. ask IBC to STOP through its command server; when STOP was delivered, wait up to
+#      LIVENESS_STOP_GRACE_S for the JVM to end; then SIGTERM it, wait up to
+#      LIVENESS_KILL_GRACE_S, then SIGKILL it (liveness_stop_gateway, which the entrypoint's
+#      own shutdown also uses).
 #
 # Settings (an invalid value means the default; liveness_invalid_settings names them):
-#   LIVENESS_ACTION        exit (default) | none (no watchdog: the behaviour before ADR 0019)
+#   LIVENESS_ACTION        exit (default) | none, off or no, in any case (no watchdog: the
+#                          behaviour before ADR 0019)
 #   LIVENESS_INTERVAL_S    seconds between probes (default 30, at least 1)
 #   LIVENESS_FAILURES      failures in a row that end the Gateway (default 6, at least 1)
 #   LIVENESS_GRACE_S       seconds in logged-in before the first probe (default 180)
@@ -77,7 +87,7 @@ liveness_numeric_specs() {
 liveness_invalid_settings() {
   local out="" spec name min value
   case "${LIVENESS_ACTION:-}" in
-    "" | exit | none) ;;
+    "" | [Ee][Xx][Ii][Tt] | [Nn][Oo][Nn][Ee] | [Oo][Ff][Ff] | [Nn][Oo]) ;;
     *) out="LIVENESS_ACTION" ;;
   esac
   while IFS= read -r spec; do
@@ -96,8 +106,10 @@ liveness_invalid_settings() {
 # LIVENESS_INTERVAL, LIVENESS_FAILURES_MAX, LIVENESS_GRACE, LIVENESS_TIMEOUT,
 # LIVENESS_STOP_GRACE, LIVENESS_KILL_GRACE.
 liveness_read_settings() {
+  # off and no are accepted beside none (and any case): a switch-off that leaves the watchdog
+  # on because of a word is a trap (the login latch is switched off with `off`).
   case "${LIVENESS_ACTION:-}" in
-    none) LIVENESS_ACTION_EFFECTIVE="none" ;;
+    [Nn][Oo][Nn][Ee] | [Oo][Ff][Ff] | [Nn][Oo]) LIVENESS_ACTION_EFFECTIVE="none" ;;
     *) LIVENESS_ACTION_EFFECTIVE="exit" ;;
   esac
   LIVENESS_INTERVAL="$(liveness_setting LIVENESS_INTERVAL_S 30 1)"
@@ -108,10 +120,11 @@ liveness_read_settings() {
   LIVENESS_KILL_GRACE="$(liveness_setting LIVENESS_KILL_GRACE_S 30 0)"
 }
 
-# liveness_init_state: start with no failure and no logged-in stretch seen.
+# liveness_init_state: start with no failure, no logged-in stretch and no answer seen.
 liveness_init_state() {
   LIVENESS_STREAK=0
   LIVENESS_SINCE=""
+  LIVENESS_LAST_OK=""
   LIVENESS_STOP_REQUESTED=0
   LIVENESS_SLEEP_PID=""
   liveness_read_settings
@@ -168,6 +181,7 @@ liveness_tick() {
   if [ $((now - LIVENESS_SINCE)) -lt "${LIVENESS_GRACE}" ]; then return 0; fi
   if liveness_probe; then
     LIVENESS_STREAK=0
+    LIVENESS_LAST_OK="${now}"
     return 0
   fi
   LIVENESS_STREAK=$((LIVENESS_STREAK + 1))
@@ -175,9 +189,20 @@ liveness_tick() {
   return 0
 }
 
-# liveness_gateway_alive: return 0 while the IBC/Gateway JVM runs.
+# liveness_gateway_alive: return 0 while the IBC/Gateway JVM runs. The look is bounded to 2 s
+# (SIGKILL 1 s later): pgrep reads every process's command line, which can block on a process
+# stuck in memory reclaim, a plausible state for a hung JVM. A look that timed out counts as
+# alive, so the stop goes on to its next step instead of believing the JVM gone. (A pgrep in
+# uninterruptible sleep cannot be ended by any signal; that case stays unbounded.)
 liveness_gateway_alive() {
-  "${LIVENESS_PGREP:-pgrep}" -f "${LIVENESS_JVM_PATTERN}" >/dev/null 2>&1
+  local rc=0
+  timeout -k 1 2 "${LIVENESS_PGREP:-pgrep}" -f "${LIVENESS_JVM_PATTERN}" >/dev/null 2>&1 || rc=$?
+  [ "${rc}" -eq 0 ] || [ "${rc}" -eq 124 ] || [ "${rc}" -eq 137 ]
+}
+
+# liveness_signal_jvm SIGNAL: send SIGNAL (TERM or KILL) to the JVM, bounded like the look.
+liveness_signal_jvm() {
+  timeout -k 1 5 "${LIVENESS_PKILL:-pkill}" "-$1" -f "${LIVENESS_JVM_PATTERN}" >/dev/null 2>&1 || true
 }
 
 # liveness_wait_gone SECONDS: wait up to SECONDS for the JVM to end, looking twice a second.
@@ -218,34 +243,43 @@ liveness_end_ibc_script() {
   kill -KILL "${pid}" 2>/dev/null || true
 }
 
-# liveness_stop_gateway: end IBC's start script (see liveness_end_ibc_script), then the JVM:
-# IBC's STOP (a tidy logout), then SIGTERM, then SIGKILL, each after its grace period. A hung
-# JVM may never process STOP (IBC handles it on the same JVM), which is why the signals follow.
-# The command is bounded by `timeout`: a command server on a hung JVM may accept the connection
-# and never answer. Always returns 0.
+# liveness_stop_gateway [STOP_GRACE] [KILL_GRACE]: end IBC's start script (see
+# liveness_end_ibc_script), then the JVM: IBC's STOP (a tidy logout), then SIGTERM, then
+# SIGKILL. The graces default to LIVENESS_STOP_GRACE_S and LIVENESS_KILL_GRACE_S; the
+# entrypoint's shutdown passes its own. A hung JVM may never process STOP (IBC handles it on the
+# same JVM), which is why the signals follow. The STOP grace is waited only when STOP was
+# delivered (ibc-cmd exit 0): a disabled or refused command server, or one that did not answer
+# within the `timeout` (a command server on a hung JVM may accept and never answer), means
+# SIGTERM at once. Always returns 0.
 liveness_stop_gateway() {
+  local stop_grace="${1:-${LIVENESS_STOP_GRACE:-60}}" kill_grace="${2:-${LIVENESS_KILL_GRACE:-30}}" rc=0
   liveness_end_ibc_script
-  timeout 15 "${LIVENESS_IBC_CMD:-${BROKERSRE_LIB}/ibc-cmd.sh}" STOP >/dev/null 2>&1 || true
-  liveness_wait_gone "${LIVENESS_STOP_GRACE}" && return 0
-  "${LIVENESS_PKILL:-pkill}" -TERM -f "${LIVENESS_JVM_PATTERN}" >/dev/null 2>&1 || true
-  liveness_wait_gone "${LIVENESS_KILL_GRACE}" && return 0
-  "${LIVENESS_PKILL:-pkill}" -KILL -f "${LIVENESS_JVM_PATTERN}" >/dev/null 2>&1 || true
+  timeout 15 "${LIVENESS_IBC_CMD:-${BROKERSRE_LIB}/ibc-cmd.sh}" STOP >/dev/null 2>&1 || rc=$?
+  if [ "${rc}" -eq 0 ]; then liveness_wait_gone "${stop_grace}" && return 0; fi
+  liveness_signal_jvm TERM
+  liveness_wait_gone "${kill_grace}" && return 0
+  liveness_signal_jvm KILL
   return 0
 }
 
-# liveness_trip: report the hung Gateway, mark the trip for the entrypoint, set phase stopping
-# and end IBC's start script and the Gateway (steps 1 to 5 of the header). The marker is written
-# before step 4, so the entrypoint knows why the script ended when its wait returns. Always
-# returns 0.
+# liveness_trip: end the hung Gateway (steps 1 to 5 of the header). Returns 1 without doing
+# anything else when the phase is no longer logged-in (step 1; the count and the grace period
+# start over), 0 after the Gateway was ended. The marker is written before step 4, so the
+# entrypoint knows why the script ended when its wait returns.
 liveness_trip() {
-  local port
+  local port rc=0
+  phase_write stopping --only-from=logged-in || rc=$?
+  if [ "${rc}" -eq 3 ]; then
+    LIVENESS_STREAK=0
+    LIVENESS_SINCE=""
+    return 1
+  fi
   port="$(liveness_port)"
   log_event_data healthcheck error api_unresponsive \
     "$(json_object failures "${LIVENESS_FAILURES_MAX}" interval_s "${LIVENESS_INTERVAL}" port "${port}")" \
     "the Gateway's API did not answer ${LIVENESS_FAILURES_MAX} handshakes in a row, ${LIVENESS_INTERVAL} s apart, while logged in: ending the Gateway so that the container's restart policy starts a new login (LIVENESS_ACTION=none switches this off)"
   mkdir -p "${RUN_DIR:-/run/brokersre}" 2>/dev/null || true
-  : >"${RUN_DIR:-/run/brokersre}/liveness-tripped" 2>/dev/null || true
-  phase_write stopping || true
+  printf '%s\n' "${LIVENESS_LAST_OK:-never}" >"${RUN_DIR:-/run/brokersre}/liveness-tripped" 2>/dev/null || true
   liveness_stop_gateway
   return 0
 }
@@ -276,8 +310,8 @@ liveness_main() {
   while [ "${LIVENESS_STOP_REQUESTED}" -eq 0 ]; do
     if ! liveness_tick; then
       [ "${LIVENESS_STOP_REQUESTED}" -eq 0 ] || break
-      liveness_trip
-      return 0
+      # An abandoned trip (the phase moved on) goes back to watching.
+      if liveness_trip; then return 0; fi
     fi
     liveness_pause "${LIVENESS_INTERVAL}"
   done

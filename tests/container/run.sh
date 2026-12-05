@@ -271,6 +271,14 @@ self_healing() {
     fail "H3 relaunch" "the stand-in JVM started $(logs_volume_cat stub-jvm-starts | wc -l | tr -d ' ') times"
   fi
   if logs_volume_cat state/restart-budget | grep -Eq '^v1 end [0-9]+ [0-9a-f]{16} liveness$'; then pass "H3: the budget recorded the end as liveness"; else fail "H3 budget record" "$(logs_volume_cat state/restart-budget | tr '\n' '|')"; fi
+  # The stand-in's API never answered, so that start was never useful: the budget records its end
+  # at its own start (a life of 0 s), not at the trip, which takes minutes with the defaults and
+  # would otherwise count as a healthy life (review of 2026-12-05, C1).
+  if logs_volume_cat state/restart-budget | awk '$2 == "start" { s[$4] = $3 } $2 == "end" && $5 == "liveness" && s[$4] == $3 { ok = 1 } END { exit !ok }'; then
+    pass "H3: a start whose API never answered is recorded as useful for 0 s"
+  else
+    fail "H3 useful life" "$(logs_volume_cat state/restart-budget | tr '\n' '|')"
+  fi
   # Killing IBC's start script must not leave bash's plain-text job notice ("Killed") in the
   # container's output, which carries JSON events only.
   if [ -z "$(docker logs ibgw-test 2>&1 | grep -v '^{' | head -3)" ]; then
@@ -290,6 +298,41 @@ self_healing() {
     pass "H3: LIVENESS_ACTION=none leaves a hung Gateway running (no api_unresponsive)"
   else
     fail "H3 none" "running=$(docker inspect -f '{{.State.Running}}' ibgw-test 2>/dev/null) phase=$(in_container 'cat /var/log/ibgateway/state/phase' 2>/dev/null)"
+  fi
+  # A requested stop must not start a new Gateway (review S8): IBC's start script starts one when
+  # the JVM it waits for ends while an autorestart file exists, so the shutdown ends the script
+  # first. The stand-in above relaunches always, and it has no command server, so its JVM gets
+  # SIGTERM. Before the fix the script forwarded TERM, started a new JVM and outlived the stop.
+  local stop_s
+  SECONDS=0
+  docker stop -t 30 ibgw-test >/dev/null 2>&1
+  stop_s="${SECONDS}"
+  if [ "$(exit_code)" = "0" ] && [ "${stop_s}" -lt 25 ] && events_match 'any(.event == "shutdown_complete")' \
+    && [ "$(logs_volume_cat stub-jvm-starts | wc -l | tr -d ' ')" = "1" ]; then
+    pass "a requested stop ends IBC's start script first: no new Gateway, exit 0 in ${stop_s} s"
+  else
+    fail "stop relaunch" "exit=$(exit_code) after ${stop_s} s, JVM starts $(logs_volume_cat stub-jvm-starts | wc -l | tr -d ' '), shutdown_complete: $(event_lines shutdown_complete | wc -l)"
+  fi
+
+  # L33: a preflight that fails at every start counts against the budget and, once it is
+  # exhausted, holds instead of exiting into the restart policy. The held start's one child (the
+  # sampler) must not inherit the credentials, which file_env exported before the preflight.
+  docker rm -f ibgw-test >/dev/null 2>&1 || true
+  docker volume rm ibgw-test-logs >/dev/null 2>&1 || true
+  run_container "${stub[@]}" -e AUTO_RESTART_TIME='9:30 PM' -e RESTART_BUDGET=2 --restart on-failure:10
+  if wait_for 120 events_match 'any(.event == "needs_human" and .data.reason == "restart_budget_exhausted")'; then sleep 5; fi
+  restarts="$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' ibgw-test 2>/dev/null)"
+  if [ "${restarts}" = "true 2" ] \
+    && events_match '(map(select(.event == "doctor_failed")) | length) == 3 and (map(select(.event == "ibc_starting")) | length) == 0' \
+    && [ "$(logs_volume_cat state/restart-budget | grep -Ec '^v1 end [0-9]+ [0-9a-f]{16} preflight$')" = "2" ]; then
+    pass "L33: a preflight that always fails is held after RESTART_BUDGET starts (two preflight ends recorded, no IBC)"
+  else
+    fail "L33 hold" "running/restarts: ${restarts}; doctor_failed: $(event_lines doctor_failed | wc -l); record: $(logs_volume_cat state/restart-budget | tr '\n' '|')"
+  fi
+  if in_container 'p=$(pgrep -f sampler.sh | head -1); [ -n "${p}" ] && ! tr "\0" "\n" <"/proc/${p}/environ" | grep -Eq "^(TWS_USERID|TWS_PASSWORD|VNC_SERVER_PASSWORD)="'; then
+    pass "L33: the held start's sampler has no credential in its environment"
+  else
+    fail "L33 secrecy" "the sampler is missing or holds a credential variable"
   fi
   docker rm -f ibgw-test >/dev/null 2>&1 || true
   docker volume rm ibgw-test-logs >/dev/null 2>&1 || true

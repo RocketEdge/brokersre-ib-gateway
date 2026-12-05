@@ -1327,8 +1327,8 @@ record_rejection() {
 @test "self_healing: PASS with the defaults, which the detail states" {
   run check self_healing
   one_result PASS self_healing
-  [[ "$(detail)" == *"after 5 quick failures"* ]]
-  [[ "$(detail)" == *"within 1800 s"* ]]
+  [[ "$(detail)" == *"after 5 quick failures in a row"* ]]
+  [[ "$(detail)" == *"at most 1800 s apart"* ]]
   [[ "$(detail)" == *"under 600 s"* ]]
   [[ "$(detail)" == *"6 handshakes"* ]]
   [[ "$(detail)" == *"30 s apart"* ]]
@@ -1338,10 +1338,34 @@ record_rejection() {
   export RESTART_BUDGET=3 RESTART_BUDGET_WINDOW_S=900 LIVENESS_FAILURES=4 LIVENESS_INTERVAL_S=15
   run check self_healing
   one_result PASS self_healing
-  [[ "$(detail)" == *"after 3 quick failures"* ]]
-  [[ "$(detail)" == *"within 900 s"* ]]
+  [[ "$(detail)" == *"after 3 quick failures in a row"* ]]
+  [[ "$(detail)" == *"at most 900 s apart"* ]]
   [[ "$(detail)" == *"4 handshakes"* ]]
   [[ "$(detail)" == *"15 s apart"* ]]
+}
+
+@test "self_healing: off and no switch the watchdog off too, and are warned about" {
+  LIVENESS_ACTION=off run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"LIVENESS_ACTION"* ]]
+  [[ "$(detail)" == *"never ended"* ]]
+  LIVENESS_ACTION=NO run check self_healing
+  one_result WARN self_healing
+}
+
+@test "self_healing: the watchdog-off warning says only HEALTHCHECK_API=handshake still sees a hang" {
+  LIVENESS_ACTION=none run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"only HEALTHCHECK_API=handshake reports it"* ]]
+  [[ "$(detail)" != *"is reported (unhealthy)"* ]]
+}
+
+@test "self_healing: WARN when a test hook is set, naming it (it changes the decisions)" {
+  # RESTART_BUDGET_NOW would make every start look 0 s long; the command hooks run anything.
+  RESTART_BUDGET_NOW=1 LIVENESS_PKILL=/bin/true run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"RESTART_BUDGET_NOW LIVENESS_PKILL"* ]]
+  [[ "$(fix)" == *"tests"* ]]
 }
 
 @test "self_healing: WARN naming every invalid setting, which falls back to its default" {

@@ -49,8 +49,9 @@ ts_now() {
 }
 
 # phase_write_now PHASE MODE DIR: the write itself; call it through phase_write only.
-# Returns 0 when written, 3 when MODE is --unless-ending and the gateway is ending, 1 when
-# the file could not be written (the temporary file is removed).
+# Returns 0 when written, 3 when MODE held the write back (--unless-ending and the gateway is
+# ending; --only-from=P and the phase is not P), 1 when the file could not be written (the
+# temporary file is removed).
 phase_write_now() {
   local phase="$1" mode="$2" dir="$3" current="" tmp="$3/phase.tmp.${BASHPID}"
   if [ "${mode}" = "--unless-ending" ] && [ -r "${dir}/phase" ]; then
@@ -59,6 +60,10 @@ phase_write_now() {
       stopping | stopped | exited) return 3 ;;
     esac
   fi
+  if [[ "${mode}" == --only-from=* ]]; then
+    if [ -r "${dir}/phase" ]; then read -r current <"${dir}/phase" || true; fi
+    [ "${current}" = "${mode#--only-from=}" ] || return 3
+  fi
   if printf '%s\n' "${phase}" >"${tmp}" 2>/dev/null && mv -f "${tmp}" "${dir}/phase" 2>/dev/null; then
     return 0
   fi
@@ -66,7 +71,7 @@ phase_write_now() {
   return 1
 }
 
-# phase_write PHASE [--unless-ending]: publish the gateway's lifecycle phase.
+# phase_write PHASE [--unless-ending | --only-from=FROM]: publish the gateway's lifecycle phase.
 #
 # The phase file (${LOG_DIR}/state/phase, one token and a newline) has two writers, the
 # entrypoint and the IBC classifier, and readers that act on it: the health check, the relay
@@ -80,10 +85,14 @@ phase_write_now() {
 #     line of IBC's output must not move the phase back. IBC itself logs "Login has completed:
 #     exiting via ..." while it stops, and a phase that went back to logged-in would open the
 #     relay again on a gateway that is going away;
+#   - with --only-from=FROM (the liveness watchdog's mode, ADR 0019) the phase is written only
+#     over the phase FROM: the watchdog moves logged-in to stopping in one step, so a phase IBC
+#     wrote after the watchdog's last look (needs-human, a re-login) is never overwritten and
+#     the trip is abandoned instead;
 #   - the phase is never lost to the lock: when the lock file cannot be opened, or the lock is
 #     not obtained within 2 s, the write goes ahead without it.
-# Returns 0 when written, 3 when held back by --unless-ending, 1 when the file could not be
-# written.
+# Returns 0 when written, 3 when held back by --unless-ending or --only-from, 1 when the file
+# could not be written.
 phase_write() {
   local phase="$1" mode="${2:-}" dir="${LOG_DIR:-/var/log/ibgateway}/state" status=0
   local lock="${LOG_DIR:-/var/log/ibgateway}/state/.phase.lock"
