@@ -657,7 +657,7 @@ SENTINEL='2026-12-05 10:00:09:000 IBC: version: 3.24.2'
   [ "$output" == $'login_completed\nibc_version' ]
 }
 
-# The table's columns are separated by single tabs and a column may be empty. read with
+# The table's columns are separated by single tabs and the phase may be empty. read with
 # IFS=$'\t' cannot parse that: a tab is IFS white space, so two tabs collapse into one and the
 # level moves into the phase column.
 @test "a table row with an empty phase changes no phase and keeps its level" {
@@ -667,6 +667,52 @@ SENTINEL='2026-12-05 10:00:09:000 IBC: version: 3.24.2'
     | IBC_PATTERNS='${table}' '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r '.event + \" \" + .level'"
   [ "$output" == $'login_completed info\nprobe_event warn' ]
   [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+}
+
+# A row of the wrong shape is skipped with a warning on stderr, never trusted (review of
+# 2026-12-05, S-6). With a doubled tab the regex column was empty, and an empty regular
+# expression matches every line: every IBC line became that row's event and the phase file got
+# the regex text. The classifier is not stopped for it, because it reads IBC's output pipe; the
+# other rows still classify. The last row counts even without a final newline.
+@test "a malformed table row is skipped with a warning and the other rows still classify" {
+  local table="${LOG_DIR}/table.tsv"
+  printf '%s\n' \
+    $'probe_a\t\tIBC: probe a$\tlogin\twarn' \
+    $'probe_b\tIBC: probe b$\tbogus-phase\twarn' \
+    $'probe_c\tIBC: probe c$\t\tloud' \
+    $'probe_d\t\t\twarn' \
+    $'\tIBC: probe e$\t\twarn' \
+    $'probe_f\tIBC: probe f$\tstopped\twarn' \
+    $'probe_g\tIBC: probe (g$\t\twarn' \
+    $'probe_h\t(IBC: probe h)?\t\twarn' >"${table}"
+  printf '%s' $'login_completed\tIBC: Login has completed$\tlogged-in\tinfo' >>"${table}"
+  run bash -c "printf '%s\n' '2026-12-05 10:00:00:000 IBC: probe a' '2026-12-05 10:00:01:000 IBC: probe b' \
+    '2026-12-05 10:00:02:000 IBC: probe c' '2026-12-05 10:00:03:000 IBC: probe e' \
+    '2026-12-05 10:00:04:000 IBC: probe f' '2026-12-05 10:00:05:000 IBC: probe (g' \
+    '2026-12-05 10:00:06:000 IBC: Login has completed' \
+    | IBC_PATTERNS='${table}' '${BROKERSRE_LIB}/classify-ibc-log.sh' 2>'${LOG_DIR}/stderr' | jq -r .event"
+  [ "$output" == "login_completed" ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+  [ "$(grep -c '^classify-ibc-log: table.tsv line [1-8] skipped: ' "${LOG_DIR}/stderr")" -eq 8 ]
+  [ "$(wc -l <"${LOG_DIR}/stderr")" -eq 8 ]
+}
+
+@test "a table saved with CRLF line ends still classifies, and the level carries no carriage return" {
+  local table="${LOG_DIR}/table.tsv"
+  printf 'probe_event\tIBC: probe$\t\twarn\r\n' >"${table}"
+  run bash -c "printf '%s\n' '2026-12-05 10:00:00:000 IBC: probe' \
+    | IBC_PATTERNS='${table}' '${BROKERSRE_LIB}/classify-ibc-log.sh' 2>&1 | jq -r '.event + \" \" + .level'"
+  [ "$output" == "probe_event warn" ]
+}
+
+# The shipped table passes the loader's checks: a row the loader skips would lose its event in
+# production without a failed test, so a malformed row fails here (review of 2026-12-05, S-6).
+@test "every row of the shipped table is well formed" {
+  run bash -c "'${BROKERSRE_LIB}/classify-ibc-log.sh' </dev/null 2>&1 >/dev/null"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run awk -F'\t' '!/^#/ && NF { rows++; if (NF != 4) bad++ } END { print rows + 0, bad + 0 }' "${IBC_PATTERNS}"
+  [ "$output" == "12 0" ]
 }
 
 # The review of 2026-12-05 fed this to the title-based row: no event at all, because the title

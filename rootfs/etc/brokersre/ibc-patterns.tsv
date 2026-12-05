@@ -1,7 +1,8 @@
 # IBC log classification (log contract v2). Tab-separated: event<TAB>extended-regex<TAB>phase<TAB>level
 # Lines starting with # are comments. The regex is matched against the whole IBC log line with
-# bash's [[ =~ ]] (POSIX ERE). Columns are separated by single tabs and may be empty; an empty
-# phase means "no phase change".
+# bash's [[ =~ ]] (POSIX ERE). Columns are separated by single tabs. Only the phase may be
+# empty, meaning "no phase change"; the level is info, warn or error. The classifier skips a
+# row it cannot use and says so on stderr (classify-ibc-log.sh, table_row_problem).
 #
 # Evidence per pattern (docs/limitations.md L01):
 #   REAL   = seen in this image's IBC output (IBC 3.24.2, IB Gateway 10.50.1g): ibc_version,
