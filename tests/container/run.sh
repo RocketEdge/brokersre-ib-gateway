@@ -61,6 +61,7 @@ secrets_source="${host_secrets}"
 cleanup() {
   docker rm -f ibgw-test >/dev/null 2>&1 || true
   docker volume rm ibgw-test-settings ibgw-test-logs ibgw-test-secrets >/dev/null 2>&1 || true
+  if [ -n "${qualify_decoy:-}" ]; then docker volume rm "${qualify_decoy}" >/dev/null 2>&1 || true; fi
   rm -rf "${secrets_dir}"
 }
 trap cleanup EXIT
@@ -585,17 +586,22 @@ echo "== qualification script (offline: the login cannot complete, the script mu
 # paper account. Here it runs without a network, so no login server is contacted: it must make
 # its one attempt, report "not qualified" with a valid result document, remove the container
 # and the settings volume, and keep the log volume as the evidence of the failure (this suite
-# then reads that volume with the command the script printed, and removes it).
+# then reads that volume with the command the script printed, and removes that volume only).
 qualify="${repo_root}/scripts/qualify-paper.sh"
 qualify_out="$(mktemp -d)"
+# An earlier run's kept log volume is an operator's evidence: this run and this suite must
+# leave it alone (2026-12-05 review: the suite removed every ibgw-qualify-* volume).
+qualify_decoy="ibgw-qualify-earlier-run-$$-logs"
+docker volume create "${qualify_decoy}" >/dev/null
 if "${qualify}" --image "${IMAGE}" >/dev/null 2>&1; then fail "qualify usage" "accepted a call without --secrets-dir"; else
   if [ $? -eq 2 ]; then pass "qualify: a call without the secrets directory is a usage error"; else fail "qualify usage" "wrong exit code"; fi
 fi
 empty_secrets="$(mktemp -d)"
 : >"${empty_secrets}/ib-username"
 : >"${empty_secrets}/ib-password"
+qualify_containers_before="$(docker ps -aq --filter name=ibgw-qualify- | sort)"
 "${qualify}" --image "${IMAGE}" --secrets-dir "${empty_secrets}" --out "${qualify_out}" >/dev/null 2>&1
-if [ $? -eq 2 ] && [ -z "$(docker ps -aq --filter name=ibgw-qualify-)" ]; then pass "qualify: empty secret files are refused before any container starts"; else fail "qualify secrets" "empty secrets were not refused"; fi
+if [ $? -eq 2 ] && [ "$(docker ps -aq --filter name=ibgw-qualify- | sort)" = "${qualify_containers_before}" ]; then pass "qualify: empty secret files are refused before any container starts"; else fail "qualify secrets" "empty secrets were not refused"; fi
 rm -rf "${empty_secrets}"
 QUALIFY_DOCKER_ARGS="--network none" "${qualify}" --image "${IMAGE}" --secrets-dir "${secrets_dir}" --out "${qualify_out}" --login-timeout 40 >"${qualify_out}/stdout.txt" 2>&1
 qualify_rc=$?
@@ -612,13 +618,18 @@ if grep -q -e 'dummyuser' -e 'dummypassword-not-real' "${qualify_out}/result.jso
 else
   pass "qualify: no credential in the result, the output or the collected events"
 fi
-qualify_volumes="$(docker volume ls -q --filter name=ibgw-qualify- | sort)"
-if [ -z "$(docker ps -aq --filter name=ibgw-qualify-)" ] && [[ "${qualify_volumes}" =~ ^ibgw-qualify-[0-9]+-logs$ ]]; then
+# The run's own names come from the script's own line, never from a listing of every
+# ibgw-qualify-* volume: an operator's earlier evidence is not this run's to judge or remove.
+kept_logs="$(sed -n 's/^kept for diagnosis: log volume \(ibgw-qualify-[^ ]*-logs\) .*/\1/p' "${qualify_out}/stdout.txt" | head -n 1)"
+kept_run="${kept_logs%-logs}"
+if [ -n "${kept_logs}" ] \
+  && ! docker container inspect "${kept_run}" >/dev/null 2>&1 \
+  && ! docker volume inspect "${kept_run}-settings" >/dev/null 2>&1 \
+  && docker volume inspect "${kept_logs}" >/dev/null 2>&1; then
   pass "qualify: a failed run removes the container and the settings volume and keeps the log volume"
 else
-  fail "qualify cleanup" "expected only the log volume; found: $(docker ps -aq --filter name=ibgw-qualify- | tr '\n' ' ') $(printf '%s' "${qualify_volumes}" | tr '\n' ' ')"
+  fail "qualify cleanup" "expected only the log volume of the run the output names ('${kept_logs:-none named}'): $(tail -5 "${qualify_out}/stdout.txt")"
 fi
-kept_logs="$(printf '%s\n' "${qualify_volumes}" | sed -n '/-logs$/p' | head -n 1)"
 if [ -n "${kept_logs}" ] \
   && quiet_grep -F "docker run --rm --network none -v ${kept_logs}:/l:ro --entrypoint cat ${IMAGE} /l/ibc/ibc.log" "${qualify_out}/stdout.txt" \
   && quiet_grep -F "docker volume rm ${kept_logs}" "${qualify_out}/stdout.txt" \
@@ -627,7 +638,11 @@ if [ -n "${kept_logs}" ] \
 else
   fail "qualify evidence" "no read or remove command for '${kept_logs}', or the IBC log is empty: $(tail -5 "${qualify_out}/stdout.txt")"
 fi
-for volume in ${qualify_volumes}; do docker volume rm "${volume}" >/dev/null 2>&1 || true; done
+if [ -n "${kept_logs}" ]; then docker volume rm "${kept_logs}" >/dev/null 2>&1 || true; fi
+if docker volume inspect "${qualify_decoy}" >/dev/null 2>&1; then pass "qualify: an earlier run's kept log volume is left alone"; else
+  fail "qualify foreign volume" "${qualify_decoy} was removed"
+fi
+docker volume rm "${qualify_decoy}" >/dev/null 2>&1 || true
 if [ "$(grep -c '"event":"ibc_starting"' "${qualify_out}/events.jsonl" 2>/dev/null)" = "1" ]; then
   pass "qualify: exactly one login attempt was started"
 else
