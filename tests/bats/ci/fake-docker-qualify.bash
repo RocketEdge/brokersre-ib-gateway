@@ -16,14 +16,23 @@
 #   phase          what the image's phase file holds (logged-in, needs-human, ...)
 #   handshake      what api-handshake.sh prints
 #   events.jsonl   the container's events file (what `docker cp` copies, `docker logs` prints)
-#   stop_after     optional: the step after which the container exits on its own:
-#                  healthcheck, api_handshake, relay, resources or copy (the `docker cp`)
+#   stop_after     optional: the step after which the container exits on its own: phase (the
+#                  first read of the phase file), healthcheck, api_handshake, relay, resources
+#                  or copy (the `docker cp`)
 #   exit_code      optional: the exit code of that exit (default 0)
+#   oom            optional: that exit was the kernel's OOM kill (`.State.OOMKilled` true)
+#   finish_ts      optional: `.State.FinishedAt` of that exit; by default the `ts` of the last
+#                  event (a container ends right after its last event)
+#   phase_after    optional: "STEP PHASE": after STEP the phase file holds PHASE, and the
+#                  container keeps running (IBC ended, the entrypoint holds the container)
 #   no_copy        optional: `docker cp` fails
 #   no_shutdown    optional: a stop does not log shutdown_complete
+#   preexisting    optional: one glob per line; a container or volume whose name matches one
+#                  exists before the run (somebody else's: an earlier run's kept evidence)
 # Files it keeps there: name (the container's name, kept after removal), exists (while the
-# container exists), running (while it runs), exited_code, shutdown_logged, config_env (the
-# container's environment: the `-e` arguments of `run -d`), volumes/<volume> (while it exists).
+# container exists), running (while it runs), exited_code, finished_at, shutdown_logged,
+# config_env (the container's environment: the `-e` arguments of `run -d`), volumes/<volume>
+# (while it exists).
 set -uo pipefail
 
 state="${QSTATE:?set QSTATE to the state directory of the stand-in}"
@@ -45,13 +54,34 @@ require_ours() {
   fi
 }
 is_running() { [ -f "${state}/running" ]; }
+# preexisting NAME: succeed when NAME matches a glob in ${state}/preexisting.
+preexisting() {
+  local glob
+  [ -f "${state}/preexisting" ] || return 1
+  while IFS= read -r glob; do
+    # shellcheck disable=SC2053  # the line is a glob on purpose
+    if [[ "$1" == ${glob} ]]; then return 0; fi
+  done <"${state}/preexisting"
+  return 1
+}
 # exit_with CODE: the container's main process ends with CODE.
 exit_with() {
   rm -f "${state}/running"
   printf '%s\n' "$1" >"${state}/exited_code"
+  if [ -f "${state}/finish_ts" ]; then
+    cp "${state}/finish_ts" "${state}/finished_at"
+  else
+    jq -r -s '(last | .ts) // empty' "${state}/events.jsonl" >"${state}/finished_at"
+  fi
 }
-# after STEP: the container exits on its own right after STEP when the test asked for that.
+# after STEP: what the test asked to happen right after STEP: the container exits on its own
+# (stop_after), or its phase changes while it keeps running (phase_after).
 after() {
+  local step="" new_phase=""
+  if is_running && [ -f "${state}/phase_after" ]; then
+    read -r step new_phase <"${state}/phase_after"
+    if [ "${step}" = "$1" ]; then printf '%s\n' "${new_phase}" >"${state}/phase"; fi
+  fi
   if is_running && [ "$(cat "${state}/stop_after" 2>/dev/null)" = "$1" ]; then
     exit_with "$(cat "${state}/exit_code" 2>/dev/null || echo 0)"
   fi
@@ -104,7 +134,10 @@ case "${1:-}" in
     fi
     command="$5"
     case "${command}" in
-      *state/phase*) cat "${state}/phase" ;;
+      *state/phase*)
+        cat "${state}/phase"
+        after phase
+        ;;
       *healthcheck.sh*) after healthcheck ;;
       *api-handshake.sh*)
         cat "${state}/handshake"
@@ -130,6 +163,8 @@ case "${1:-}" in
       '{{.State.Running}}') if is_running; then echo true; else echo false; fi ;;
       '{{.State.Status}}') if is_running; then echo running; else echo exited; fi ;;
       '{{.State.ExitCode}}') if is_running; then echo 0; else cat "${state}/exited_code"; fi ;;
+      '{{.State.OOMKilled}}') if ! is_running && [ -f "${state}/oom" ]; then echo true; else echo false; fi ;;
+      '{{.State.FinishedAt}}') if is_running; then echo "0001-01-01T00:00:00Z"; else cat "${state}/finished_at"; fi ;;
       '{{range .Config.Env}}{{println .}}{{end}}')
         cat "${state}/config_env"
         echo
@@ -175,6 +210,14 @@ case "${1:-}" in
       echo '{"ts":"2026-12-05T01:00:59.000Z","src":"entrypoint","level":"info","event":"shutdown_complete","msg":"all processes stopped","boot_id":"b0","seq":99}'
     fi
     ;;
+  container)
+    # docker container inspect NAME: does a container of that name exist?
+    [ "${2:-}" = "inspect" ] || unexpected "$@"
+    if ours "${!#}" || preexisting "${!#}"; then echo "[{}]"; else
+      echo "Error: No such container: ${!#}" >&2
+      exit 1
+    fi
+    ;;
   rm)
     # docker rm -f NAME
     [ "${2:-}" = "-f" ] || unexpected "$@"
@@ -201,7 +244,7 @@ case "${1:-}" in
         exit "${rc}"
         ;;
       inspect)
-        if [ -f "${state}/volumes/${!#}" ]; then echo "${!#}"; else
+        if [ -f "${state}/volumes/${!#}" ] || preexisting "${!#}"; then echo "${!#}"; else
           echo "Error response from daemon: get ${!#}: no such volume" >&2
           exit 1
         fi

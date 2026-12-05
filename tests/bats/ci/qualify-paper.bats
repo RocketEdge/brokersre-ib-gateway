@@ -10,8 +10,10 @@
 # check was guarded by "the container still runs" and the verdict was "no reason was set".
 # The default cleanup then deleted the log volume that held the raw IBC log, so the cause of
 # the exit is unknown. These tests pin the verdict to the required checks and the evidence a
-# failed run keeps.
-# shellcheck disable=SC2154  # status, output and stderr are set by bats' `run`
+# failed run keeps. The review of that fix added: a container that IBC left but the entrypoint
+# holds (phase needs-human) is not "up"; the stop time is Docker's, not when the script noticed;
+# every run has a name of its own and never reuses or removes an earlier run's volumes.
+# shellcheck disable=SC2154,SC2030,SC2031  # status, output and stderr are set by bats' `run`
 
 bats_require_minimum_version 1.5.0 # `run --separate-stderr`
 
@@ -76,7 +78,7 @@ volume_exists() { [ -f "${QSTATE}/volumes/$1" ]; }
   [ "$(jq -r '.schema' "${OUT}/result.json")" = "brokersre.qualification.v1" ]
   [ "$(jq -r '.reason' "${OUT}/result.json")" = "null" ]
   [ "$(checks)" = "${REQUIRED_PASS}" ]
-  re='^still running [0-9]+ s after the login$'
+  re='^still running and logged in [0-9]+ s after the login$'
   [[ "$(detail stays_up)" =~ ${re} ]]
   [ "$(detail resources)" = "mem_working_set_bytes=912000000 java_rss_bytes=705000000 java_threads=83 open_fds=301" ]
   ! container_exists || false
@@ -89,33 +91,156 @@ volume_exists() { [ -f "${QSTATE}/volumes/$1" ]; }
   event 6 ibc_exited "IBC process exited with status 0"
   printf 'relay\n' >"${QSTATE}/stop_after"
   printf '0\n' >"${QSTATE}/exit_code"
+  # A settle wait of 25 s: it must end as soon as the container is gone, not run out.
+  QUALIFY_DOCKER_ARGS="-e UNKNOWN_WINDOW_GRACE_S=20"
+  started_at="${SECONDS}"
   qualify
+  [ "$((SECONDS - started_at))" -lt 15 ]
   [ "${status}" -eq 1 ]
   [[ "${output}" == *"NOT QUALIFIED: "* ]]
   [[ "${output}" != *"QUALIFIED: ${IMAGE_REF}"* ]]
   result_is fail
   [ "$(checks)" = '[["login","pass"],["healthcheck","pass"],["api_handshake","pass"],["relay","pass"],["resources","info"],["stays_up","fail"],["event_sequence","pass"],["unknown_windows","pass"],["expected_events","pass"],["root_filesystem_writes","info"],["graceful_stop","fail"]]' ]
-  re='^the container stopped about ([0-9]+) s after the login [(]exit code 0; last event: ibc_exited: IBC process exited with status 0[)]$'
-  [[ "$(detail stays_up)" =~ ${re} ]]
-  # The settle wait (5 s here) ends when the container stops, so the time is when it stopped.
-  [ "${BASH_REMATCH[1]}" -lt 5 ]
+  # The time is Docker's .State.FinishedAt (the stand-in: the ts of the last event, 01:00:06)
+  # minus the ts of login_completed (01:00:04), not the moment the script noticed the stop.
+  [ "$(detail stays_up)" = "the container stopped about 2 s after the login (exit code 0; last event: ibc_exited: IBC process exited with status 0)" ]
+  [ "$(detail unknown_windows)" = "none reported before the container stopped, about 2 s after the login" ]
   [[ "$(detail graceful_stop)" == "not run: "* ]]
-  [[ "$(jq -r '.reason' "${OUT}/result.json")" == "the container stopped about "*" s after the login (exit code 0)" ]]
+  [ "$(jq -r '.reason' "${OUT}/result.json")" = "the container stopped about 2 s after the login (exit code 0)" ]
   # The event checks were evaluated on the copy taken from the exited container.
   [ "$(cat "${OUT}/events.jsonl")" = "$(cat "${QSTATE}/events.jsonl")" ]
 }
 
-@test "a container that dies during the settle wait after a good resource sample is NOT qualified" {
+@test "a container that dies during the settle wait after a good resource sample is NOT qualified, and an OOM kill is named" {
   logged_in_events
   printf 'resources\n' >"${QSTATE}/stop_after"
   printf '137\n' >"${QSTATE}/exit_code"
+  touch "${QSTATE}/oom"
   qualify
   [ "${status}" -eq 1 ]
   result_is fail
   [ "$(checks)" = '[["login","pass"],["healthcheck","pass"],["api_handshake","pass"],["relay","pass"],["resources","info"],["stays_up","fail"],["event_sequence","pass"],["unknown_windows","pass"],["expected_events","pass"],["root_filesystem_writes","info"],["graceful_stop","fail"]]' ]
   [[ "$(detail resources)" == "mem_working_set_bytes="* ]]
-  [[ "$(detail stays_up)" == *"(exit code 137; last event: relay_opened: relay listening on 4004)" ]]
+  [ "$(detail stays_up)" = "the container stopped about 1 s after the login (exit code 137, OOMKilled: out of memory; last event: relay_opened: relay listening on 4004)" ]
+  [ "$(jq -r '.reason' "${OUT}/result.json")" = "the container stopped about 1 s after the login (exit code 137, OOMKilled: out of memory)" ]
   [[ "$(detail graceful_stop)" == "not run: "* ]]
+}
+
+@test "a container that stops right after the login was seen: no 60 s health-check wait, the checks say why, the time is Docker's" {
+  logged_in_events
+  printf 'phase\n' >"${QSTATE}/stop_after"
+  printf '1\n' >"${QSTATE}/exit_code"
+  printf '2026-12-05T01:00:07.200000000Z\n' >"${QSTATE}/finish_ts"
+  started_at="${SECONDS}"
+  qualify
+  # The health check loop (30 tries, 2 s apart) ends at the first try on a stopped container.
+  [ "$((SECONDS - started_at))" -lt 20 ]
+  [ "${status}" -eq 1 ]
+  result_is fail
+  [ "$(checks)" = '[["login","pass"],["healthcheck","fail"],["api_handshake","fail"],["relay","fail"],["resources","info"],["stays_up","fail"],["event_sequence","pass"],["unknown_windows","pass"],["expected_events","pass"],["root_filesystem_writes","info"],["graceful_stop","fail"]]' ]
+  [ "$(detail healthcheck)" = "the container stopped before the health check passed" ]
+  [ "$(detail api_handshake)" = "not run: the container stopped" ]
+  [ "$(detail relay)" = "not run: the container stopped" ]
+  [ "$(detail resources)" = "no resource sample: the container stopped" ]
+  # FinishedAt 01:00:07.2 minus login_completed 01:00:04.0, rounded.
+  [ "$(detail stays_up)" = "the container stopped about 3 s after the login (exit code 1; last event: relay_opened: relay listening on 4004)" ]
+  [ "$(jq -r '.reason' "${OUT}/result.json")" = "the container stopped about 3 s after the login (exit code 1)" ]
+}
+
+@test "a container that stopped and whose events cannot be copied: the time is when the script saw it, and says so" {
+  logged_in_events
+  printf 'relay\n' >"${QSTATE}/stop_after"
+  touch "${QSTATE}/no_copy"
+  qualify
+  [ "${status}" -eq 1 ]
+  re='^the container was seen stopped about [0-9]+ s after the login [(]exit code 0; last event: unknown [(]events.jsonl could not be copied[)][)]$'
+  [[ "$(detail stays_up)" =~ ${re} ]]
+}
+
+@test "a container killed for lack of memory before the login completed says so" {
+  printf 'login\n' >"${QSTATE}/phase"
+  printf 'phase\n' >"${QSTATE}/stop_after"
+  printf '137\n' >"${QSTATE}/exit_code"
+  touch "${QSTATE}/oom"
+  qualify
+  [ "${status}" -eq 1 ]
+  [ "$(detail login)" = "the container exited before the login completed (exit code 137, OOMKilled: out of memory)" ]
+}
+
+@test "IBC ends after the login and the entrypoint holds the container in needs-human: NOT qualified" {
+  # The review's reproduction: the container keeps running, so "it still runs" alone passed.
+  logged_in_events
+  event 6 ibc_exited "IBC process exited with status 0"
+  event 7 needs_human "a person is needed"
+  printf 'relay needs-human\n' >"${QSTATE}/phase_after"
+  qualify
+  [ "${status}" -eq 1 ]
+  [[ "${output}" != *"QUALIFIED: ${IMAGE_REF}"* ]]
+  result_is fail
+  [ "$(checks)" = '[["login","pass"],["healthcheck","pass"],["api_handshake","pass"],["relay","pass"],["resources","info"],["stays_up","fail"],["event_sequence","pass"],["unknown_windows","pass"],["expected_events","pass"],["root_filesystem_writes","info"],["graceful_stop","pass"]]' ]
+  re='^the container still runs [0-9]+ s after the login, but the Gateway did not stay logged in [(]phase needs-human; event ibc_exited: IBC process exited with status 0[)]$'
+  [[ "$(detail stays_up)" =~ ${re} ]]
+  [ "$(jq -r '.reason' "${OUT}/result.json")" = "the Gateway did not stay logged in (phase needs-human; event ibc_exited: IBC process exited with status 0)" ]
+}
+
+# ended_event_fails EVENT MSG: the container runs and the phase still reads logged-in, but the
+# copied events hold EVENT, which says the session ended or needs a person: stays_up fails.
+ended_event_fails() {
+  logged_in_events
+  event 6 "$1" "$2"
+  qualify
+  [ "${status}" -eq 1 ]
+  result_is fail
+  [ "$(jq -c '[.checks[] | select(.name == "stays_up") | .status]' "${OUT}/result.json")" = '["fail"]' ]
+  [[ "$(detail stays_up)" == *", but the Gateway did not stay logged in (event $1: $2)" ]]
+}
+
+@test "an ibc_exited event fails stays_up although the container runs and the phase reads logged-in" {
+  ended_event_fails ibc_exited "IBC process exited with status 0"
+}
+
+@test "a needs_human event fails stays_up although the container runs and the phase reads logged-in" {
+  ended_event_fails needs_human "a person is needed"
+}
+
+@test "an api_unresponsive event fails stays_up although the container runs and the phase reads logged-in" {
+  ended_event_fails api_unresponsive "the API did not answer 3 handshakes in a row"
+}
+
+@test "each run has a name of its own: epoch seconds and a random part, not the process id" {
+  printf 'needs-human\n' >"${QSTATE}/phase"
+  before="$(date +%s)"
+  qualify
+  after="$(date +%s)"
+  re='^ibgw-qualify-([0-9]+)-[0-9a-f]{8}$'
+  [[ "$(container_name)" =~ ${re} ]]
+  [ "${BASH_REMATCH[1]}" -ge "${before}" ]
+  [ "${BASH_REMATCH[1]}" -le "${after}" ]
+}
+
+# refuses_to_start GLOB WHAT: a container or volume matching GLOB exists before the run (an
+# earlier run's kept evidence): the script exits 1 before it starts or removes anything.
+refuses_to_start() {
+  logged_in_events
+  printf '%s\n' "$1" >"${QSTATE}/preexisting"
+  qualify
+  [ "${status}" -eq 1 ]
+  [[ "${stderr}" == *"$2 ibgw-qualify-"*" already exists"* ]]
+  ! grep -q -E '^(run -d|rm |volume rm |stop |exec )' "${QSTATE}/calls" || false
+  [ ! -e "${OUT}/result.json" ]
+}
+
+@test "refuses to start, and removes nothing, when a log volume of its name exists" {
+  refuses_to_start 'ibgw-qualify-*-logs' volume
+}
+
+@test "refuses to start, and removes nothing, when a settings volume of its name exists" {
+  refuses_to_start 'ibgw-qualify-*-settings' volume
+}
+
+@test "refuses to start, and removes nothing, when a container of its name exists" {
+  # A name that ends in a hex digit is the container's; the volumes end in -logs, -settings.
+  refuses_to_start 'ibgw-qualify-*[0-9a-f]' container
 }
 
 @test "a container that stops after the settle wait, before the graceful stop, fails graceful_stop as not run" {
@@ -184,7 +309,11 @@ volume_exists() { [ -f "${QSTATE}/volumes/$1" ]; }
   volume_exists "${name}-logs"
   [[ "${output}" == *"MSYS_NO_PATHCONV=1 docker run --rm --network none -v ${name}-logs:/l:ro --entrypoint cat ${IMAGE_REF} /l/ibc/ibc.log"* ]]
   [[ "${output}" == *"docker volume rm ${name}-logs"* ]]
-  [[ "${output}" == *"can contain the username (never the password or the session token)"* ]]
+  # What the raw logs on that volume can hold (the real IBC log has the full account id in a
+  # window title, the host name and a session id; tests/fixtures/ibc-real-paper-login.log).
+  [[ "${output}" == *"its raw logs (ibc/ibc.log, jts/launcher.log) can hold the username, the full account id (in a window title), the host name and a session id"* ]]
+  [[ "${output}" == *"keep it private and never paste them into an issue"* ]]
+  [[ "${output}" != *"never the password or the session token"* ]]
   # The kept-volume notice comes after the verdict, so the verdict stays the line to read.
   [[ "${output}" == *"NOT QUALIFIED: "*"docker volume rm ${name}-logs"* ]]
 }
