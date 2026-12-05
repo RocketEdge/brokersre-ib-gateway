@@ -292,7 +292,7 @@ queries are the documented files in `azure/kql/`.
 | Rule | Every | Split by | Fires when (`Condition`) |
 |---|---|---|---|
 | A human needed (`alert-human-needed.kql`) | 5 min | `Instance`, `Host`, `Condition` | `twofa_pending`: the first second-factor prompt without a completed login after it is older than 5 min; `needs_human`: the gateway asked for a human; `not_logged_in`: not logged in for more than 10 min outside the maintenance window |
-| B health (`alert-health.kql`) | 5 min | `Instance`, `Condition` | `memory_high` (above 85 % of the container limit for 10 min; never without a limit), `restart_loop` (3 container starts in 30 min), `oom_kill`, `disk_low` (not followed by `disk_ok`), `login_stalled` (not followed by `login_resumed`), `needs_human`, `unknown_window`; silent in the maintenance window |
+| B health (`alert-health.kql`) | 5 min | `Instance`, `Condition` | `memory_high` (above 85 % of the container limit for 10 min; never without a limit), `restart_loop` (3 container starts in 30 min), `oom_kill`, `disk_low` (not followed by `disk_ok`), `login_stalled` (not followed by `login_resumed`), `needs_human`, `unknown_window`, `existing_session` (another session of the IBKR username, also when IBC kept this session and the phase stays `logged-in`); silent in the maintenance window |
 | C dead man (`alert-dead-man.kql`) | 15 min | `Instance`, `Host`, `Condition` | `no_metrics`: no metrics row arrived for 10 min (gateway, shipper, host or network down); `stale_samples`: rows arrive but the newest sample is more than 10 min old |
 
 Rule A is built on events, not on "the phase has been `2fa-pending` for 5 minutes": an
