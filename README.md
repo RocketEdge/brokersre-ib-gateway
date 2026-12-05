@@ -979,7 +979,7 @@ Full reference with defaults and rationale: [docs/env-vars.md](docs/env-vars.md)
 | `TRADING_MODE` | `paper` | `live` or `paper`. One brokerage session per container; `both` is not supported. |
 | `READ_ONLY_API` | `yes` | Read-Only API in IBC. Set `no` only for a host that must place orders. |
 | `AUTO_RESTART_TIME` | empty | IBC `AutoRestartTime` in the Gateway's time zone, with a two-digit hour, e.g. `11:45 PM` or `01:05 AM`; keep it outside the IBKR reset windows. A value IBC would not apply stops the start. |
-| `TIME_ZONE` | `Etc/UTC` | IANA zone written to `jts.ini` on first start. |
+| `TIME_ZONE` | `Etc/UTC` | IANA zone written to `jts.ini` on every start (the Gateway's other settings there are kept). |
 | `TWOFA_TIMEOUT_ACTION` / `RELOGIN_AFTER_TWOFA_TIMEOUT` / `TWOFA_EXIT_INTERVAL` | `restart` / `yes` / `60` | 2FA retry behaviour: re-prompt instead of giving up. |
 | `TWOFA_MAX_PROMPTS` | `0` (no limit) | After this many unanswered second-factor prompts the gateway stops asking and waits for a person (phase `needs-human`). It never answers a prompt itself. |
 | `LOGIN_LATCH` | `on` | After IBKR rejects the credentials, later starts with the same secret files do not log in again until a file is rewritten. `clear` removes the record once (for credentials passed as variables); `off` disables it. |

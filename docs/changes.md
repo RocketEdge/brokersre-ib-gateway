@@ -5,6 +5,46 @@ Next step.
 
 ## Change History
 
+### 2026-12-05 — jts.ini's TimeZone follows `TIME_ZONE` on every start
+
+- **What changed:** `render-config.sh` (`render_jts_ini`) still renders jts.ini from the
+  template when it is absent. When it exists, the first `TimeZone=` line of `[Logon]` is now set
+  to `TIME_ZONE` on every start: added when missing, a second one dropped, every other line
+  kept unchanged (CR line ends too; a missing final line end is added). Every write, the
+  first one included, goes to a temporary file in the same directory, is flushed and renamed
+  over jts.ini, through a symbolic link to its target. The mode is kept and the owner becomes
+  the container user. The file is not rewritten when it already has the zone. New events
+  `jts_ini_time_zone_set` (data `from`, `to`) and `jts_ini_time_zone_skipped` (warn). A
+  `TIME_ZONE` that is empty or has characters no zone id has (a space, `=`, a line break) is
+  never written into jts.ini; before this change such a value went into a new jts.ini as it
+  was, so a line break added lines. A link that leads nowhere, or a jts.ini that cannot be
+  read, written or replaced, is reported and the start goes on. Before, a full settings volume
+  on the first start stopped it and left an empty jts.ini, which every later start kept.
+- **Result:** render.bats 37 tests pass (21 new, the old "only when absent" test rewritten).
+  Eighteen mutants, each removing one guard, are each caught by at least one test: no zone
+  check, no CR handling, CRLF lost on appended lines, no link resolution, no check for a link
+  that leads nowhere, no mode copy, a needless rewrite, a TimeZone outside `[Logon]` replaced,
+  duplicates kept, no line appended, a failed creation, read or rename stopping the start, a
+  first write straight into jts.ini, a copy left behind after a failed creation, read or
+  rename, the old value repeated unsanitised. The test helper now runs `render_config` with
+  the entrypoint's `set -euo pipefail`. The real entrypoint (test mode, `--network none`, four
+  starts on one settings volume) created the file, changed the zone keeping a line the
+  Gateway would write, kept it, and skipped an empty `TIME_ZONE` with a warning. An
+  independent review found the non-atomic first write and two untested guards, all fixed
+  here.
+- **What did not work / what was learned:** the old rule, "write jts.ini only when absent so the
+  Gateway's own edits survive", kept the zone as well. The Gateway stamps its log lines, and
+  IBC's after `Starting Gateway`, in jts.ini's zone and reads `AUTO_RESTART_TIME` in it. The
+  doctor, the sidecar and the BrokerSRE agent (monorepo L20, `ibc.log_time_zone`) read
+  `TIME_ZONE`. So a `TIME_ZONE` changed after the settings volume's first start shifted every
+  timestamp the agent parsed and the restart time the doctor checked. IBC's `JtsIniManager`
+  updates its own keys in the same way (section by a leading `[`, key by its `Name=` prefix) and
+  never writes `TimeZone`, so the two do not compete. Behaviour change: a zone chosen in the
+  Gateway's own settings now gives way to `TIME_ZONE` at the next start; set the zone in
+  `TIME_ZONE`.
+- **Next step:** the monorepo marks its L20 residual resolved once a gateway pin includes this
+  change.
+
 ### 2026-12-05 — Review fixes: the Azure health rule reads `existing_session`, table rows are validated, untitled dialogs are reported
 
 - **What changed:**

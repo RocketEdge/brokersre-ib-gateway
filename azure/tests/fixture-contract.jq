@@ -13,6 +13,7 @@ def sources: ["entrypoint", "ibc", "xvfb", "vnc", "socat", "healthcheck", "docto
 def event_names: [
   "container_start", "config_rendered", "config_custom", "config_missing", "config_conflict",
   "config_invalid", "secret_unreadable", "dirs_not_writable", "jts_ini_written", "jts_ini_kept",
+  "jts_ini_time_zone_set", "jts_ini_time_zone_skipped",
   "xvfb_started", "xvfb_failed", "vnc_disabled", "vnc_enabled", "socat_started", "relay_opened",
   "relay_closed", "ibc_starting", "ibc_not_launched", "ibc_exited", "needs_human",
   "shutdown_requested", "shutdown_complete", "twofa_initiated", "twofa_dialog", "twofa_timeout",
