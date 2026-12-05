@@ -101,7 +101,7 @@ jobs:
             qualify-out/events.jsonl
           if-no-files-found: warn
           retention-days: 90
-      - uses: sigstore/cosign-installer@v4.1.3
+      - uses: sigstore/cosign-installer@v4.1.4
         if: success() && inputs.attest
       - name: Attach the result to the image as a signed attestation
         if: success() && inputs.attest
