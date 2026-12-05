@@ -1,5 +1,8 @@
-# Window titles that are part of a normal Gateway life cycle. One extended regular expression
-# per line, matched against the WHOLE title that IBC logs in
+# Window titles that are part of a normal Gateway life cycle and may stay open longer than the
+# grace period without anybody having to act. A window that closes within the grace period is
+# never reported, so a window IBC answers at once needs no line here: listing it would only hide
+# a failure to answer it. One extended regular expression per line, matched against the WHOLE
+# title that IBC logs in
 #   "IBC: detected (dialog|frame) entitled: <title>; event=Opened".
 # A line that starts with "frame:" applies to frames only; any other line applies to dialogs
 # and frames alike. (A title that itself starts with "frame:" is listed as "[f]rame:...".)
@@ -40,26 +43,31 @@ IB Gateway
 Interactive Brokers Gateway
 IBKR Trader Workstation
 .*Gateway
-# IBC: login and session windows it drives itself. IBC recognises most of its windows by a
-# title that CONTAINS a text (SwingUtils.titleContains), and the Gateway decorates some titles
-# with the account id and the trading mode (see "Exit Session Setting" below), so those lines
-# match the text anywhere in the title, as IBC does. IBC compares without regard to case; these
-# lines do not, so a title in another case is reported (towards reporting too much). IBC wants
-# "Login" and "New Login" exactly (LoginFrameHandler), so they stay exact. A handler that
-# accepts a JFrame only is listed with "frame:"; no prefix says "dialog only", so the lines of
-# dialog-only handlers also cover a frame of that title.
-Login
-New Login
-.*Login Error.*
-.*Second Factor Authentication.*
+# IBC: the login frame, open until the login completes (LoginFrameHandler accepts a JFrame
+# titled exactly "Login" or "New Login", case ignored).
+frame:Login
+frame:New Login
+# IBC: the Security Code Card prompt, open while a person answers it. IBC's second-factor
+# handler accepts a dialog or a frame whose title contains the text and logs "Second Factor
+# Authentication initiated" for it (the event twofa_initiated); IBC ignores case, this line does
+# not. The "Second Factor Authentication" prompt needs no line: the row twofa_dialog classifies
+# its window, and the list is read only for a window no row classified.
 .*Security Code Card Authentication.*
-.*Existing session detected.*
-.*Re-login is required.*
-frame:.*Password Notice.*
-# REAL: the Gateway's own dialog after rejected credentials (the failed login of 2026-11-11,
-# undecorated). IBC has no handler for it; the row login_failed_dialog of ibc-patterns.tsv
-# classifies it, by containment like the other dialog rows.
-.*Unrecognized Username or Password.*
+#
+# Deliberately NOT listed (2026-12-05), so that each is reported if it is still open after the
+# grace period:
+# - windows IBC answers at once (Login Error, Re-login is required, Existing session detected
+#   unless ExistingSessionDetectedAction=manual, Tip of the Day, NSE Compliance, Cryptocurrency
+#   order confirmation, an Order Preview with the blind-trading warning). Answered, they close
+#   within the grace period, as every answered dialog in the real logs did, and are never
+#   reported; still open, they are a window IBC failed to answer. Their events come from IBC's
+#   handler lines (ibc-patterns.tsv), not from the title.
+# - windows nobody answers and a person must see: the Gateway's "Unrecognized Username or
+#   Password" (its row classifies the dialog; a frame of that title is reported), "Password
+#   Notice" (this image sets DismissPasswordExpiryWarning=no, so IBC leaves it open: the only
+#   sign that the password is about to expire), "Trades" (IBC's handler does nothing without
+#   ShowAllTrades), an Order Preview without the blind-trading text, and an existing-session
+#   dialog in manual mode (also the event existing_session).
 # REAL: the configuration dialog IBC opens after a login; its title starts with the account id
 # ("<account id> Trader Workstation Configuration (Simulated Trading)" on a paper account)
 .*Configuration.*
@@ -71,11 +79,3 @@ Shutdown progress
 # ("<account id> Exit Session Setting (Simulated Trading)" on a paper account). IBC 3.24.2 has
 # no handler for it. Frames only, the kind seen: a DIALOG of that title may want an answer.
 frame:.*Exit Session Setting.*
-# IBC: confirmation windows it opens or dismisses (by containment, as above). "Order Preview"
-# stays exact: IBC handles that dialog only when it also warns about blind trading
-# (BlindTradingWarningDialogHandler).
-.*Tip of the Day.*
-frame:.*NSE Compliance.*
-Order Preview
-frame:.*Trades.*
-.*Cryptocurrency order confirmation.*

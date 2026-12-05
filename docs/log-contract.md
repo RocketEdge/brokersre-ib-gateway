@@ -1,9 +1,11 @@
 # Log contract v2 (authoritative copy)
 
 Consumers: a sidecar that shares the log volume, a log shipper, the BrokerSRE agent
-(`RocketEdge/brokersre`) and anyone who reads `docker logs`. A change to any item below is a
-new contract version, announced in `docs/changes.md` before an image carrying it is tagged
-`stable`. Decision record: [ADR 0013](adr/0013-log-contract-v2-needs-human-gated-relay.md).
+(`RocketEdge/brokersre`) and anyone who reads `docker logs`. A change to a key, an event name,
+a level, a phase, a path or what an event means is a new contract version, announced in
+`docs/changes.md` before an image carrying it is tagged `stable`. A change to which line of
+IBC's output carries an event, or to when `unknown_window` fires, that keeps every name and
+meaning is a dated refinement of the version, listed below. Decision record: [ADR 0013](adr/0013-log-contract-v2-needs-human-gated-relay.md).
 
 **What changed from v1** (a v1 reader that ignores unknown keys keeps working):
 
@@ -35,18 +37,24 @@ everything below is an addition a reader may ignore):
 - the container exits with **75** when IBC ended and nobody asked for it (it used to pass IBC's
   own status on, often 0); see "Container exit status".
 
-**Refined again on 2026-12-05 without a new version** (window titles; no key, event, phase or
-path changed):
+**Refined again on 2026-12-05 without a new version** (window titles; no key, event, level,
+phase, path or meaning changed):
 
-- the dialog rows `twofa_dialog`, `login_failed_dialog` and `existing_session` match their text
-  anywhere in the title, as IBC does, so a title the Gateway decorates with the account id is
-  still classified (it used to raise `unknown_window` and leave the phase unchanged);
-- `relogin_required` comes from IBC's line `Re-login to session` instead of the dialog's
-  report: same meaning, a few milliseconds later, and only for a dialog IBC handled;
-- `known-windows.txt` recognises IBC's windows the same way, except `Login`, `New Login` and
-  `Order Preview` (IBC wants more than a contained text), and lists the three titles that IBC
-  handles only as a frame with `frame:`: a *dialog* titled `Password Notice`, `NSE Compliance`
-  or `Trades` is now reported as `unknown_window`, because IBC leaves it alone.
+- `existing_session` and `relogin_required` come from the lines IBC's handlers log for the
+  dialog (`... (scenario 1)` to `(scenario 6)`, and `Re-login to session`) instead of the
+  dialog's title: a few milliseconds later, and whatever the Gateway puts around the title or
+  however it cases it. IBC recognises its windows by a title that contains a text, case
+  ignored; the Gateway decorates titles with the account id. Before, a decorated or
+  differently cased dialog that IBC answered gave **no event at all**: the dialog matched no
+  row, and IBC closed it within the grace period;
+- `twofa_dialog` and `login_failed_dialog` match their text anywhere in the title;
+- `known-windows.txt` lists only windows that may stay open past the grace period with nobody
+  having to act. Windows IBC answers at once are no longer listed (an answered one closes and is
+  never reported; one still open is a window IBC failed to answer), nor windows that wait for a
+  person: a *dialog* or *frame* left open with the title `Login Error`, `Re-login is required`,
+  `Existing session detected`, `Tip of the Day`, `Cryptocurrency order confirmation`, `Order
+  Preview`, `NSE Compliance`, `Password Notice`, `Trades`, a frame titled `Unrecognized Username
+  or Password`, and a dialog titled `Login` or `New Login` are now reported as `unknown_window`.
 
 ## Events: one JSON object per line, on stdout and in `events/events.jsonl`
 
@@ -139,12 +147,12 @@ can shape is echoed. The events carry no password and no username.
 | `login_completed` | info | `logged-in` | `IBC: Login has completed` at the end of the line (IBC's stop message `Login has completed: exiting via ...` is not a login) | real log, 10.50.1g (2026-11-15 UTC) |
 | `login_failed` | error | `login` | `IBC: Login failed` | IBC source |
 | `login_failed_dialog` | error | `needs-human` | `detected dialog entitled: <title containing Unrecognized Username or Password>; event=Opened` | real log, 10.50.1g (undecorated title) |
-| `existing_session` | warn | `existing-session` | `detected dialog entitled: <title containing Existing session detected>; event=Opened` | IBC source |
-| `relogin_required` | warn | `login` | `IBC: Re-login to session` (the whole message), which IBC logs once for each `Re-login is required` dialog it handles; the dialog's own reports are no event | IBC source |
+| `existing_session` | warn | `existing-session` | `IBC: <message> (scenario N)`, N from 1 to 6: the line IBC logs for each `Existing session detected` dialog it recognises, saying how it answers (1: it leaves the choice to a person, `ExistingSessionDetectedAction=manual`); the dialog's own reports are no event | IBC source |
+| `relogin_required` | warn | `login` | `IBC: Re-login to session` (the whole message), which IBC logs once for each `Re-login is required` dialog it recognises, before it clicks `Re-login`; the dialog's own reports are no event | IBC source |
 | `daily_restart` | info | `restarting` | `autorestart file found at <path>: authentication will not be required`, a line of IBC's start script without timestamp or `IBC:` prefix | real log, 10.50.1j (2026-12-05 UTC) |
 | `login_dialog` | info | `login` | `IBC: Login dialog WINDOW_OPENED` | real log, 10.50.1g |
 | `ibc_version` | info | `login` | `IBC: version` | real log, 10.50.1g |
-| `unknown_window` | warn | (none) | a window whose title is in neither this table nor `known-windows.txt` has stayed open for `UNKNOWN_WINDOW_GRACE_S` seconds (default 10; `0`: reported the moment it opens). What ends the wait without an event: IBC reports the window closed (of several waiting windows with one title, the newest counts as the one that closed), a new IBC starts (its `version` line: the Gateway process was replaced), or IBC's output ends. A frame whose title ends with an ellipsis is a start-up step, never unknown | real: the paper-account `Warning` that IBC accepts after every paper login is gone after 0.3 s and is not reported (`tests/fixtures/ibc-real-paper-login.log`); the frame `<account id> Exit Session Setting` that the Gateway shows for about 4.5 minutes before its daily restart is a known window (`tests/fixtures/ibc-real-paper-daily-restart.log`), its `Restart in progress` dialog deliberately is not; list from IBC source and three real starts |
+| `unknown_window` | warn | (none) | a window whose title is in neither this table nor `known-windows.txt` has stayed open for `UNKNOWN_WINDOW_GRACE_S` seconds (default 10; `0`: reported the moment it opens). What ends the wait without an event: IBC reports the window closed (of several waiting windows with one title, the newest counts as the one that closed), a new IBC starts (its `version` line: the Gateway process was replaced), or IBC's output ends. A frame whose title ends with an ellipsis is a start-up step, never unknown | real: the paper-account `Warning` that IBC accepts after every paper login is gone after 0.3 s and is not reported (`tests/fixtures/ibc-real-paper-login.log`); the frame `<account id> Exit Session Setting` that the Gateway shows for about 4.5 minutes before its daily restart is a known window (`tests/fixtures/ibc-real-paper-daily-restart.log`), its `Restart in progress` dialog deliberately is not. The list holds only windows that may stay open past the grace period with nobody having to act (2026-12-05): a window IBC answers at once is never listed, so one IBC failed to answer is reported |
 | `needs_human` | error | `needs-human` | more than `TWOFA_MAX_PROMPTS` second-factor prompts without a login (off by default) | IBC source |
 
 "Real log" means the line was seen in this image's IBC output and is covered by
@@ -155,11 +163,15 @@ session, 2026-12-05 UTC).
 "IBC source" means the exact text IBC 3.24.2's code logs, not yet confirmed by a real log:
 the paper login asked for no second factor, and no session has met a competing session yet ([limitations](limitations.md), L01). IBC reports every window as `event=Opened`, then
 `Activated`, then `Focused`; dialog rows match `Opened` only, so one dialog is one event.
-A dialog row matches its text anywhere in the title, because IBC's handlers recognise their
-windows that way (`SwingUtils.titleContains`) and the Gateway decorates some titles with the
-account id and the trading mode (`<account id> Exit Session Setting (Simulated Trading)`, real
-log of 2026-12-05). The classifier compares with regard to case; IBC does not, so a title in
-another case is reported as an unknown window rather than missed silently.
+IBC recognises the windows it handles by a title that contains a text, case ignored
+(`SwingUtils.titleContains`), and the Gateway decorates some titles with the account id and
+the trading mode (`<account id> Exit Session Setting (Simulated Trading)`, real log of
+2026-12-05). So a window IBC handles is classified from the line IBC's handler logs for it
+(`twofa_initiated`, `existing_session`, `relogin_required`), never from its title. The two rows
+that still read a title (`twofa_dialog`, and `login_failed_dialog` for the Gateway's own dialog,
+which no IBC handler touches) match their text anywhere in it, with regard to case. A window that
+no row classifies and that is still open after the grace period is reported (`unknown_window`),
+whatever its title says.
 `twofa_dialog` may never appear with Gateway 10.16 and later: according to IBC's source the
 login frame itself turns into the prompt there and only `twofa_initiated` is logged. Count
 prompts by `twofa_initiated`.

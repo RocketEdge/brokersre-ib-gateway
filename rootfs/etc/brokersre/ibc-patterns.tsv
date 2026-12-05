@@ -6,14 +6,28 @@
 #   REAL   = seen in this image's IBC output (IBC 3.24.2, IB Gateway 10.50.1g): ibc_version,
 #            login_dialog, login_failed_dialog (2026-11-11,
 #            tests/fixtures/ibc-real-failed-login.log) and login_completed (two completed
-#            paper logins, 2026-11-15 UTC, tests/fixtures/ibc-real-paper-login.log).
+#            paper logins, 2026-11-15 UTC, tests/fixtures/ibc-real-paper-login.log) and
+#            daily_restart (2026-12-05, tests/fixtures/ibc-real-paper-daily-restart.log).
 #   SOURCE = the exact text IBC 3.24.2's source code logs, not yet seen in a real log: every
 #            other row.
+# A window that IBC handles is classified from the line IBC's handler logs, not from the
+# window's title: IBC recognises its windows by a title that CONTAINS a text, without regard to
+# case (SwingUtils.titleContains), and the Gateway decorates some titles with the account id and
+# the trading mode ("<account id> Exit Session Setting (Simulated Trading)", REAL, 2026-12-05).
+# A row on the title would miss a window IBC handles under a decorated or differently cased
+# title (review of 2026-12-05: IBC's own source writes "Existing Session Detected"). So
+# existing_session and relogin_required match IBC's handler lines, twofa_initiated is IBC's line
+# for every second-factor window it recognises, and only two rows still read a title:
+#   twofa_dialog, kept for older Gateway builds, matches its text anywhere in the title;
+#   login_failed_dialog is the Gateway's own dialog, which no IBC handler touches, so there is no
+#     line of IBC to match. It matches its text anywhere in the title too. A false match would
+#     set the rejected-login latch and stop later logins (ADR 0016); the text is specific
+#     enough that only that dialog carries it.
 # IBC reports each dialog three times (event=Opened, Activated, Focused); dialog patterns match
-# only event=Opened so that one dialog is one event. A dialog pattern matches its text anywhere
-# in the title, as IBC's handlers recognise their windows (SwingUtils.titleContains): the
-# Gateway decorates some titles with the account id and the trading mode ("<account id> Exit
-# Session Setting (Simulated Trading)", REAL, 2026-12-05). The login window and the Gateway main
+# only event=Opened so that one dialog is one event (twofa_dialog also matches Activated).
+# A window no row classifies is checked against known-windows.txt; one still open after the
+# grace period is reported as unknown_window, so a title in another case, or a window that IBC
+# failed to answer, is reported rather than missed. The login window and the Gateway main
 # window share the title "IBKR Gateway", so the login dialog is recognised by IBC's own
 # "Login dialog WINDOW_OPENED" line, never by the frame title.
 # IBC leaves the "Unrecognized Username or Password" dialog open and does not retry, so that
@@ -28,9 +42,14 @@
 #     Gateway from its autorestart file.
 #   relogin_required matched the dialog at first. It now matches IBC's own line "Re-login to
 #     session", which ReloginDialogHandler.java logs once per dialog it recognises (on
-#     WINDOW_OPENED, by containment), so the event follows what IBC handled, whatever the
-#     Gateway puts around the title (2026-12-05). The dialog's reports are a known window and
-#     no event, so one re-login is still one event.
+#     WINDOW_OPENED, before it clicks Re-login), whatever the Gateway puts around the title
+#     (2026-12-05). The dialog itself is no event, so one re-login is still one event; a
+#     Re-login dialog that stays open because IBC found no button is reported as unknown_window.
+#   existing_session matched the dialog's exact title at first. It now matches the line
+#     ExistingSessionDetectedDialogHandler.java logs for each dialog it recognises (on
+#     WINDOW_OPENED), which ends in "(scenario 1)" to "(scenario 6)" for the six ways it can
+#     answer, scenario 1 being ExistingSessionDetectedAction=manual (2026-12-05). That suffix
+#     appears in no other line of IBC 3.24.2.
 #   twofa_dialog may never fire on Gateway 10.16 and later: there the login frame itself turns
 #     into the prompt and IBC logs only "Second Factor Authentication initiated"
 #     (AbstractLoginHandler.java). The prompt cap counts twofa_initiated only.
@@ -40,7 +59,7 @@ twofa_timeout	IBC: Re-login after second factor authentication timeout in	login	
 login_completed	IBC: Login has completed$	logged-in	info
 login_failed	IBC: Login failed	login	error
 login_failed_dialog	detected dialog entitled: .*Unrecognized Username or Password.*; event=Opened	needs-human	error
-existing_session	detected dialog entitled: .*Existing session detected.*; event=Opened	existing-session	warn
+existing_session	IBC: .* \(scenario [1-6]\)$	existing-session	warn
 relogin_required	IBC: Re-login to session$	login	warn
 daily_restart	^autorestart file found at .*: authentication will not be required$	restarting	info
 login_dialog	IBC: Login dialog WINDOW_OPENED	login	info

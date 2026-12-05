@@ -170,7 +170,7 @@ tests/bats/ci/private-package.bats, detect-scope.bats   the private package (who
 scripts/check-package-private.sh, tests/bats/ci/check-package-private.bats   publish.yml's visibility gate: 0 private only when ghcr.io refuses the anonymous token request (401/403; an internal package too, L40), 1 public (token and manifest 200), 3 inconclusive (anything else, including a granted token with a manifest 404); takes the repository WITHOUT `ghcr.io/` (`rocketedge/brokersre-ib-gateway visibility-probe`)
 tests/bats/ci/doc-commands.bats, doc-block.awk, doc-exec-paths.awk, pty-answers.py   documented commands as tests: marked secret blocks typed into through a pty under bash, zsh and sh; container paths of exec commands in the Git Bash-safe `//` form
 rootfs/usr/local/lib/brokersre/api-handshake.sh   read-only proof that the API answers (TWS API handshake only); HEALTHCHECK_API=handshake uses it
-rootfs/etc/brokersre/                         ibc.config.ini.tmpl, jts.ini.tmpl, ibc-patterns.tsv (event classification), known-windows.txt (titles IBC handles)
+rootfs/etc/brokersre/                         ibc.config.ini.tmpl, jts.ini.tmpl, ibc-patterns.tsv (event classification), known-windows.txt (windows that may stay open)
 schemas/log-event.v2.schema.json (current), log-event.v1.schema.json (history)
 tests/bats/unit/*.bats (run inside the image; socat-server.bash is their stand-in TCP server), tests/container/run.sh (docker CLI), tests/fixtures/
 compose/docker-compose.example.yml
@@ -235,10 +235,18 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   `sleep` watchdog in the Alpine runner (2026-11-17, not isolated); the suites do not set it.
 - `ibcstart.sh` resolves Java from `.install4j/inst_jre.cfg` in the Gateway directory; the
   Dockerfile writes it (bundled JRE on x64, system OpenJDK 25 on arm64).
-- Four rows of `ibc-patterns.tsv` are confirmed by a real log, the rest are from IBC 3.24.x
+- Five rows of `ibc-patterns.tsv` are confirmed by a real log, the rest are from IBC 3.24.x
   sources (`docs/limitations.md` L01). IBC logs every dialog three times (`event=Opened`,
   `Activated`, `Focused`): match `Opened` only. The login window and the Gateway main window are
   both titled "IBKR Gateway": never classify by that title.
+- Classify a window IBC handles from the line IBC's handler logs for it (`Re-login to session`,
+  `... (scenario N)`, `Second Factor Authentication initiated`), never from its title: IBC
+  recognises windows by a title that CONTAINS a text, case ignored (`SwingUtils.titleContains`),
+  and the Gateway decorates titles with the account id (`DUX000000 ... (Simulated Trading)`).
+  A row that must read a title matches its text anywhere in it. IBC hands each window to the
+  first handler that recognises it (`TwsListener`, order in `IbcTws.java`); read the handler's
+  `recogniseWindow` (dialog or frame, extra conditions) and `ibc.config.ini.tmpl` (does IBC act
+  or leave the window open?) before listing a title.
 - `tests/container/run.sh` needs ~4 minutes: the IBC smoke test waits for the Gateway JVM.
 - JVM options: `ibcstart.sh` drops every `-D` line of `ibgateway.vmoptions` and clears
   `JAVA_TOOL_OPTIONS`; only `_JAVA_OPTIONS` reaches the Gateway JVM (`java-env.sh`). Check what
@@ -534,9 +542,12 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   one second counted from the first postponement, never from the due time (after a pause
   the window is long overdue and its "closed" line is what waits). A new
   IBC (`ibc_version`) empties the waiting list: `ibcstart.sh` relaunches the Gateway inside
-  one classifier run and the old process writes no "closed" line. Never put a title that
-  says nothing about the content (`Warning`) on `known-windows.txt`: the grace period covers
-  the one IBC answers; a list line that starts with `frame:` applies to frames only. A test of
+  one classifier run and the old process writes no "closed" line. `known-windows.txt` holds
+  only windows that may stay open past the grace period with nobody having to act: a window
+  IBC answers at once closes within it and is never reported, so listing it only hides a
+  failure to answer it (review of 2026-12-05), and a window left for a person must be
+  reported. Never put a title that says nothing about the content (`Warning`) on it; a list
+  line that starts with `frame:` applies to frames only, any other line to both kinds. A test of
   the list sets `UNKNOWN_WINDOW_GRACE_S=0`. A test of the grace period keeps the pipe open
   past it (`{ printf ...; sleep N; } | classify-ibc-log.sh`): when the input ends every wait
   ends, and a test that replays a file passes whatever the classifier does with a window.

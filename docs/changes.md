@@ -5,37 +5,57 @@ Next step.
 
 ## Change History
 
-### 2026-12-05 — Dialog titles are recognised the way IBC recognises them: by containment
+### 2026-12-05 — Windows IBC handles are classified from IBC's own lines; the known-window list holds only windows that may stay open
 
-- **What changed:** the dialog rows `twofa_dialog`, `login_failed_dialog` and
-  `existing_session` of `ibc-patterns.tsv` match their text anywhere in the title;
-  `relogin_required` is classified from IBC's own line `Re-login to session` instead of the
-  dialog's report. `known-windows.txt` lists the windows IBC handles by containment as
-  `.*<text>.*` (all but `Login`, `New Login` and `Order Preview`, which IBC recognises by more
-  than a contained text) and marks the three that IBC handles only as a frame with `frame:`.
-  `log-contract.md` records it as a refinement without a new version (no key, event, phase or
-  path changed).
+- **What changed:**
+  - `existing_session` now matches the line IBC's existing-session handler logs for each dialog
+    it recognises (`... (scenario 1)` to `(scenario 6)`), and `relogin_required` matches IBC's
+    `Re-login to session`. Neither reads the dialog's title any more.
+  - `twofa_dialog` and `login_failed_dialog`, the two rows that still read a title, match their
+    text anywhere in it.
+  - `known-windows.txt` lists only windows that may stay open past the grace period with nobody
+    having to act: the Gateway frames, the start-up steps, the configuration dialog, `Shutdown
+    progress`, `Exit Session Setting`, the login frame (`frame:Login`, `frame:New Login`) and the
+    Security Code Card prompt.
+  - Windows IBC answers at once are no longer listed. Neither are windows that wait for a
+    person: `Password Notice`, which this image leaves open, `Trades` and a manual-mode
+    existing-session dialog.
+  - New fixture `tests/fixtures/ibc-existing-session-scenarios.txt` holds IBC's six handler
+    messages, copied verbatim. The synthetic log gains the scenario line after its
+    existing-session dialog.
+  - `log-contract.md` records this as a dated refinement and now states which changes need a new
+    version. Also updated: L09, L10 and both agent contracts.
 - **Result:**
-  - Before, in the image: a dialog `DUX000000 Second Factor Authentication (Simulated Trading)`
-    raised `unknown_window` and no `twofa_dialog`, and the same for the existing-session and
-    re-login dialogs; the phase stayed where it was. The four new behaviour tests failed for
-    exactly that reason, and the `frame:` test failed because a dialog titled `Password Notice`
-    was not reported.
-  - After: `classify.bats`, `login-latch.bats` and `screenshot.bats` 111/111 in the image
-    (`soak` tag, gateway `main` f344a15). A guard test checks that titles which only resemble an
-    exact-title window (`DUX000000 Login (Simulated Trading)`, `Order Preview - AAPL`) are still
-    reported.
-- **What did NOT work / root cause:** the rows were written from the titles IBC's source names
-  and compared them whole. IBC itself compares with `SwingUtils.titleContains` (case ignored),
-  and the first real daily restart showed that the Gateway decorates a title with the account
-  id and the trading mode (`DUX000000 Exit Session Setting (Simulated Trading)`). A decorated
-  existing-session dialog would have left the phase unchanged (`logged-in` in mid-session)
-  while IBC was handling a competing session. The re-login row had a second problem: it counted the dialog, not what IBC
-  did with it. Case is still compared: a title in another case is reported as an unknown window
-  (towards reporting too much), not missed.
-- **Next step:** the agent (`RocketEdge/brokersre`) classifies the same dialogs by exact title:
-  vendor this table there and switch its dialog matching to containment in one pull request
-  (its L46). A real competing session or second-factor dialog is still unobserved (L01, L09).
+  - The new tests in `classify.bats` pin the exact output and end each input with IBC's version
+    line, so an empty or crashed classifier cannot pass them.
+  - Seven of them fail against the first version of this change (commit 0bece8a), each on a case
+    the review found. One example: the dialog `Existing Session Detected`, which IBC
+    answers within the grace period, gave no event.
+  - `classify.bats`, `login-latch.bats` and `screenshot.bats` pass 115/115 in the image (`soak`
+    tag, gateway `main` f344a15).
+- **What did NOT work / root cause:**
+  - The first version (0bece8a) kept reading titles. It widened the rows and the known-window
+    list to containment, because IBC matches with `SwingUtils.titleContains` and the first real
+    daily restart showed a decorated title (`DUX000000 Exit Session Setting (Simulated Trading)`).
+  - The independent review found two problems with that. First, IBC also ignores case, and its
+    own source writes `Existing Session Detected`. Such a dialog matched no row, and because IBC
+    closed it within the grace period it raised nothing at all.
+  - Second, the widened list hid windows that need a person: decorated frames that no handler
+    takes, and the password-expiry notice, which this image leaves open
+    (`DismissPasswordExpiryWarning=no`).
+  - Root cause: a title is the Gateway's text, so it cannot tell whether IBC handled the window.
+    IBC's handler lines can, and since the grace period exists (2026-11-16), a window IBC
+    answered closes before it could be reported. Listing such a window only ever hid a failure
+    to answer it.
+  - The commit's first account was also wrong: an answered decorated dialog used to raise no
+    `unknown_window`; it raised nothing.
+- **Next step:**
+  - The agent (`RocketEdge/brokersre`) already counts a re-login from `Re-login to session`. It
+    still reads the existing-session and rejected-login dialogs by exact title.
+  - In one pull request there: vendor this table, take `existing_session` from the scenario
+    lines, match the rejected-login text by containment, and delete the three entries of
+    `KNOWN_DIFFERENCES` (its L46); the agreement test fails until they are gone.
+  - Still unobserved: a real competing session or second-factor dialog (L01, L09).
 
 ### 2026-12-05 — The first real daily restart: a real fixture, and the Exit Session Setting frame is a known window
 
