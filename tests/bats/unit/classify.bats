@@ -105,16 +105,18 @@ classify() {
 @test "windows that may stay open in a normal life cycle are not reported" {
   # Without a grace period, so that the list is what is tested and not the end of the input.
   export UNKNOWN_WINDOW_GRACE_S=0
-  for title in "IBKR Gateway" "IB Gateway" "Login" "New Login" "Configuration" "Shutdown progress" \
-    "Starting application..." "** no title **" "" \
-    "Security Code Card Authentication" "DUX000000 Security Code Card Authentication (Simulated Trading)" \
+  for title in "IBKR Gateway" "IB Gateway" "Interactive Brokers Gateway" "IBKR Trader Workstation" \
+    "Login" "New Login" "Shutdown progress" "Starting application..." "** no title **" "" \
     "Connecting to server (trying for another 19 seconds)..." \
-    "Attempt 3: connection error, will retry in 5 seconds..." \
-    "Authenticating..." "DUX000000 Trader Workstation Configuration (Simulated Trading)"; do
+    "Attempt 3: connection error, will retry in 5 seconds" "Authenticating..."; do
     run classify "2026-11-11 23:23:02:900 IBC: detected frame entitled: ${title}; event=Opened" \
       '2026-11-11 23:23:09:000 IBC: version: 3.24.2'
     [ "$output" == "ibc_version" ] || { echo "${title}: got '${output}'"; false; }
   done
+  # The one dialog of the list: the Gateway shows it until its process exits after a STOP.
+  run classify '2026-11-15 15:15:06:000 IBC: detected dialog entitled: Shutdown progress; event=Opened' \
+    '2026-11-15 15:15:38:000 IBC: version: 3.24.2'
+  [ "$output" == "ibc_version" ]
 }
 
 @test "a start-up step nobody has seen yet is not reported: its title ends with an ellipsis" {
@@ -524,14 +526,19 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
   [ "$output" == $'ibc_version\nlogin_dialog\nlogin_completed\nibc_version\nlogin_dialog\nlogin_completed\nunknown_window' ]
 }
 
-@test "REAL completed paper logins: only the paper-account warning relies on the grace period" {
-  # The title "Warning" is deliberately not on the list of known windows: a warning that IBC
-  # does not answer must be reported. Without a grace period it is the only window reported.
+@test "REAL completed paper logins: the dialogs IBC answers at once rely on the grace period" {
+  # Deliberately not on the list of known windows: the paper-account "Warning", the
+  # configuration dialog and the Gateway's "IBKR Gateway" confirmation. Each closed within the
+  # second it opened, so the grace period covers them, and one that is not answered must be
+  # reported. Without a grace period they are exactly the windows reported: two of each of the
+  # first two (one per start), one confirmation.
   REAL="${BATS_TEST_DIRNAME}/../../fixtures/ibc-real-paper-login.log"
   export UNKNOWN_WINDOW_GRACE_S=0
   run bash -c "'${BROKERSRE_LIB}/classify-ibc-log.sh' < '${REAL}' | jq -r .event | grep -c unknown_window"
-  [ "$output" == "2" ]
+  [ "$output" == "5" ]
   [ "$(grep -c 'entitled: Warning; event=Opened' "${REAL}")" == "2" ]
+  [ "$(grep -c 'dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Opened' "${REAL}")" == "2" ]
+  [ "$(grep -c 'dialog entitled: IBKR Gateway; event=Opened' "${REAL}")" == "1" ]
 }
 
 @test "REAL daily restart (10.50.1j): daily_restart, a new IBC, login dialog, login completed" {
@@ -549,13 +556,15 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
 @test "REAL daily restart: the pre-restart Exit Session Setting frame is a known window" {
   # The Gateway opens it about 4.5 minutes before its daily restart and closes it when the
   # restart begins; nobody answers it. Unlisted, it was reported every day. Without a grace
-  # period only the "Restart in progress" dialog is reported, and on purpose: in the real
-  # timeline it is gone within a second, so one still open after the grace is a stuck restart.
+  # period only two dialogs are reported, and on purpose: "Restart in progress", gone within a
+  # second in the real timeline, so one still open after the grace is a stuck restart, and the
+  # configuration dialog of the new login, which IBC closed within the second.
   REAL="${BATS_TEST_DIRNAME}/../../fixtures/ibc-real-paper-daily-restart.log"
   export UNKNOWN_WINDOW_GRACE_S=0
   run bash -c "'${BROKERSRE_LIB}/classify-ibc-log.sh' < '${REAL}' | jq -r .event | grep -c unknown_window"
-  [ "$output" == "1" ]
+  [ "$output" == "2" ]
   [ "$(grep -c 'entitled: Restart in progress; event=Opened' "${REAL}")" == "1" ]
+  [ "$(grep -c 'dialog entitled: DUX000000 Trader Workstation Configuration (Simulated Trading); event=Opened' "${REAL}")" == "1" ]
   [ "$(grep -c 'Exit Session Setting (Simulated Trading); event=Opened' "${REAL}")" == "1" ]
 }
 
@@ -759,6 +768,27 @@ ANSWERED_AT_ONCE=(
   local entry
   for entry in "dialog|Login" "dialog|New Login" "frame|DUX000000 Login (Simulated Trading)" \
     "frame|Login required" "dialog|Order Preview - AAPL"; do
+    run classify "2026-12-05 10:00:00:000 IBC: detected ${entry%%|*} entitled: ${entry#*|}; event=Opened" "${SENTINEL}"
+    [ "$output" == $'unknown_window\nibc_version' ] || { echo "${entry}: got '${output}'"; false; }
+  done
+}
+
+# The generic lines of the list are for frames (review of 2026-12-05, R2): the Gateway's own
+# windows and its start-up frame stay open as frames. Every DIALOG under such a title in the
+# real logs (a confirmation titled "IBKR Gateway", the configuration dialog) closed within a
+# second, so one still open is waiting for an answer. The code card prompt is not listed
+# either (R3): IBC's second-factor handler leaves it open without a line when it cannot select
+# a device.
+@test "a dialog under a generic Gateway title, or a code card or configuration window, is reported when it stays open" {
+  export UNKNOWN_WINDOW_GRACE_S=0
+  local entry
+  for entry in "dialog|IBKR Gateway" "dialog|IB Gateway" "dialog|Interactive Brokers Gateway" \
+    "dialog|IBKR Trader Workstation" "dialog|Connection lost - IBKR Gateway" "dialog|** no title **" \
+    "dialog|Connecting to server (trying for another 19 seconds)" \
+    "dialog|Attempt 3: connection error, will retry in 5 seconds" \
+    "dialog|DUX000000 Trader Workstation Configuration (Simulated Trading)" "frame|Configuration" \
+    "dialog|Security Code Card Authentication" \
+    "frame|DUX000000 Security Code Card Authentication (Simulated Trading)"; do
     run classify "2026-12-05 10:00:00:000 IBC: detected ${entry%%|*} entitled: ${entry#*|}; event=Opened" "${SENTINEL}"
     [ "$output" == $'unknown_window\nibc_version' ] || { echo "${entry}: got '${output}'"; false; }
   done

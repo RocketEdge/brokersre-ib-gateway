@@ -21,10 +21,18 @@
 # tests/fixtures/ibc-real-paper-daily-restart.log) is gone within a second, when the Gateway
 # exits and a new IBC starts; one still open after the grace period is a restart that hangs.
 #
-# REAL: the Gateway window (the login window, the main window and a confirmation dialog share
-# the title)
-IBKR Gateway
-\*\* no title \*\*
+# Lines are for frames unless a dialog of that title is known to stay open (review of
+# 2026-12-05, R2): every dialog under a generic title in the real logs closed within a second,
+# so a line for both kinds would only hide a dialog that waits for an answer.
+#
+# REAL: the Gateway window. The login window and the main window are frames of this title and
+# stay open. A dialog of the same title (a confirmation, REAL) closed within the second it
+# opened, so the grace period covers it and one still open is reported.
+frame:IBKR Gateway
+# IBC: a window without a title (SwingUtils.NO_TITLE), such as Swing's hidden owner frame of a
+# dialog that has no owner. Not seen in a real log. Frames only: an untitled dialog may be a
+# message box that waits.
+frame:\*\* no title \*\*
 
 # REAL: the start-up frame. Its title is the step it is in and changes while it is open: seen
 # as "Connecting to server (trying for another 19 seconds)..." and as "Authenticating...", and
@@ -33,26 +41,21 @@ IBKR Gateway
 # a step is reported by `login_stalled`. A DIALOG with such a title is not covered: it may be
 # waiting for an answer.
 frame:.*\.\.\.
-# The two start-up titles listed before the family existed, kept for both kinds of window and
-# any ending. The "Attempt" title was on the first list without a recorded source; no real log
+# The two start-up titles listed before the family existed, kept for any ending. Seen as a
+# frame only. The "Attempt" title was on the first list without a recorded source; no real log
 # has shown it.
-Connecting to server.*
-Attempt [0-9]+: connection error.*
-# IBC: Gateway and TWS frames under their other names
-IB Gateway
-Interactive Brokers Gateway
-IBKR Trader Workstation
-.*Gateway
+frame:Connecting to server.*
+frame:Attempt [0-9]+: connection error.*
+# IBC: Gateway and TWS frames under their other names. Frames only: a dialog whose title merely
+# ends in "Gateway" may be anything.
+frame:IB Gateway
+frame:Interactive Brokers Gateway
+frame:IBKR Trader Workstation
+frame:.*Gateway
 # IBC: the login frame, open until the login completes (LoginFrameHandler accepts a JFrame
 # titled exactly "Login" or "New Login", case ignored).
 frame:Login
 frame:New Login
-# IBC: the Security Code Card prompt, open while a person answers it. IBC's second-factor
-# handler accepts a dialog or a frame whose title contains the text and logs "Second Factor
-# Authentication initiated" for it (the event twofa_initiated); IBC ignores case, this line does
-# not. The "Second Factor Authentication" prompt needs no line: the row twofa_dialog classifies
-# its window, and the list is read only for a window no row classified.
-.*Security Code Card Authentication.*
 #
 # Deliberately NOT listed (2026-12-05), so that each is reported if it is still open after the
 # grace period:
@@ -68,10 +71,20 @@ frame:New Login
 #   sign that the password is about to expire), "Trades" (IBC's handler does nothing without
 #   ShowAllTrades), an Order Preview without the blind-trading text, and an existing-session
 #   dialog in manual mode (also the event existing_session).
-# REAL: the configuration dialog IBC opens after a login; its title starts with the account id
-# ("<account id> Trader Workstation Configuration (Simulated Trading)" on a paper account)
-.*Configuration.*
-# REAL: shown while the Gateway closes after IBC's STOP
+# - the configuration dialog IBC opens after each login ("<account id> Trader Workstation
+#   Configuration (Simulated Trading)" on a paper account). It closed within the second it
+#   opened, all three times in the real logs, so the grace period covers it; one still open is
+#   a configuration that hangs.
+# - the Security Code Card prompt (review R3). IBC's second-factor handler accepts a dialog or
+#   frame whose title contains the text, but logs "Second Factor Authentication initiated" only
+#   when it neither starts a read-only login nor selects a device; when no SecondFactorDevice
+#   is configured it logs an error and leaves the window open. Listed, that window would be
+#   hidden. The cost: an ordinary code card prompt that a person takes longer than the grace
+#   period to answer is reported too, unknown_window next to twofa_initiated; a person is
+#   needed either way.
+#
+# REAL: a dialog, shown while the Gateway closes after IBC's STOP, for about 35 seconds until
+# the process exits (2026-11-15). For both kinds of window.
 Shutdown progress
 # REAL: the frame the Gateway opens about 4.5 minutes before its daily restart and closes when
 # the restart begins; nobody answers it (IB Gateway 10.50.1j, 2026-12-05,
