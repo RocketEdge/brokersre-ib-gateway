@@ -4,10 +4,17 @@ Alert class `gateway_stopped` · default severity info · [all runbooks](../READ
 
 ## What it means
 
-The gateway's phase is `stopping` or `stopped`: something asked the container to shut down
-(`docker compose ... stop` or `down`, a host shutdown, a deployment) and the gateway logged
-`shutdown_requested`. It stays down until someone starts it. The message is information, not
-an alarm: the dead-man ping continues while only this alert is active.
+Something asked the container to shut down (`docker compose ... stop` or `down`, a host
+shutdown, a deployment) and the gateway logged `shutdown_requested`: its phase is
+`stopping` after that event, or `stopped`. It stays down until someone starts it. The
+message is information, not an alarm: the dead-man ping continues while only this alert is
+active.
+
+The image's liveness watchdog writes `stopping` too, while it ends a Gateway whose API
+stopped answering (`api_unresponsive`, [ADR 0019](../../adr/0019-bounded-self-healing.md)).
+Nobody requested that stop, so it is [gateway_exited](../gateway_exited/README.md), not this
+alert. While the phase says `stopping` and neither event has been read yet, the sidecar
+waits for the event instead of guessing.
 
 ## Check first
 
