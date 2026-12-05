@@ -1220,10 +1220,19 @@ pin passed the project's offline CI.
 
 It starts the image in the hardened reference configuration, makes **one** login attempt in
 paper mode with the read-only API, and checks: the phase reaches `logged-in`, the health check
-agrees, the API answers its handshake, the relay opens, the events are complete and numbered
-without a gap, no window was left unhandled, and a stop logs out inside the grace period. The
-result is written to `qualify-out/result.json` (`brokersre.qualification.v1`); it holds no
-username, password or account id. Exit 0 means qualified.
+agrees, the API answers its handshake, the relay opens, the container is still running after
+the login, the events are complete and numbered without a gap, no window was left unhandled,
+and a stop logs out inside the grace period. Exit 0 (QUALIFIED) means that every one of these
+checks passed; a check that could not run, because the container had stopped for example,
+fails the run. The result is written to `qualify-out/result.json`
+(`brokersre.qualification.v1`); it holds no username, password or account id.
+
+A qualified run removes its container and both volumes. A run that is not qualified removes
+the container and the settings volume (it holds the Gateway's session token) and keeps the log
+volume `ibgw-qualify-<pid>-logs`: the script prints the command that reads the raw IBC log
+from it, which explains a failure the events only name, and the command that removes it. That
+log can contain the username (never the password or the session token): do not publish it.
+`--keep` keeps the container and both volumes.
 
 It never answers a second factor: if IBKR asks for one, it prints that a person must approve
 it and waits. It never retries, so a wrong password costs one failed login. Do not run it with
