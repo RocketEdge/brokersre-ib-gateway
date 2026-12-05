@@ -66,7 +66,7 @@ flowchart TB
   ep --> doctor["doctor.sh --startup: preflight; a failed check stops the start before any login"]
   ep --> budget["restart-budget.sh: RESTART_BUDGET quick failures in a row before this start? Then no IBC: phase needs-human, container held (ADR 0019)"]
   ep --> latch["login-latch.sh: IBKR rejected these secret files before? Then no IBC: phase needs-human, container held"]
-  ep --> render["render-config.sh: _FILE secrets -> /run/brokersre/config.ini (0600); jts.ini on first start"]
+  ep --> render["render-config.sh: _FILE secrets -> /run/brokersre/config.ini (0600); jts.ini when absent, its TimeZone = TIME_ZONE on every start"]
   ep --> javaenv["java-env.sh: _JAVA_OPTIONS (writable user.home, heap)"]
   ep --> xvfb["Xvfb :1"]
   ep --> vnc["x11vnc -localhost -noremote, view-only unless VNC_VIEW_ONLY=no (only with VNC_SERVER_PASSWORD)"]
