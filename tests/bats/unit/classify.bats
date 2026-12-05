@@ -533,6 +533,43 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
   [ "$(grep -c 'entitled: Warning; event=Opened' "${REAL}")" == "2" ]
 }
 
+@test "REAL daily restart (10.50.1j): daily_restart, a new IBC, login dialog, login completed" {
+  # The scheduled restart of a logged-in paper session, 2026-12-05 UTC: the Gateway's
+  # pre-restart frame, its "Restart in progress" dialog, the start script's autorestart line,
+  # then a new IBC that logs in without a second factor.
+  REAL="${BATS_TEST_DIRNAME}/../../fixtures/ibc-real-paper-daily-restart.log"
+  export UNKNOWN_WINDOW_GRACE_S=1
+  run bash -c "{ cat '${REAL}'; sleep 5; } | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'daily_restart\nibc_version\nlogin_dialog\nlogin_completed' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+}
+
+@test "REAL daily restart: the pre-restart Exit Session Setting frame is a known window" {
+  # The Gateway opens it about 4.5 minutes before its daily restart and closes it when the
+  # restart begins; nobody answers it. Unlisted, it was reported every day. Without a grace
+  # period only the "Restart in progress" dialog is reported, and on purpose: in the real
+  # timeline it is gone within a second, so one still open after the grace is a stuck restart.
+  REAL="${BATS_TEST_DIRNAME}/../../fixtures/ibc-real-paper-daily-restart.log"
+  export UNKNOWN_WINDOW_GRACE_S=0
+  run bash -c "'${BROKERSRE_LIB}/classify-ibc-log.sh' < '${REAL}' | jq -r .event | grep -c unknown_window"
+  [ "$output" == "1" ]
+  [ "$(grep -c 'entitled: Restart in progress; event=Opened' "${REAL}")" == "1" ]
+  [ "$(grep -c 'Exit Session Setting (Simulated Trading); event=Opened' "${REAL}")" == "1" ]
+}
+
+@test "the Exit Session Setting frame of a live or paper account is known; a dialog of that title is not" {
+  # The title starts with the account id; a live account has no "(Simulated Trading)" suffix.
+  # The line is for frames, the kind seen: a DIALOG of that title may be waiting for an answer.
+  export UNKNOWN_WINDOW_GRACE_S=0
+  for title in "DUX000000 Exit Session Setting (Simulated Trading)" "UX000000 Exit Session Setting"; do
+    run classify "2026-12-04 23:40:30:872 IBC: detected frame entitled: ${title}; event=Opened"
+    [[ "$output" != *"unknown_window"* ]] || { echo "reported: ${title}"; false; }
+  done
+  run classify '2026-12-04 23:40:30:872 IBC: detected dialog entitled: UX000000 Exit Session Setting; event=Opened'
+  [ "$output" == "unknown_window" ]
+}
+
 @test "a Re-login dialog and IBC's handling of it are one event (ReloginDialogHandler logs both)" {
   run classify '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Re-login is required; event=Opened' \
     '2026-11-11 23:23:04:160 IBC: Re-login to session'
@@ -635,6 +672,27 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
     [[ "$output" == "# REAL LOG, scrubbed"* ]] || { echo "${name}: ${output:0:60}"; false; }
     run bash -c "tail -n +2 '${REAL}' | grep -c -v -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]+ IBC: '"
     [ "$output" == "0" ] || { echo "${name}: ${output} lines that are not IBC lines"; false; }
+  done
+}
+
+@test "the real daily-restart fixture is labelled as real; its one non-IBC line is the scrubbed autorestart line" {
+  # The daily restart is recognised from the start script's own line, so the fixture keeps it,
+  # with the per-user settings directory (derived from the login) replaced by a made-up name.
+  REAL="${BATS_TEST_DIRNAME}/../../fixtures/ibc-real-paper-daily-restart.log"
+  run head -1 "${REAL}"
+  [[ "$output" == "# REAL LOG, scrubbed"* ]]
+  run bash -c "tail -n +2 '${REAL}' | grep -v -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]+ IBC: '"
+  [ "$output" == "autorestart file found at /home/ibgateway/Jts/settings/abcdefghijklmnopabcdefghijklmnopabcdefgh/autorestart: authentication will not be required" ]
+}
+
+@test "the real fixtures title their account windows with the made-up DUX000000 only" {
+  # The Gateway puts the account id in front of these titles; a scrub that missed one would
+  # publish a real id in this public repository.
+  for name in ibc-real-paper-login.log ibc-real-paper-daily-restart.log; do
+    REAL="${BATS_TEST_DIRNAME}/../../fixtures/${name}"
+    run bash -c "grep -o -E 'entitled: [^ ;]+ (Exit Session Setting|Trader Workstation Configuration)' '${REAL}' \
+      | cut -d' ' -f2 | sort -u"
+    [ "$output" == "DUX000000" ] || { echo "${name}: ${output}"; false; }
   done
 }
 
