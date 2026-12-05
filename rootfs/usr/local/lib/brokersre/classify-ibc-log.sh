@@ -95,7 +95,12 @@ max_defer_cs=100
 defer_since_cs=-1
 
 events=() regexes=() phases=() levels=()
-while IFS=$'\t' read -r event regex phase level; do
+# Columns are separated by single tabs and may be empty (an empty phase means no phase change).
+# read with IFS=$'\t' would merge two tabs into one, because a tab is IFS white space, and move
+# the level into the phase column; the unit separator is not white space and never occurs in
+# the table.
+while IFS= read -r row; do
+  IFS=$'\x1f' read -r event regex phase level <<<"${row//$'\t'/$'\x1f'}"
   [[ -z "${event}" || "${event}" == \#* ]] && continue
   events+=("${event}")
   regexes+=("${regex}")

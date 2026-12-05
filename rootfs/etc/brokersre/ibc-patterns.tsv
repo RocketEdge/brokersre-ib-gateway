@@ -1,6 +1,7 @@
 # IBC log classification (log contract v2). Tab-separated: event<TAB>extended-regex<TAB>phase<TAB>level
 # Lines starting with # are comments. The regex is matched against the whole IBC log line with
-# bash's [[ =~ ]] (POSIX ERE). An empty phase means "no phase change".
+# bash's [[ =~ ]] (POSIX ERE). Columns are separated by single tabs and may be empty; an empty
+# phase means "no phase change".
 #
 # Evidence per pattern (docs/limitations.md L01):
 #   REAL   = seen in this image's IBC output (IBC 3.24.2, IB Gateway 10.50.1g): ibc_version,
@@ -16,8 +17,9 @@
 # the trading mode ("<account id> Exit Session Setting (Simulated Trading)", REAL, 2026-12-05).
 # A row on the title would miss a window IBC handles under a decorated or differently cased
 # title (review of 2026-12-05: IBC's own source writes "Existing Session Detected"). So
-# existing_session and relogin_required match IBC's handler lines, twofa_initiated is IBC's line
-# for every second-factor window it recognises, and only two rows still read a title:
+# existing_session and relogin_required match IBC's handler lines, twofa_initiated is the line IBC
+# logs when its login state enters second-factor authentication (LoginManager.java; not for a
+# read-only login or a second-factor device selection), and only two rows still read a title:
 #   twofa_dialog, kept for older Gateway builds, matches its text anywhere in the title;
 #   login_failed_dialog is the Gateway's own dialog, which no IBC handler touches, so there is no
 #     line of IBC to match. It matches its text anywhere in the title too. A false match would
@@ -45,11 +47,22 @@
 #     WINDOW_OPENED, before it clicks Re-login), whatever the Gateway puts around the title
 #     (2026-12-05). The dialog itself is no event, so one re-login is still one event; a
 #     Re-login dialog that stays open because IBC found no button is reported as unknown_window.
+#     After the click IBC's login state is LOGGING_IN, and the phase login closes the API
+#     relay. The phase returns to logged-in only with IBC's next "Login has completed", which
+#     it logs when the state returns to LOGGED_IN; IBC's scenario 5 presumes that it does after
+#     a re-login (read from the source, not seen in a real log). A re-login that never
+#     completes is reported by the sampler's login_stalled.
 #   existing_session matched the dialog's exact title at first. It now matches the line
 #     ExistingSessionDetectedDialogHandler.java logs for each dialog it recognises (on
 #     WINDOW_OPENED), which ends in "(scenario 1)" to "(scenario 6)" for the six ways it can
-#     answer, scenario 1 being ExistingSessionDetectedAction=manual (2026-12-05). That suffix
-#     appears in no other line of IBC 3.24.2.
+#     answer, scenario 1 being ExistingSessionDetectedAction=manual (2026-12-05). No other line
+#     of IBC 3.24.2's own text ends in that suffix; IBC echoes Gateway text in a few lines (a
+#     window title, followed by "; event=..."), which therefore cannot end in it either.
+#   existing_session set the phase existing-session for every scenario at first, which closed
+#     the API relay. In scenario 5 IBC keeps this session, which is logged in (IBC chooses
+#     scenario 5 only in its state LOGGED_IN): the state does not change, so no "Login has
+#     completed" follows, and the relay stayed closed while the session worked (review of
+#     2026-12-05). Scenario 5 now has its own row first, the same event with no phase change.
 #   twofa_dialog may never fire on Gateway 10.16 and later: there the login frame itself turns
 #     into the prompt and IBC logs only "Second Factor Authentication initiated"
 #     (AbstractLoginHandler.java). The prompt cap counts twofa_initiated only.
@@ -59,7 +72,8 @@ twofa_timeout	IBC: Re-login after second factor authentication timeout in	login	
 login_completed	IBC: Login has completed$	logged-in	info
 login_failed	IBC: Login failed	login	error
 login_failed_dialog	detected dialog entitled: .*Unrecognized Username or Password.*; event=Opened	needs-human	error
-existing_session	IBC: .* \(scenario [1-6]\)$	existing-session	warn
+existing_session	IBC: .* \(scenario 5\)$		warn
+existing_session	IBC: .* \(scenario [12346]\)$	existing-session	warn
 relogin_required	IBC: Re-login to session$	login	warn
 daily_restart	^autorestart file found at .*: authentication will not be required$	restarting	info
 login_dialog	IBC: Login dialog WINDOW_OPENED	login	info

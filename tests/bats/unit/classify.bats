@@ -607,6 +607,44 @@ SENTINEL='2026-12-05 10:00:09:000 IBC: version: 3.24.2'
   [ "${count}" -eq 6 ]
 }
 
+# IBC answers with scenario 5 only while its own login state is LOGGED_IN, and keeps that
+# session: the state does not change, so no "Login has completed" follows. A phase change here
+# closed the API relay (start-socat.sh opens it in phase logged-in only) until the next login,
+# while the session went on working (review of 2026-12-05, R1).
+@test "a competing session that IBC answers by keeping this logged-in session leaves the phase logged-in" {
+  run bash -c "printf '%s\n' \
+    '2026-12-05 10:00:00:000 IBC: Login has completed' \
+    '2026-12-05 10:05:00:000 IBC: Continue this session and let the other session exit (scenario 5)' \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r '.event + \" \" + .level'"
+  [ "$output" == $'login_completed info\nexisting_session warn' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+}
+
+@test "every other answer to a competing session sets the phase existing-session" {
+  local message count=0
+  while IFS= read -r message; do
+    [[ "${message}" == *"(scenario 5)" ]] && continue
+    rm -f "${LOG_DIR}/state/phase"
+    printf '%s\n' '2026-12-05 10:00:00:000 IBC: Login has completed' "2026-12-05 10:05:00:000 IBC: ${message}" \
+      | "${BROKERSRE_LIB}/classify-ibc-log.sh" >/dev/null
+    [ "$(cat "${LOG_DIR}/state/phase")" == "existing-session" ] || { echo "${message}"; false; }
+    count=$((count + 1))
+  done <"${BATS_TEST_DIRNAME}/../../fixtures/ibc-existing-session-scenarios.txt"
+  [ "${count}" -eq 5 ]
+}
+
+# The table's columns are separated by single tabs and a column may be empty. read with
+# IFS=$'\t' cannot parse that: a tab is IFS white space, so two tabs collapse into one and the
+# level moves into the phase column.
+@test "a table row with an empty phase changes no phase and keeps its level" {
+  local table="${LOG_DIR}/table.tsv"
+  printf 'probe_event\tIBC: probe$\t\twarn\nlogin_completed\tIBC: Login has completed$\tlogged-in\tinfo\n' >"${table}"
+  run bash -c "printf '%s\n' '2026-12-05 10:00:00:000 IBC: Login has completed' '2026-12-05 10:00:01:000 IBC: probe' \
+    | IBC_PATTERNS='${table}' '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r '.event + \" \" + .level'"
+  [ "$output" == $'login_completed info\nprobe_event warn' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+}
+
 # The review of 2026-12-05 fed this to the title-based row: no event at all, because the title
 # is cased as IBC's own source writes it and IBC closed the dialog within the grace period.
 @test "a competing session counts whatever the dialog's title says, and an answered dialog is not reported" {
