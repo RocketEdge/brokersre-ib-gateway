@@ -5,6 +5,23 @@ Next step.
 
 ## Change History
 
+### 2026-12-05 — The qualification no longer counts Docker's mount points as root writes
+
+- **What changed:** `scripts/qualify-paper.sh`'s information check `root_filesystem_writes`
+  leaves out the run's mount destinations and the directories above them, and names up to
+  five paths it does count. The stand-in docker of `qualify-paper.bats` can add `docker diff`
+  lines (`diff_extra`).
+- **Result:** two new tests failed on the old script (it reported "2 path(s)" for Docker's
+  `C /run` and `A /run/secrets`) and pass now; `qualify-paper.bats` 26/26. An offline run
+  against real Docker (stable 10.50.1j, `--network none`, synthetic credentials) reports
+  "0 path(s) changed outside the mounts".
+- **What did NOT work / root cause:** the check counted every line of `docker diff`, and Docker
+  lists the mount point it creates for the secrets bind mount. Recorded on 2026-11-16 as
+  "misleading without being a defect" and left as it was, so every result since said "2 path(s)
+  changed ... (0 expected)" next to a QUALIFIED verdict: a reader had to know the history to
+  trust it.
+- **Next step:** none; a real write to the read-only root would now show by name.
+
 ### 2026-12-05 — The publish build gets the build stamps (label and stamp check)
 
 - **What changed:** `publish.yml`'s "Resolve build variables" step hands every variable

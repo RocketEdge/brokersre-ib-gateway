@@ -27,6 +27,7 @@
 #                  container keeps running (IBC ended, the entrypoint holds the container)
 #   no_copy        optional: `docker cp` fails
 #   no_shutdown    optional: a stop does not log shutdown_complete
+#   diff_extra     optional: more `docker diff` lines ("A /path"), after the mount points
 #   preexisting    optional: one glob per line; a container or volume whose name matches one
 #                  exists before the run (somebody else's: an earlier run's kept evidence)
 # Files it keeps there: name (the container's name, kept after removal), exists (while the
@@ -192,8 +193,11 @@ case "${1:-}" in
     after copy
     ;;
   diff)
+    # What Docker reports for the hardened container: the mount point of the secrets bind mount
+    # (seen in every real run), then the lines of diff_extra, if any.
     require_ours "$2"
     printf '%s\n' "C /run" "A /run/secrets"
+    if [ -f "${state}/diff_extra" ]; then cat "${state}/diff_extra"; fi
     ;;
   stop)
     # docker stop -t SECONDS NAME

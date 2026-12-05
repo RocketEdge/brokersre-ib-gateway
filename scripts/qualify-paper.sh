@@ -104,6 +104,17 @@ host_path() {
   if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi
 }
 
+# not_a_mount_point <path>: succeed when <path>, a path inside the container, is neither one of
+# the run's mount destinations (`mount_points`) nor a directory above one. Docker creates those
+# itself, so they are no evidence that the image wrote to its read-only root.
+not_a_mount_point() {
+  local mount_point
+  for mount_point in "${mount_points[@]}"; do
+    case "${mount_point}" in "$1" | "$1"/*) return 1 ;; esac
+  done
+  return 0
+}
+
 mkdir -p "${out_dir}"
 started_epoch="${EPOCHSECONDS:-$(date +%s)}"
 # A name of its own for every run: epoch seconds and 32 random bits. Not `$$`: Git Bash's
@@ -207,6 +218,10 @@ done
 trap cleanup EXIT
 
 echo "qualifying ${image} (paper, read-only API, one login attempt)"
+# The destinations of the mounts of the `docker run` below; keep the two in step.
+# root_filesystem_writes leaves these and the directories above them out, because Docker
+# creates a bind mount's mount point and `docker diff` lists it (`C /run`, `A /run/secrets`).
+mount_points=(/tmp /run/brokersre /home/ibgateway/Jts/settings /var/log/ibgateway /run/secrets)
 # shellcheck disable=SC2086  # QUALIFY_DOCKER_ARGS is a deliberate word-split list of arguments
 if ! docker run -d --name "${name}" --restart no --stop-timeout 90 \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
@@ -437,8 +452,13 @@ elif [ -n "${login_seconds}" ]; then
 fi
 # `docker diff` answers for an exited container too; it fails only when there is none.
 if changed_paths="$(docker diff "${name}" 2>/dev/null)"; then
-  written="$(printf '%s' "${changed_paths}" | grep -c . || true)"
-  check info root_filesystem_writes "${written} path(s) changed outside the mounts (0 expected under a read-only root)"
+  written_paths=()
+  while read -r _change path; do
+    if [ -n "${path:-}" ] && not_a_mount_point "${path}"; then written_paths+=("${path}"); fi
+  done <<<"${changed_paths}"
+  writes_detail="${#written_paths[@]} path(s) changed outside the mounts (0 expected under a read-only root)"
+  if [ "${#written_paths[@]}" -gt 0 ]; then writes_detail+=": ${written_paths[*]:0:5}"; fi
+  check info root_filesystem_writes "${writes_detail}"
 fi
 
 # --- graceful stop ------------------------------------------------------------------------
