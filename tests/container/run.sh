@@ -583,7 +583,9 @@ if [ $((SECONDS - s_start)) -lt 60 ]; then pass "compose: down completes inside 
 echo "== qualification script (offline: the login cannot complete, the script must say so) =="
 # scripts/qualify-paper.sh is what a person or the reviewer-gated workflow runs against a real
 # paper account. Here it runs without a network, so no login server is contacted: it must make
-# its one attempt, report "not qualified" with a valid result document, and leave nothing behind.
+# its one attempt, report "not qualified" with a valid result document, remove the container
+# and the settings volume, and keep the log volume as the evidence of the failure (this suite
+# then reads that volume with the command the script printed, and removes it).
 qualify="${repo_root}/scripts/qualify-paper.sh"
 qualify_out="$(mktemp -d)"
 if "${qualify}" --image "${IMAGE}" >/dev/null 2>&1; then fail "qualify usage" "accepted a call without --secrets-dir"; else
@@ -610,11 +612,22 @@ if grep -q -e 'dummyuser' -e 'dummypassword-not-real' "${qualify_out}/result.jso
 else
   pass "qualify: no credential in the result, the output or the collected events"
 fi
-if [ -z "$(docker ps -aq --filter name=ibgw-qualify-)" ] && [ -z "$(docker volume ls -q --filter name=ibgw-qualify-)" ]; then
-  pass "qualify: the container and its volumes are removed afterwards"
+qualify_volumes="$(docker volume ls -q --filter name=ibgw-qualify- | sort)"
+if [ -z "$(docker ps -aq --filter name=ibgw-qualify-)" ] && [[ "${qualify_volumes}" =~ ^ibgw-qualify-[0-9]+-logs$ ]]; then
+  pass "qualify: a failed run removes the container and the settings volume and keeps the log volume"
 else
-  fail "qualify cleanup" "left behind: $(docker ps -aq --filter name=ibgw-qualify- | tr '\n' ' ') $(docker volume ls -q --filter name=ibgw-qualify- | tr '\n' ' ')"
+  fail "qualify cleanup" "expected only the log volume; found: $(docker ps -aq --filter name=ibgw-qualify- | tr '\n' ' ') $(printf '%s' "${qualify_volumes}" | tr '\n' ' ')"
 fi
+kept_logs="$(printf '%s\n' "${qualify_volumes}" | sed -n '/-logs$/p' | head -n 1)"
+if [ -n "${kept_logs}" ] \
+  && quiet_grep -F "docker run --rm --network none -v ${kept_logs}:/l:ro --entrypoint cat ${IMAGE} /l/ibc/ibc.log" "${qualify_out}/stdout.txt" \
+  && quiet_grep -F "docker volume rm ${kept_logs}" "${qualify_out}/stdout.txt" \
+  && [ "$(docker run --rm --network none -v "${kept_logs}:/l:ro" --entrypoint cat "${IMAGE}" /l/ibc/ibc.log 2>/dev/null | wc -l)" -gt 0 ]; then
+  pass "qualify: the output names the kept log volume, and its command reads the IBC log"
+else
+  fail "qualify evidence" "no read or remove command for '${kept_logs}', or the IBC log is empty: $(tail -5 "${qualify_out}/stdout.txt")"
+fi
+for volume in ${qualify_volumes}; do docker volume rm "${volume}" >/dev/null 2>&1 || true; done
 if [ "$(grep -c '"event":"ibc_starting"' "${qualify_out}/events.jsonl" 2>/dev/null)" = "1" ]; then
   pass "qualify: exactly one login attempt was started"
 else

@@ -12,14 +12,21 @@
 #   --login-timeout  seconds to wait for the login to finish (default 300)
 #   --twofa-wait     extra seconds granted once when IBKR asks for a second factor
 #                    (default 600); a person approves it, this script never does
-#   --keep           leave the container and its volumes in place for inspection
+#   --keep           leave the container and both volumes in place for inspection. Without
+#                    it a passed run removes the container and both volumes, and a failed run
+#                    removes the container and the settings volume (it holds the Gateway's
+#                    session token) but keeps the log volume <name>-logs, whose raw IBC log
+#                    explains the failure, and prints how to read it and how to remove it
 #
 # Purpose: nothing in CI logs in, so a Gateway or IBC change that breaks the login is otherwise
 # found by users. This script starts the image in the hardened reference configuration
 # (read-only root, no capabilities), lets it log in to a PAPER account once, and checks what a
 # desk relies on: the phase reaches logged-in, the health check agrees, the API answers its
-# handshake, the relay opens, the event sequence is complete and gap-free, no window was left
-# unhandled, and a stop logs out inside the grace period.
+# handshake, the relay opens, the container stays up after the login, the event sequence is
+# complete and gap-free, no window was left unhandled, and a stop logs out inside the grace
+# period. The verdict comes from those required checks: QUALIFIED only when every one of them
+# was recorded as passed and no check failed. A required check that could not run (the
+# container had stopped, say) is a failure, never a silent pass.
 #
 # Safety rules built in (do not weaken them):
 #   - exactly one login attempt per run: the container has no restart policy, a second-factor
@@ -30,11 +37,13 @@
 #   - paper mode and the read-only API are forced; no API request is made at all (the probe is
 #     the protocol handshake only), so no order can be placed, changed or cancelled;
 #   - one session per username: do not run two qualifications with the same username at once;
-#   - the result holds no username, password or account id.
+#   - the result holds no username, password or account id. The log volume a failed run keeps
+#     is not part of the result: its raw IBC log can contain the username.
 #
 # Exit status: 0 qualified; 1 not qualified (see result.json); 2 usage error.
-# Needs only bash and the docker CLI on the host: JSON is built with the jq inside the image.
-# QUALIFY_DOCKER_ARGS adds arguments to `docker run` (the offline test passes --network none).
+# Needs only bash and the docker CLI on the host: JSON is built and read with the jq inside
+# the image. QUALIFY_DOCKER_ARGS adds arguments to `docker run` (the offline test passes
+# --network none).
 set -uo pipefail
 
 # quiet_grep <grep arguments...>: grep that says only yes or no, reading ALL of its input.
@@ -47,8 +56,9 @@ quiet_grep() { grep "$@" >/dev/null; }
 export MSYS_NO_PATHCONV=1
 
 image="" secrets_dir="" out_dir="./qualify-out" login_timeout=300 twofa_wait=600 keep=0
+# usage: print the header from its first line to the line before "Purpose:", and exit 2.
 usage() {
-  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+  awk 'NR == 1 { next } /^# Purpose:/ { exit } { sub(/^# ?/, ""); print }' "$0" >&2
   exit 2
 }
 while [ "$#" -gt 0 ]; do
@@ -96,7 +106,16 @@ reason=""
 twofa_prompted=false
 login_seconds=""
 logged_in_at=""
+stayed_up=0
+after_login_s=0
+# 1 only right before the exit with status 0: every other end keeps the evidence (cleanup).
+qualified=0
 settled=" (no wait for late reports: the login did not complete)"
+# The checks that decide the verdict once the login completed; `info` checks never do.
+required_checks="login healthcheck api_handshake relay stays_up event_sequence unknown_windows expected_events graceful_stop"
+# The events a completed login must have written (log contract v2).
+expected_events="container_start ibc_starting login_dialog login_completed relay_opened"
+events_file="${out_dir}/events.jsonl"
 # The image reports a window nobody handles only once it has stayed open for its grace period
 # (UNKNOWN_WINDOW_GRACE_S, 10 s unless QUALIFY_DOCKER_ARGS sets it). The verdict on such
 # windows is taken this many seconds after the login was seen: the grace period plus a margin
@@ -105,13 +124,26 @@ window_margin_s=5
 window_grace_s=10
 
 # check <status> <name> <detail>: record one check (status is pass, fail or info) and print it.
+# Tabs and line breaks in the name or the detail become blanks: the record holds exactly one
+# check per line and the verdict is read from it, so text from the container (the handshake's
+# answer, an event's message) can neither add a check nor split one.
 check() {
-  checks+="$1"$'\t'"$2"$'\t'"$3"$'\n'
-  printf '%-5s %s: %s\n' "${1^^}" "$2" "$3"
+  local check_name="${2//[$'\t\r\n']/ }" detail="${3//[$'\t\r\n']/ }"
+  checks+="$1"$'\t'"${check_name}"$'\t'"${detail}"$'\n'
+  printf '%-5s %s: %s\n' "${1^^}" "${check_name}" "${detail}"
 }
+# recorded <name>: succeed when check <name> was recorded, whatever its status.
+recorded() { [[ "${checks}" == *$'\t'"$1"$'\t'* ]]; }
+# passed <name>: succeed when check <name> was recorded with status pass.
+passed() { [[ $'\n'"${checks}" == *$'\n'"pass"$'\t'"$1"$'\t'* ]]; }
+# any_failed: succeed when any check was recorded with status fail.
+any_failed() { [[ $'\n'"${checks}" == *$'\n'"fail"$'\t'* ]]; }
 in_container() { docker exec "${name}" bash -c "$1"; }
 phase() { in_container 'cat /var/log/ibgateway/state/phase 2>/dev/null' 2>/dev/null || true; }
 running() { [ "$(docker inspect -f '{{.State.Running}}' "${name}" 2>/dev/null)" = "true" ]; }
+# image_jq <jq arguments...>: the image's own jq, reading standard input (the host may have no
+# jq). It runs in a throwaway container, so it works whether or not the gateway still runs.
+image_jq() { docker run --rm -i --entrypoint jq "${image}" "$@"; }
 
 # shellcheck disable=SC2317,SC2329  # invoked through the EXIT trap
 cleanup() {
@@ -120,7 +152,21 @@ cleanup() {
     return 0
   fi
   docker rm -f "${name}" >/dev/null 2>&1 || true
-  docker volume rm "${name}-settings" "${name}-logs" >/dev/null 2>&1 || true
+  if [ "${qualified}" -eq 1 ]; then
+    docker volume rm "${name}-settings" "${name}-logs" >/dev/null 2>&1 || true
+    return 0
+  fi
+  # A run that did not qualify keeps its evidence: the raw IBC log says what the events only
+  # name (2026-12-05: the log of an IBC exit right after a login went with the volume, and the
+  # cause stayed unknown). The settings volume holds the Gateway's session token: it goes.
+  docker volume rm "${name}-settings" >/dev/null 2>&1 || true
+  if docker volume inspect "${name}-logs" >/dev/null 2>&1; then
+    echo
+    echo "kept for diagnosis: log volume ${name}-logs (the container and ${name}-settings, which held the session token, are removed)"
+    echo "read the IBC log:  MSYS_NO_PATHCONV=1 docker run --rm --network none -v ${name}-logs:/l:ro --entrypoint cat ${image} /l/ibc/ibc.log"
+    echo "the raw IBC log can contain the username (never the password or the session token): keep it private"
+    echo "remove it:         docker volume rm ${name}-logs"
+  fi
 }
 trap cleanup EXIT
 
@@ -228,47 +274,80 @@ if [ -z "${reason}" ]; then
   fi
   # A window that opened with the login is reported only after the image's grace period:
   # wait it out before the events are copied and the verdict on unknown windows is taken.
-  # The grace period is the container's own setting, read back from it.
+  # The grace period is the container's own setting, read back from it. The wait ends early
+  # when the container stops: nothing can be reported after that, and the stop is a finding
+  # of its own (stays_up below; 2026-12-05: IBC exited 4 s after a completed login).
   configured_grace="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${name}" 2>/dev/null \
     | sed -n 's/^UNKNOWN_WINDOW_GRACE_S=\([0-9]\{1,6\}\)$/\1/p' | tail -n 1)"
   if [ -n "${configured_grace}" ]; then window_grace_s=$((10#${configured_grace})); fi
   window_settle_s=$((window_grace_s + window_margin_s))
-  while [ "$((SECONDS - logged_in_at))" -lt "${window_settle_s}" ]; do sleep 1; done
-  settled=" reported within ${window_settle_s} s of the login (grace period ${window_grace_s} s: a window that opened up to ${window_margin_s} s after the login is covered)"
+  while [ "$((SECONDS - logged_in_at))" -lt "${window_settle_s}" ] && running; do sleep 1; done
+  after_login_s=$((SECONDS - logged_in_at))
+  if running; then
+    stayed_up=1
+    settled=" reported within ${window_settle_s} s of the login (grace period ${window_grace_s} s: a window that opened up to ${window_margin_s} s after the login is covered)"
+  else
+    settled=" reported before the container stopped, about ${after_login_s} s after the login"
+  fi
 fi
 
 # --- evidence that is collected in every case -------------------------------------------
+# The events are copied out and judged on the host copy: `docker cp` reads a container that
+# has exited too, so a gateway that stopped is judged on the same evidence as one that runs.
 events_ok=0
-if running || [ "$(docker inspect -f '{{.State.Status}}' "${name}" 2>/dev/null)" = "exited" ]; then
-  if docker cp "${name}:/var/log/ibgateway/events/events.jsonl" "$(host_path "${out_dir}")/events.jsonl" >/dev/null 2>&1; then
-    events_ok=1
+if docker cp "${name}:/var/log/ibgateway/events/events.jsonl" "$(host_path "${out_dir}")/events.jsonl" >/dev/null 2>&1; then
+  events_ok=1
+fi
+if [ -n "${login_seconds}" ]; then
+  if [ "${stayed_up}" -eq 1 ]; then
+    check pass stays_up "still running ${after_login_s} s after the login"
+  else
+    exit_code="$(docker inspect -f '{{.State.ExitCode}}' "${name}" 2>/dev/null)"
+    last_event="unknown (events.jsonl could not be copied)"
+    if [ "${events_ok}" -eq 1 ]; then
+      last_event="$(image_jq -r -s 'if length == 0 then "none" else (last | "\(.event // "?"): \(.msg // "")") end' \
+        <"${events_file}" 2>/dev/null)" || last_event="unknown (events.jsonl could not be read)"
+    fi
+    check fail stays_up "the container stopped about ${after_login_s} s after the login (exit code ${exit_code:-unknown}; last event: ${last_event})"
+    reason="${reason:-the container stopped about ${after_login_s} s after the login (exit code ${exit_code:-unknown})}"
   fi
 fi
-if [ "${events_ok}" -eq 1 ] && running; then
-  if in_container 'jq -es "[.[].seq] == [range(1; length + 1)]" /var/log/ibgateway/events/events.jsonl' >/dev/null 2>&1; then
+# A login that did not complete keeps its single failure: without a copy nothing is added, and
+# the expected events are not asked for (the login's own events are missing by definition).
+if [ "${events_ok}" -eq 1 ]; then
+  if image_jq -e -s '[.[].seq] == [range(1; length + 1)]' <"${events_file}" >/dev/null 2>&1; then
     check pass event_sequence "events are numbered 1..n without a gap"
   else
     check fail event_sequence "a gap or a missing seq in events.jsonl"
     reason="${reason:-the event sequence has a gap}"
   fi
-  unknown="$(in_container 'jq -s "[.[] | select(.event == \"unknown_window\")] | length" /var/log/ibgateway/events/events.jsonl' 2>/dev/null || echo "?")"
+  unknown="$(image_jq -s '[.[] | select(.event == "unknown_window")] | length' <"${events_file}" 2>/dev/null || echo "?")"
   if [ "${unknown}" = "0" ]; then check pass unknown_windows "none${settled}"; else
-    check fail unknown_windows "${unknown} window(s) without a handler (titles in ibc/ibc.log inside the container)"
+    check fail unknown_windows "${unknown} window(s) without a handler (titles in ibc/ibc.log on the log volume)"
     reason="${reason:-a window without a handler appeared}"
   fi
-  if [ -z "${reason}" ]; then
-    missing=""
-    for e in container_start ibc_starting login_dialog login_completed relay_opened; do
-      if ! in_container "jq -es --arg e ${e} 'any(.event == \$e)' /var/log/ibgateway/events/events.jsonl" >/dev/null 2>&1; then
-        missing+=" ${e}"
+  if [ -n "${login_seconds}" ]; then
+    # shellcheck disable=SC2016  # $want is a jq variable
+    if missing="$(image_jq -r -s --arg want "${expected_events}" '($want | split(" ")) - [.[].event] | join(" ")' \
+      <"${events_file}" 2>/dev/null)"; then
+      if [ -z "${missing}" ]; then check pass expected_events "all present"; else
+        check fail expected_events "missing: ${missing}"
+        reason="${reason:-an expected event is missing: ${missing}}"
       fi
-    done
-    if [ -z "${missing}" ]; then check pass expected_events "all present"; else
-      check fail expected_events "missing:${missing}"
-      reason="an expected event is missing:${missing}"
+    else
+      check fail expected_events "events.jsonl could not be read"
+      reason="${reason:-the events could not be read}"
     fi
   fi
-  written="$(docker diff "${name}" 2>/dev/null | grep -c . || true)"
+elif [ -n "${login_seconds}" ]; then
+  for events_check in event_sequence unknown_windows expected_events; do
+    check fail "${events_check}" "not evaluated: events.jsonl could not be copied from the container"
+  done
+  reason="${reason:-the events could not be copied from the container}"
+fi
+# `docker diff` answers for an exited container too; it fails only when there is none.
+if changed_paths="$(docker diff "${name}" 2>/dev/null)"; then
+  written="$(printf '%s' "${changed_paths}" | grep -c . || true)"
   check info root_filesystem_writes "${written} path(s) changed outside the mounts (0 expected under a read-only root)"
 fi
 
@@ -284,16 +363,35 @@ if running; then
     if [ -z "${reason}" ]; then reason="the stop was not graceful"; fi
   fi
 fi
+
+# --- verdict --------------------------------------------------------------------------
+# After a completed login, a required check that was never recorded is a failure, never a
+# silent pass (2026-12-05: a container that stopped after the relay check skipped five checks
+# and the run said QUALIFIED). A login that did not complete gets its one failure instead.
+if [ -n "${login_seconds}" ]; then
+  for required in ${required_checks}; do
+    if ! recorded "${required}"; then
+      if running; then not_run_why="the script did not reach it"; else not_run_why="the container was no longer running"; fi
+      check fail "${required}" "not run: ${not_run_why}"
+      reason="${reason:-a required check did not run: ${required}}"
+    fi
+  done
+fi
 if [ -n "${reason}" ] && [ -z "${login_seconds}" ]; then check fail login "${reason}"; fi
+result="pass"
+if [ -n "${reason}" ] || any_failed; then result="fail"; fi
+for required in ${required_checks}; do
+  if ! passed "${required}"; then result="fail"; fi
+done
+if [ "${result}" = "fail" ] && [ -z "${reason}" ]; then reason="a required check did not pass"; fi
 
 # --- result ---------------------------------------------------------------------------
-result="pass"
-if [ -n "${reason}" ]; then result="fail"; fi
 digest="$(docker image inspect -f '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}' "${image}" 2>/dev/null || true)"
 gateway_version="$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${image}" 2>/dev/null | sed -n 's/^IB_GATEWAY_VERSION=//p')"
 ibc_tag="$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "${image}" 2>/dev/null | sed -n 's/^IBC_RELEASE_TAG=//p')"
 # The image's own jq turns the collected text into JSON, so no value needs hand-escaping.
-if ! printf '%s' "${checks}" | docker run --rm -i --entrypoint jq "${image}" -Rs \
+# shellcheck disable=SC2016  # $image, $result and the rest are jq variables
+if ! printf '%s' "${checks}" | image_jq -Rs \
   --arg image "${image}" --arg digest "${digest}" --arg gateway "${gateway_version}" --arg ibc "${ibc_tag}" \
   --arg started "${started}" --arg finished "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   --arg result "${result}" --arg reason "${reason}" --arg login_seconds "${login_seconds}" \
@@ -320,6 +418,7 @@ fi
 echo
 if [ "${result}" = "pass" ]; then
   echo "QUALIFIED: ${image} (result in ${out_dir}/result.json)"
+  qualified=1
   exit 0
 fi
 echo "NOT QUALIFIED: ${reason} (result in ${out_dir}/result.json)"
