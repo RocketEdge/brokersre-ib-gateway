@@ -363,3 +363,21 @@ refuses_to_start() {
   [[ "${stderr}" == *"keeps the log volume"* ]]
   [ ! -e "${QSTATE}/calls" ]
 }
+
+@test "root_filesystem_writes does not count Docker's mount points as writes" {
+  # Under --read-only, `docker diff` still lists the mount point Docker creates for the secrets
+  # bind mount (`C /run`, `A /run/secrets`, seen in every real run). Counted as writes, they made
+  # the information check say "2 path(s) changed ... (0 expected)" on every good login.
+  logged_in_events
+  qualify
+  [ "${status}" -eq 0 ]
+  [ "$(detail root_filesystem_writes)" = "0 path(s) changed outside the mounts (0 expected under a read-only root)" ]
+}
+
+@test "root_filesystem_writes counts and names a path that is not a mount point" {
+  logged_in_events
+  printf '%s\n' "C /etc" "A /etc/stray" >"${QSTATE}/diff_extra"
+  qualify
+  [ "${status}" -eq 0 ]
+  [ "$(detail root_filesystem_writes)" = "2 path(s) changed outside the mounts (0 expected under a read-only root): /etc /etc/stray" ]
+}
