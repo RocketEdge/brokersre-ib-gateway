@@ -226,6 +226,81 @@ gateway_jts() {
   [ "$(cat "${TWS_SETTINGS_PATH}/real/jts.ini")" == "$(printf '%s\n' '[Logon]' 'TimeZone=America/New_York')" ]
 }
 
+# fake_tool NAME CONDITION: put a NAME on PATH that writes "partial" and fails when CONDITION
+# (a bash test on its arguments and environment) holds, and runs the real NAME otherwise.
+fake_tool() {
+  mkdir -p "${SECRETS}/bin"
+  printf '%s\n' '#!/usr/bin/env bash' "if $2; then printf partial; exit 2; fi" \
+    "exec /usr/bin/$1 \"\$@\"" >"${SECRETS}/bin/$1"
+  chmod +x "${SECRETS}/bin/$1"
+}
+
+@test "a new jts.ini that cannot be written fully is not left behind, and the start goes on" {
+  export TWS_USERID_FILE="${SECRETS}/u" TWS_PASSWORD_FILE="${SECRETS}/p"
+  # A full settings volume: the template is cut short. The jts.ini call is the one whose
+  # variable list is $TIME_ZONE.
+  fake_tool envsubst '[ "${1:-}" = "\$TIME_ZONE" ]'
+  PATH="${SECRETS}/bin:${PATH}" run render 'echo after-render'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *after-render* ]]
+  [ ! -e "${TWS_SETTINGS_PATH}/jts.ini" ]
+  [ -z "$(find "${TWS_SETTINGS_PATH}" -name '*.tmp*')" ]
+  [[ "$output" == *'"level":"warn","event":"jts_ini_time_zone_skipped"'* ]]
+  [[ "$output" != *'jts_ini_written'* ]]
+}
+
+@test "a rewrite cut short leaves jts.ini and no copy behind, and the start goes on" {
+  export TWS_USERID_FILE="${SECRETS}/u" TWS_PASSWORD_FILE="${SECRETS}/p"
+  gateway_jts
+  cp -p "${TWS_SETTINGS_PATH}/jts.ini" "${SECRETS}/want"
+  # awk writes part of the copy, then fails (a full volume).
+  fake_tool awk '[ -n "${JTS_OUT:-}" ] && printf partial >"${JTS_OUT}"'
+  PATH="${SECRETS}/bin:${PATH}" run render 'echo after-render'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *after-render* ]]
+  cmp "${SECRETS}/want" "${TWS_SETTINGS_PATH}/jts.ini"
+  [ -z "$(find "${TWS_SETTINGS_PATH}" -name '*.tmp*')" ]
+  [[ "$output" == *'"level":"warn","event":"jts_ini_time_zone_skipped"'* ]]
+}
+
+@test "a jts.ini link to a file not yet there is created through the link" {
+  export TWS_USERID_FILE="${SECRETS}/u" TWS_PASSWORD_FILE="${SECRETS}/p"
+  mkdir "${TWS_SETTINGS_PATH}/real"
+  ln -s real/jts.ini "${TWS_SETTINGS_PATH}/jts.ini"
+  run render 'true'
+  [ "$status" -eq 0 ]
+  [ -L "${TWS_SETTINGS_PATH}/jts.ini" ]
+  grep -qx 'TimeZone=America/New_York' "${TWS_SETTINGS_PATH}/real/jts.ini"
+  grep -qx 'ApiOnly=true' "${TWS_SETTINGS_PATH}/real/jts.ini"
+  [[ "$output" == *'"event":"jts_ini_written"'* ]]
+}
+
+@test "a jts.ini link that leads nowhere is reported, and the start goes on" {
+  export TWS_USERID_FILE="${SECRETS}/u" TWS_PASSWORD_FILE="${SECRETS}/p"
+  for case in missing-dir loop; do
+    rm -f "${TWS_SETTINGS_PATH}/jts.ini" "${TWS_SETTINGS_PATH}/other.ini"
+    if [ "${case}" = missing-dir ]; then
+      ln -s no/such/dir/jts.ini "${TWS_SETTINGS_PATH}/jts.ini"
+    else
+      ln -s other.ini "${TWS_SETTINGS_PATH}/jts.ini"
+      ln -s jts.ini "${TWS_SETTINGS_PATH}/other.ini"
+    fi
+    run render 'echo after-render'
+    [ "$status" -eq 0 ]
+    [[ "$output" == *after-render* ]]
+    [[ "$output" == *'"level":"warn","event":"jts_ini_time_zone_skipped"'* ]]
+    [ -z "$(find "${TWS_SETTINGS_PATH}" -name '*.tmp*')" ]
+  done
+}
+
+@test "lines added at the end of a CRLF jts.ini end in CRLF too" {
+  export TWS_USERID_FILE="${SECRETS}/u" TWS_PASSWORD_FILE="${SECRETS}/p"
+  printf '%s\r\n' '[IBGateway]' 'ApiOnly=true' >"${TWS_SETTINGS_PATH}/jts.ini"
+  render 'true' >/dev/null
+  [ "$(od -An -c "${TWS_SETTINGS_PATH}/jts.ini" | tr -s ' \n' ' ')" == \
+    "$(printf '%s\r\n' '[IBGateway]' 'ApiOnly=true' '[Logon]' 'TimeZone=America/New_York' | od -An -c | tr -s ' \n' ' ')" ]
+}
+
 @test "a jts.ini that cannot be replaced is reported and the start goes on" {
   export TWS_USERID_FILE="${SECRETS}/u" TWS_PASSWORD_FILE="${SECRETS}/p"
   [ "$(id -u)" -ne 0 ] || skip "root writes into a read-only directory"

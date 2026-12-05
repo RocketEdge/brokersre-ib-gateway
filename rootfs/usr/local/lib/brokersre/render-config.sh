@@ -143,7 +143,10 @@ JTS_ZONE_PATTERN='^[A-Za-z0-9_+/:-]{1,64}$'
 # one gains it as its last line, a file without [Logon] gains the section at its end. Every
 # other line is copied unchanged; a line ending in CR keeps it, and lines added at the end of
 # the file take the line end of the last line. Values come from the environment (ENVIRON), not
-# from `-v`, which would interpret backslashes.
+# from `-v`, which would interpret backslashes. Not handled like Java's readAllLines: a file
+# with CR-only line ends (awk sees one line, so a second [Logon] is appended) and section or key
+# spellings IBC does not match either (`[logon]`, `TimeZone = x`); only hand-edited files have
+# them.
 # shellcheck disable=SC2016  # an awk program: its $0 is awk's, not the shell's
 JTS_SYNC_AWK='
 function emit(cr) { print "TimeZone=" zone cr > out; done = 1 }
@@ -180,38 +183,52 @@ END {
 # L20). TIME_ZONE is therefore the source of truth on every start; every other setting the
 # Gateway wrote into jts.ini is kept.
 #
-# Contract (runs before the Gateway starts, so no other process writes jts.ini):
-#   - jts.ini absent: rendered from JTS_TEMPLATE; event jts_ini_written.
+# Contract (runs before the Gateway starts, so no other process writes jts.ini). jts.ini is
+# reached through a symbolic link to its target; every write goes to a temporary file in the
+# target's directory, is flushed (sync FILE) and renamed over the target, so a crash or a full
+# volume never leaves a half-written jts.ini:
+#   - absent: rendered from JTS_TEMPLATE; event jts_ini_written.
 #   - present, TimeZone already TIME_ZONE (and nothing else to correct): left as it is, not
 #     even rewritten; event jts_ini_kept.
-#   - present, another zone: replaced atomically (temporary file in the same directory, same
-#     mode, rename) through a symbolic link to its target; event jts_ini_time_zone_set with
-#     data `from` (the old value; empty when there was none, `unrecognised` when it is no zone
-#     name) and `to`.
-#   - TIME_ZONE empty or not a zone name (JTS_ZONE_PATTERN): an existing jts.ini is not
-#     touched; a new one gets an empty TimeZone value (the Gateway then picks its own zone);
-#     event jts_ini_time_zone_skipped (warn). The value is not repeated in the event: the
-#     doctor's time_zone check shows it.
-#   - jts.ini cannot be read or replaced: left as it is; jts_ini_time_zone_skipped (warn).
+#   - present, another zone (or a duplicate TimeZone line, or no final line end): replaced,
+#     mode kept, the owner becomes the container user; event jts_ini_time_zone_set with data
+#     `from` (the old value; empty when there was none, `unrecognised` when it is no zone id)
+#     and `to`.
+#   - TIME_ZONE empty or not a zone id (JTS_ZONE_PATTERN): an existing jts.ini is not touched;
+#     a new one gets an empty TimeZone value (the Gateway then picks its own zone); event
+#     jts_ini_time_zone_skipped (warn). The event gives the value's length, never the value.
+#   - a link that leads nowhere (a loop, a missing directory), or a file that cannot be read,
+#     written or replaced: left as it is (when absent, IBC writes its own minimal jts.ini);
+#     jts_ini_time_zone_skipped (warn).
 # Never fails the start: a Gateway in the wrong zone is reported, a Gateway that never starts
 # would be an outage.
 render_jts_ini() {
-  local file="${TWS_SETTINGS_PATH}/jts.ini" zone="${TIME_ZONE:-}" target tmp old
+  local file="${TWS_SETTINGS_PATH}/jts.ini" zone="${TIME_ZONE:-}" target tmp old note
+  if ! target="$(readlink -f -- "${file}" 2>/dev/null)" || [ -z "${target}" ]; then
+    log_event entrypoint warn jts_ini_time_zone_skipped "jts.ini in ${TWS_SETTINGS_PATH} is a link that leads to no file (a loop or a missing directory); it was not written"
+    return 0
+  fi
   if ! [[ "${zone}" =~ ${JTS_ZONE_PATTERN} ]]; then
-    if [ -e "${file}" ]; then
-      log_event entrypoint warn jts_ini_time_zone_skipped "TIME_ZONE is empty or not a time-zone name; jts.ini in ${TWS_SETTINGS_PATH} keeps its TimeZone (see the doctor's time_zone check)"
+    note="TIME_ZONE is empty"
+    [ -z "${zone}" ] || note="TIME_ZONE (${#zone} characters) is no time-zone id: letters, digits and _ + / : - only, at most 64"
+    if [ -e "${target}" ]; then
+      log_event entrypoint warn jts_ini_time_zone_skipped "${note}; jts.ini in ${TWS_SETTINGS_PATH} keeps its TimeZone"
       return 0
     fi
-    log_event entrypoint warn jts_ini_time_zone_skipped "TIME_ZONE is empty or not a time-zone name; the new jts.ini gets no TimeZone value (see the doctor's time_zone check)"
+    log_event entrypoint warn jts_ini_time_zone_skipped "${note}; the new jts.ini gets no TimeZone value"
     zone=""
   fi
-  if [ ! -e "${file}" ]; then
-    TIME_ZONE="${zone}" envsubst "${JTS_VARS}" <"${JTS_TEMPLATE}" >"${file}"
+  tmp="${target}.tmp.$$"
+  if [ ! -e "${target}" ]; then
+    if ! TIME_ZONE="${zone}" envsubst "${JTS_VARS}" 2>/dev/null <"${JTS_TEMPLATE}" >"${tmp}" \
+      || ! sync -- "${tmp}" 2>/dev/null || ! mv -f -- "${tmp}" "${target}" 2>/dev/null; then
+      rm -f -- "${tmp}"
+      log_event entrypoint warn jts_ini_time_zone_skipped "jts.ini could not be created in ${TWS_SETTINGS_PATH}; IBC writes its own minimal one, without TIME_ZONE=${zone}"
+      return 0
+    fi
     log_event entrypoint info jts_ini_written "jts.ini created in ${TWS_SETTINGS_PATH} (TimeZone=${zone})"
     return 0
   fi
-  target="$(readlink -f -- "${file}")" || target="${file}"
-  tmp="${target}.tmp.$$"
   if ! old="$(JTS_ZONE="${zone}" JTS_OUT="${tmp}" awk "${JTS_SYNC_AWK}" "${target}" 2>/dev/null)"; then
     rm -f -- "${tmp}"
     log_event entrypoint warn jts_ini_time_zone_skipped "jts.ini in ${TWS_SETTINGS_PATH} could not be read or its copy written; the Gateway keeps its TimeZone, not TIME_ZONE=${zone}"
@@ -222,12 +239,15 @@ render_jts_ini() {
     log_event entrypoint info jts_ini_kept "jts.ini in ${TWS_SETTINGS_PATH} already has TimeZone=${zone}; its other settings are the Gateway's"
     return 0
   fi
-  if ! chmod --reference="${target}" -- "${tmp}" 2>/dev/null || ! mv -f -- "${tmp}" "${target}" 2>/dev/null; then
+  if ! chmod --reference="${target}" -- "${tmp}" 2>/dev/null || ! sync -- "${tmp}" 2>/dev/null \
+    || ! mv -f -- "${tmp}" "${target}" 2>/dev/null; then
     rm -f -- "${tmp}"
     log_event entrypoint warn jts_ini_time_zone_skipped "jts.ini in ${TWS_SETTINGS_PATH} could not be replaced; the Gateway keeps its TimeZone, not TIME_ZONE=${zone}"
     return 0
   fi
   [[ "${old}" =~ ${JTS_ZONE_PATTERN} ]] || [ -z "${old}" ] || old="unrecognised"
+  note="TimeZone set to ${zone} (was ${old:-not set})"
+  [ "${old}" != "${zone}" ] || note="TimeZone stays ${zone}; a second TimeZone line or a missing final line end was corrected"
   log_event_data entrypoint info jts_ini_time_zone_set "$(json_object from "${old}" to "${zone}")" \
-    "jts.ini in ${TWS_SETTINGS_PATH}: TimeZone set to ${zone} (was ${old:-not set}); its other settings are kept"
+    "jts.ini in ${TWS_SETTINGS_PATH}: ${note}; its other settings are kept"
 }

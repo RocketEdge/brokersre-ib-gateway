@@ -111,8 +111,10 @@ reader must ignore keys and events it does not know.
 `jts_ini_written`, `jts_ini_kept` (jts.ini already has `TimeZone=` `TIME_ZONE`),
 `jts_ini_time_zone_set` (data: `from`, `to`; an existing jts.ini took the zone of this start;
 `from` is empty when it had none and `unrecognised` when the old value was no zone id),
-`jts_ini_time_zone_skipped` (warn; `TIME_ZONE` is empty or no zone id, or jts.ini could not be
-rewritten: the Gateway keeps the zone it had), `xvfb_started`, `xvfb_failed`, `vnc_disabled`, `vnc_enabled`,
+`jts_ini_time_zone_skipped` (warn; `TIME_ZONE` is empty or no zone id, jts.ini is a link that
+leads nowhere, or it could not be read, written or replaced: an existing jts.ini keeps its
+TimeZone, a new one gets an empty value or, when it could not be written, IBC writes its own
+minimal one), `xvfb_started`, `xvfb_failed`, `vnc_disabled`, `vnc_enabled`,
 `socat_started`, `relay_opened`, `relay_closed`, `relay_refused` (warn; data: `count`,
 `last_peer`, `allow`; a peer outside `RELAY_ALLOW_CIDR` was closed; at most one event per
 `RELAY_REFUSED_REPORT_S` after the first, and `count` is a lower bound),
