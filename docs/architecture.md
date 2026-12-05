@@ -64,6 +64,7 @@ flowchart TB
 flowchart TB
   tini["tini (PID 1)"] --> ep["entrypoint.sh"]
   ep --> doctor["doctor.sh --startup: preflight; a failed check stops the start before any login"]
+  ep --> budget["restart-budget.sh: RESTART_BUDGET quick failures in a row before this start? Then no IBC: phase needs-human, container held (ADR 0019)"]
   ep --> latch["login-latch.sh: IBKR rejected these secret files before? Then no IBC: phase needs-human, container held"]
   ep --> render["render-config.sh: _FILE secrets -> /run/brokersre/config.ini (0600); jts.ini on first start"]
   ep --> javaenv["java-env.sh: _JAVA_OPTIONS (writable user.home, heap)"]
@@ -74,12 +75,15 @@ flowchart TB
   ep --> tail["tail-gateway-logs.sh -> /var/log/ibgateway/jts/ (resumes after a restart)"]
   ep --> sampler["sampler.sh -> /var/log/ibgateway/metrics/metrics.jsonl (cgroup v2, /proc)"]
   ep --> ibc["ibcstart.sh (IBC) -> IB Gateway JVM"]
+  ep --> liveness["liveness.sh: logged-in and the API misses LIVENESS_FAILURES handshakes? stopping (only over logged-in), api_unresponsive, end IBC's script, STOP / TERM / KILL the JVM (ADR 0019)"]
+  liveness -. "SIGKILL first, so it cannot relaunch" .-> ibc
+  ep -. "IBC ended unasked: exit 75 for the restart policy" .-> tini
   ibc -- "stdout" --> rot["rotating-append.sh -> /var/log/ibgateway/ibc/ibc.log (size-capped)"]
   rot --> classify["classify-ibc-log.sh -> events; /var/log/ibgateway/state/phase"]
   relay -. "reads" .-> phase["state/phase"]
   classify --> phase
   ibc -- "127.0.0.1:7462" --> cmd["IBC command server (STOP, RESTART, RECONNECTDATA, RECONNECTACCOUNT)"]
-  ep -. "SIGTERM: ibc-cmd STOP, wait, last sample, then stop helpers" .-> cmd
+  ep -. "SIGTERM: end IBC's script, ibc-cmd STOP, wait, TERM / KILL the JVM, last sample, then stop helpers" .-> cmd
   hc["HEALTHCHECK healthcheck.sh: process alive AND API port open"] -.-> ibc
 ```
 

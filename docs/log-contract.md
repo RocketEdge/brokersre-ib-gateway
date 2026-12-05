@@ -21,6 +21,20 @@ the event gets it about 10 seconds later by default (up to a second later while 
 IBC that are already waiting are read first), and no longer for a window that IBC or the
 Gateway dealt with.
 
+**Refined on 2026-12-05 without a new version** (bounded self-healing,
+[ADR 0019](adr/0019-bounded-self-healing.md); no existing key, event, phase or path changed,
+everything below is an addition a reader may ignore):
+
+- the new event `api_unresponsive` (error, source `healthcheck`) from the liveness watchdog;
+- `ibc_exited` gains `data`, and `needs_human` has `data` when the restart budget holds a start
+  (table "Self-healing" below);
+- the new state file `state/restart-budget`;
+- the new preflight check `self_healing` (list of check names below);
+- a third writer of the phase file: the liveness watchdog writes `stopping`, and only over
+  `logged-in` (section "Phase file");
+- the container exits with **75** when IBC ended and nobody asked for it (it used to pass IBC's
+  own status on, often 0); see "Container exit status".
+
 ## Events: one JSON object per line, on stdout and in `events/events.jsonl`
 
 ```json
@@ -73,6 +87,14 @@ Rejected-login latch ([ADR 0016](adr/0016-rejected-login-latch.md)):
 | `login_rejected_latched` | error | `entrypoint` | at a start: IBKR rejected these secret files before and they have not changed. No login is attempted, phase `needs-human`, the container stays up |
 | `login_latch_cleared` | info | `entrypoint` or `ibc` | the record was removed: a secret file was rewritten, `LOGIN_LATCH=clear` is set, or a login completed |
 | `login_latch_unreadable` | warn | `entrypoint` | a record that could not be read was removed; the start continues |
+
+Self-healing ([ADR 0019](adr/0019-bounded-self-healing.md)):
+
+| Event | Level | Source | When and `data` |
+|---|---|---|---|
+| `ibc_exited` | warn | `ibc` | IBC ended (unchanged name, level and message). `data`: `ibc_status` (IBC's own exit status; 137 when the watchdog ended it), `phase` (the phase at that moment), `uptime_s` (seconds since this container start), `cause` (`ibc`: it ended by itself; `liveness`: the watchdog ended it) and, when the container then exits, `exit_code` (`75`). Without `exit_code` the phase was `needs-human` and the container is held |
+| `api_unresponsive` | error | `healthcheck` | the liveness watchdog found a logged-in Gateway whose API missed `LIVENESS_FAILURES` handshakes in a row and is ending it. `data`: `failures`, `interval_s`, `port`. An `ibc_exited` with `cause` `liveness` follows |
+| `needs_human` | error | `entrypoint` | (one more use of the existing event) a start held by the restart budget: no login is attempted, phase `needs-human`, the container stays up. `data`: `reason` (`restart_budget_exhausted`), `quick_failures`, `budget`, `window_s`, `min_uptime_s`. A requested stop (`docker restart`) releases it |
 
 ### Events of the break-glass console (`src` = `vnc`)
 
@@ -135,7 +157,8 @@ prompts by `twofa_initiated`.
 Check names: `trading_mode`, `credentials`, `secret_values`, `login_latch`,
 `auto_restart_time`, `restart_window`, `time_zone`, `ignored_variables`, `writable_dirs`,
 `heap_vs_memory`,
-`read_only_api`, `relay_exposure`, `disk_space`, and with `--online` `ibkr_reachable`.
+`read_only_api`, `relay_exposure`, `disk_space`, `self_healing`, and with `--online`
+`ibkr_reachable`.
 `doctor --json` prints one document:
 `{"schema":"brokersre.doctor.v1","result":"pass|warn|fail","checks":[{"name","status","detail","fix"}]}`.
 Exit statuses of `doctor`: 0 no check failed, 1 a check failed, 2 usage error, 70 doctor itself
@@ -156,11 +179,13 @@ Each is emitted once when its condition starts and once when it ends.
 
 ## Phase file `state/phase`
 
-One token and a newline, written atomically (temporary file and rename). It has two writers,
-the entrypoint and the IBC classifier; their writes are serialised (`phase_write` in
-`log.sh`, lock file `state/.phase.lock`), so a reader never sees an empty or mixed file.
-Once the phase is `stopping`, `stopped` or `exited` only the entrypoint changes it: a late
-line of IBC's output still becomes an event but no longer moves the phase.
+One token and a newline, written atomically (temporary file and rename). It has three
+writers, the entrypoint, the IBC classifier and the liveness watchdog; their writes are
+serialised (`phase_write` in `log.sh`, lock file `state/.phase.lock`), so a reader never sees
+an empty or mixed file. The watchdog writes only `stopping`, and only while the phase is
+`logged-in`: it reads and writes in one step under the lock, and any other phase abandons its
+trip. Once the phase is `stopping`, `stopped` or `exited` only the entrypoint changes it: a
+late line of IBC's output still becomes an event but no longer moves the phase.
 
 | Phase | Meaning |
 |---|---|
@@ -170,9 +195,9 @@ line of IBC's output still becomes an event but no longer moves the phase.
 | `logged-in` | login completed; the API is expected to be usable |
 | `restarting` | daily restart in progress |
 | `existing-session` | another session of the same username exists |
-| `needs-human` | nothing will change until a person acts: IBKR rejected the login (in this start, or in an earlier one with the same secret files: `login_rejected_latched`), or the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts. The container stays up and unhealthy; it does not exit, so a restart policy cannot start another login |
-| `stopping`, `stopped` | graceful shutdown |
-| `exited` | IBC exited on its own |
+| `needs-human` | nothing will change until a person acts: IBKR rejected the login (in this start, or in an earlier one with the same secret files: `login_rejected_latched`), the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts, or the restart budget is exhausted (`needs_human` with `data.reason` `restart_budget_exhausted`). The container stays up and unhealthy; it does not exit, so a restart policy cannot start another login |
+| `stopping`, `stopped` | graceful shutdown; `stopping` also while the liveness watchdog ends a hung Gateway |
+| `exited` | IBC exited on its own, or the watchdog ended it; the container exits 75 |
 | `test-mode` | `IBC_LAUNCH=no` |
 
 A reader must treat a missing file or an unknown token as "unknown", never as healthy.
@@ -190,6 +215,8 @@ fires. Decide "a person is needed" from the events: a `twofa_initiated` without 
 |---|---|---|
 | `state/phase`, `state/boot_id` | entrypoint, classifier | see above (`state/.phase.lock` is the writers' lock; it carries no information) |
 | `state/login-rejected` | classifier; removed by the entrypoint or the classifier | present while a rejected login is on record: one line `v1 <fingerprint> <UTC time>`. The fingerprint is `files:<16 hex>` (from the modification times of the secret files), `env`, `none` or `unknown`; it holds no part of a credential |
+| `state/restart-budget` | entrypoint | the restart budget's record ([ADR 0019](adr/0019-bounded-self-healing.md)): one line per fact, oldest first, at most max(100, 2 × `RESTART_BUDGET` + 10): `v1 start <epoch> <boot_id>` and `v1 end <epoch> <boot_id> <kind>` with kind `requested`, `ibc`, `liveness` or `preflight`. `<epoch>` is UTC seconds, 1 to 12 digits without a leading zero (other lines are skipped). An end's epoch is when the start stopped being useful: the time of the end, except for `liveness`, where it is the last answered handshake (the start's own epoch when none was answered). Times and boot ids only |
+| `/run/brokersre/liveness-tripped` | liveness watchdog; read by the entrypoint | not on the log volume: present once the watchdog has tripped in this start. One line, the epoch of the last answered handshake or `never`; the entrypoint records it as the `liveness` end's epoch |
 | `events/events.jsonl` | every component, through `log.sh` | the events, identical to stdout |
 | `metrics/metrics.jsonl` | `sampler.sh` | one resource sample per line (below) |
 | `screens/<UTC time>-<reason>.xwd` | `screenshot.sh`, only with `SCREENSHOTS=yes` | pictures of the Gateway's virtual screen in XWD format, mode 0600, the newest `SCREENSHOT_KEEP` kept. They can show the username and account information: a consumer must not ship or publish them |
@@ -250,7 +277,28 @@ terminated; `EXIT` closes the session. `ibc-cmd <COMMAND>` wraps this inside the
 
 `HEALTHCHECK` exit 0 iff the IBC/Gateway process is alive and `127.0.0.1:<API_PORT>` accepts a
 TCP connection (4001 live, 4002 paper). `--start-period=300s`. With `IBC_LAUNCH=no` health means
-the relay listens. Nothing in the image restarts the Gateway on an unhealthy result.
+the relay listens. The health check itself acts on nothing. Separately, the liveness watchdog
+(`liveness.sh`, on unless `LIVENESS_ACTION=none`, [ADR 0019](adr/0019-bounded-self-healing.md))
+runs the handshake below every `LIVENESS_INTERVAL_S` while the phase is `logged-in` and ends a
+Gateway that misses `LIVENESS_FAILURES` in a row; nothing else in the image ends the Gateway
+unasked.
+
+The stop sequence, used by the watchdog and by a requested stop (SIGTERM): SIGKILL to IBC's
+start script (`ibcstart.sh` traps TERM and, with an autorestart file present, starts a new
+Gateway when the JVM ends), IBC's `STOP` through the command server, a wait for the Gateway JVM
+(skipped when the command could not be delivered; the watchdog waits `LIVENESS_STOP_GRACE_S`,
+60 s by default, a requested stop 60 s), SIGTERM to the JVM, a second wait (the watchdog
+`LIVENESS_KILL_GRACE_S`, 30 s by default; a requested stop 10 s), SIGKILL.
+
+## Container exit status
+
+| Status | When |
+|---|---|
+| 0 | a requested stop (SIGTERM or SIGINT: `docker stop`, `docker restart`, a re-create), and `IBC_LAUNCH=no` when the relay ends |
+| 1 | the start was stopped before IBC: a failed preflight (`doctor_failed`), an unwritable directory (`dirs_not_writable`), an invalid setting (`config_invalid`) and the other configuration errors |
+| 75 | IBC ended and nobody asked for it, or the liveness watchdog ended a hung Gateway (`ibc_exited` with `exit_code` `75`). Every restart policy, `on-failure` included, starts a new login; the restart budget bounds how often |
+
+A state that needs a person never exits: the container stays up in phase `needs-human`.
 
 `HEALTHCHECK_API=handshake` (opt-in) adds a third condition: the API answers the TWS API
 handshake. `api-handshake.sh [host] [port] [timeout_s]` is that probe as a command: it sends

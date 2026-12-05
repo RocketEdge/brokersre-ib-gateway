@@ -194,6 +194,52 @@ def test_needs_human_after_unapproved_prompts_says_so() -> None:
     )
 
 
+BUDGET_HOLD = {"reason": "restart_budget_exhausted", "quick_failures": "5", "budget": "5"}
+
+
+def test_a_start_the_restart_budget_holds_names_the_budget_not_the_second_factor() -> None:
+    # ADR 0019: the gateway's restart budget holds a start with needs_human and
+    # data.reason restart_budget_exhausted. The cause is a crash loop, a watchdog that keeps
+    # tripping or a failing preflight, never a second factor; the person must find the
+    # cause and release the hold with a requested stop.
+    events = {
+        "needs_human": gateway_event("needs_human", T0 - timedelta(seconds=5), data=BUDGET_HOLD)
+    }
+    gateway = {"phase": "needs-human", "last_events": events}
+    assert evaluate(gateway=gateway)[AlertClass.NEEDS_HUMAN] is ACTIVE
+    assert details(gateway=gateway)[AlertClass.NEEDS_HUMAN] == (
+        "gateway phase is needs-human: the restart budget is exhausted "
+        "(5 quick failures, budget 5), so this start does not log in; "
+        "fix the cause, then a docker restart releases it with a fresh budget"
+    )
+
+
+def test_a_budget_hold_without_its_counts_still_names_the_budget() -> None:
+    events = {
+        "needs_human": gateway_event(
+            "needs_human", T0 - timedelta(seconds=5), data={"reason": "restart_budget_exhausted"}
+        )
+    }
+    gateway = {"phase": "needs-human", "last_events": events}
+    assert details(gateway=gateway)[AlertClass.NEEDS_HUMAN] == (
+        "gateway phase is needs-human: the restart budget is exhausted, "
+        "so this start does not log in; "
+        "fix the cause, then a docker restart releases it with a fresh budget"
+    )
+
+
+def test_a_budget_hold_after_an_older_rejected_login_names_the_budget() -> None:
+    # The rejection belongs to an earlier start; the newest event names the cause.
+    events = {
+        "login_failed_dialog": gateway_event("login_failed_dialog", T0 - timedelta(hours=2)),
+        "needs_human": gateway_event("needs_human", T0 - timedelta(seconds=5), data=BUDGET_HOLD),
+    }
+    gateway = {"phase": "needs-human", "last_events": events}
+    assert details(gateway=gateway)[AlertClass.NEEDS_HUMAN].startswith(
+        "gateway phase is needs-human: the restart budget is exhausted"
+    )
+
+
 def test_needs_human_after_a_latched_start_names_the_earlier_rejection() -> None:
     # The gateway's rejected-login latch: at a start whose secret files IBKR already rejected
     # it does not log in at all. There is no login_failed_dialog in this start, only
@@ -449,6 +495,119 @@ def test_a_pending_second_factor_is_handed_over_to_the_stop_alert() -> None:
     assert result[AlertClass.TWOFA_PENDING].superseded_by is AlertClass.GATEWAY_STOPPED
 
 
+# --- the image's liveness watchdog (ADR 0019) -------------------------------------------
+#
+# A logged-in Gateway whose API missed LIVENESS_FAILURES handshakes in a row: the watchdog
+# emits api_unresponsive, writes the phase `stopping` (for up to about 95 s while it ends
+# the Gateway), then ibc_exited with cause liveness, phase `exited`, and the container exits
+# 75 for its restart policy. Nobody asked for that stop.
+
+WATCHDOG = (
+    "the image's liveness watchdog ended a Gateway whose API stopped answering; "
+    "the container exits 75 and the restart policy logs in again"
+)
+EARLIER_BOOT = "00000000000000ff"
+
+
+def events_ago(phase: str, **events_at: timedelta) -> dict[str, object]:
+    """A gateway in ``phase`` whose named events of this boot happened that long ago."""
+    events = {name: gateway_event(name, T0 - ago) for name, ago in events_at.items()}
+    return {"phase": phase, "last_events": events}
+
+
+@pytest.mark.parametrize(
+    ("phase", "events_at"),
+    [
+        # The feed is read before the phase file: the event can be seen while the file still
+        # says logged-in.
+        ("logged-in", {"api_unresponsive": timedelta(seconds=1)}),
+        ("stopping", {"api_unresponsive": timedelta(seconds=30)}),
+        (
+            "exited",
+            {"api_unresponsive": timedelta(seconds=95), "ibc_exited": timedelta(seconds=1)},
+        ),
+    ],
+)
+def test_a_watchdog_trip_is_an_unexpected_exit_not_a_requested_stop(
+    phase: str, events_at: dict[str, timedelta]
+) -> None:
+    # Before: `stopping` meant "a shutdown was requested" (gateway_stopped, info), and
+    # api_unresponsive was announced nowhere.
+    gateway = events_ago(phase, **events_at)
+    states = evaluate(gateway=gateway)
+    assert states[AlertClass.GATEWAY_EXITED] is ACTIVE
+    assert states[AlertClass.GATEWAY_STOPPED] is INACTIVE
+    assert details(gateway=gateway)[AlertClass.GATEWAY_EXITED] == WATCHDOG
+
+
+@pytest.mark.parametrize("phase", ["stopping", "stopped"])
+def test_a_stop_requested_during_a_watchdog_trip_is_a_requested_stop(phase: str) -> None:
+    gateway = events_ago(
+        phase,
+        api_unresponsive=timedelta(seconds=60),
+        shutdown_requested=timedelta(seconds=5),
+    )
+    states = evaluate(gateway=gateway)
+    assert states[AlertClass.GATEWAY_STOPPED] is ACTIVE
+    assert states[AlertClass.GATEWAY_EXITED] is INACTIVE
+
+
+def test_a_watchdog_trip_of_an_earlier_boot_says_nothing_about_this_one() -> None:
+    old_trip = gateway_event("api_unresponsive", T0 - timedelta(minutes=40), boot=EARLIER_BOOT)
+    logged_in = {"phase": "logged-in", "last_events": {"api_unresponsive": old_trip}}
+    assert evaluate(gateway=logged_in)[AlertClass.GATEWAY_EXITED] is INACTIVE
+    stopping = {
+        "phase": "stopping",
+        "last_events": {
+            "api_unresponsive": old_trip,
+            "shutdown_requested": gateway_event("shutdown_requested", T0 - timedelta(seconds=5)),
+        },
+    }
+    states = evaluate(gateway=stopping)
+    assert states[AlertClass.GATEWAY_STOPPED] is ACTIVE
+    assert states[AlertClass.GATEWAY_EXITED] is INACTIVE
+
+
+def test_stopping_without_the_event_that_says_why_is_not_decided_yet() -> None:
+    # Both a requested stop and the watchdog write `stopping`, each right after its event.
+    # The feed is read before the phase file, so for one read the phase can be ahead of the
+    # event: that is no reason to say "a shutdown was requested", nor to resolve anything.
+    states = evaluate(gateway={"phase": "stopping"})
+    assert states[AlertClass.GATEWAY_STOPPED] is UNKNOWN
+    assert states[AlertClass.GATEWAY_EXITED] is INACTIVE
+    # Only a requested stop writes `stopped`.
+    assert evaluate(gateway={"phase": "stopped"})[AlertClass.GATEWAY_STOPPED] is ACTIVE
+    # A gateway without the event feed has no watchdog event to wait for: the phase decides.
+    without_feeds = {
+        "phase": "stopping",
+        "feeds_seen": False,
+        "last_event_at": None,
+        "last_activity_at": None,
+        "quiet_for_s": None,
+    }
+    assert evaluate(gateway=without_feeds)[AlertClass.GATEWAY_STOPPED] is ACTIVE
+
+
+def test_a_second_factor_or_a_stalled_login_is_handed_over_to_the_exit_on_a_trip() -> None:
+    # A Gateway the watchdog ends did not stop on request: the hand-over names the alert
+    # that is active then.
+    pending = twofa(
+        "stopping", twofa_initiated=timedelta(minutes=9), api_unresponsive=timedelta(seconds=30)
+    )
+    result = RuleEngine(RuleConfig()).evaluate(
+        gateway_snapshot(T0, **pending), probe_snapshot(T0), now=T0, mono=1000.0
+    )
+    assert result[AlertClass.TWOFA_PENDING].superseded_by is AlertClass.GATEWAY_EXITED
+    assert result[AlertClass.GATEWAY_EXITED].state is ACTIVE
+    stalled = events_ago("stopping", api_unresponsive=timedelta(seconds=30)) | {
+        "pairs": {"login_stalled": opened()}
+    }
+    result = RuleEngine(RuleConfig()).evaluate(
+        gateway_snapshot(T0, **stalled), probe_snapshot(T0), now=T0, mono=1000.0
+    )
+    assert result[AlertClass.LOGIN_STALLED].superseded_by is AlertClass.GATEWAY_EXITED
+
+
 BLIND = "nothing about the gateway is measured"
 
 
@@ -678,9 +837,16 @@ def test_a_stalled_login_that_ends_without_a_login_is_handed_over_not_resolved(
     phase: str, successor: AlertClass
 ) -> None:
     # Seen end to end: the gateway was stopped while its login was stalled, and the
-    # sidecar said "resolved, no action needed" about the stall.
+    # sidecar said "resolved, no action needed" about the stall. A requested stop announces
+    # itself with shutdown_requested before it writes `stopping` (the watchdog of ADR 0019
+    # writes `stopping` too, after api_unresponsive).
+    requested = (
+        {"shutdown_requested": gateway_event("shutdown_requested", T0 - timedelta(seconds=5))}
+        if successor is AlertClass.GATEWAY_STOPPED
+        else {}
+    )
     result = RuleEngine(RuleConfig()).evaluate(
-        gateway_snapshot(T0, phase=phase, pairs={"login_stalled": opened()}),
+        gateway_snapshot(T0, phase=phase, pairs={"login_stalled": opened()}, last_events=requested),
         probe_snapshot(T0),
         now=T0,
         mono=1000.0,

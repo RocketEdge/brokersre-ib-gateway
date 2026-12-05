@@ -57,10 +57,17 @@ source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/start-socat.sh"
 # own rule. Functions only.
 # shellcheck source=/dev/null
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/login-latch.sh"
+# For check_self_healing: the settings of the restart budget and the liveness watchdog, judged
+# with the components' own rules. Both define functions only.
+# shellcheck source=/dev/null
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/restart-budget.sh"
+# shellcheck source=/dev/null
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/liveness.sh"
 
 # The checks in the order they run and are reported. `ibkr_reachable` is appended by --online.
 doctor_checks=(trading_mode credentials secret_values login_latch auto_restart_time restart_window
-  time_zone ignored_variables writable_dirs heap_vs_memory read_only_api relay_exposure disk_space)
+  time_zone ignored_variables writable_dirs heap_vs_memory read_only_api relay_exposure disk_space
+  self_healing)
 
 # Every variable this image reads: the ones documented in docs/env-vars.md (a unit test keeps
 # the two in step), the ones newer components read, and the image's own ENV. A variable that
@@ -77,13 +84,18 @@ doctor_known_names=(
   RELAY_ALLOW_CIDR RELAY_REFUSED_REPORT_S LOGIN_LATCH LOGIN_CRED_FINGERPRINT
   SCREENSHOTS SCREENSHOT_KEEP SCREENSHOT_MIN_INTERVAL_S SCREENSHOT_NOW VNC_VIEW_ONLY
   MEM_HIGH_PCT MEM_HIGH_FOR_S RELAY_POLL_S IBC_KNOWN_WINDOWS IBC_CMD UNKNOWN_WINDOW_GRACE_S
+  RESTART_BUDGET RESTART_BUDGET_WINDOW_S RESTART_BUDGET_MIN_UPTIME_S RESTART_BUDGET_NOW
+  LIVENESS_ACTION LIVENESS_INTERVAL_S LIVENESS_FAILURES LIVENESS_GRACE_S LIVENESS_TIMEOUT_S
+  LIVENESS_STOP_GRACE_S LIVENESS_KILL_GRACE_S LIVENESS_NOW LIVENESS_HANDSHAKE LIVENESS_IBC_CMD
+  LIVENESS_PGREP LIVENESS_PKILL LIVENESS_IBC_PID
   IB_GATEWAY_VERSION IB_GATEWAY_CHANNEL IBC_VERSION IBC_RELEASE_TAG IBC_PATH TWS_PATH LOG_DIR
   RUN_DIR IBC_PATTERNS IBC_TEMPLATE JTS_TEMPLATE BROKERSRE_LIB
 )
 
 # Name prefixes that belong to this image: an unknown variable with one of them is most likely
 # a misspelt or outdated setting, and a setting that is silently ignored is the worst kind.
-doctor_watched_prefixes=(TWS_ TWOFA_ IBC_ AUTO_ JAVA_ VNC_ LOG_ LOGIN_ RELAY_ DOCTOR_ SCREENSHOT)
+doctor_watched_prefixes=(TWS_ TWOFA_ IBC_ AUTO_ JAVA_ VNC_ LOG_ LOGIN_ RELAY_ DOCTOR_ SCREENSHOT
+  RESTART_ LIVENESS_)
 
 # IBKR's server reset windows, each in its own local time: the list of docs/env-vars.md
 # (AUTO_RESTART_TIME) plus the Saturday window. Disconnects are normal inside them.
@@ -990,6 +1002,60 @@ check_disk_space() {
     fi
   done
   return 0
+}
+
+# check_self_healing: the settings of the restart budget and the liveness watchdog (ADR 0019).
+#
+#   WARN  a setting has a value its component does not accept (restart_budget_invalid_settings,
+#         liveness_invalid_settings): it falls back to its default, which the operator did not
+#         choose. The names are listed; values are not quoted (none is a secret, but the rule
+#         of this file is names only for operator variables that may be mistyped).
+#   WARN  RESTART_BUDGET=0 (no crash-loop breaker: a start that fails every time logs in again
+#         at every restart) and, on its own line, LIVENESS_ACTION none, off or no (a hung
+#         Gateway is reported but never ended). Both are deliberate switches, like
+#         LOGIN_LATCH=off.
+#   WARN  a test hook is set (RESTART_BUDGET_NOW, LIVENESS_NOW, LIVENESS_HANDSHAKE,
+#         LIVENESS_IBC_CMD, LIVENESS_PGREP, LIVENESS_PKILL, LIVENESS_IBC_PID): they exist for the
+#         unit tests and change the decisions (a fixed clock makes every start look 0 s long;
+#         the command hooks run any program). Named, never quoted.
+#   PASS  otherwise; the detail states the budget and the watchdog in force.
+# Never FAIL: either way the gateway can work. The budget's state (whether this start will be
+# held) is the entrypoint's to report (needs_human), because the preflight runs after the
+# entrypoint has recorded this start and would count it.
+check_self_healing() {
+  local name=self_healing invalid limit window min_uptime warned=0 hooks="" hook
+  invalid="$(restart_budget_invalid_settings)"
+  invalid+="${invalid:+ }$(liveness_invalid_settings)"
+  invalid="${invalid% }"
+  if [ -n "${invalid}" ]; then
+    doctor_result WARN "${name}" "not valid, so the default is used: ${invalid}" \
+      "set each to a whole number in its range (LIVENESS_ACTION: exit, or none, off or no), or remove it; see docs/env-vars.md"
+    return 0
+  fi
+  for hook in RESTART_BUDGET_NOW LIVENESS_NOW LIVENESS_HANDSHAKE LIVENESS_IBC_CMD LIVENESS_PGREP LIVENESS_PKILL LIVENESS_IBC_PID; do
+    if [ -n "${!hook:-}" ]; then hooks+="${hooks:+ }${hook}"; fi
+  done
+  if [ -n "${hooks}" ]; then
+    warned=1
+    doctor_result WARN "${name}" "test hooks are set and change how the restart budget or the watchdog decide: ${hooks}" \
+      "remove them; they exist for the unit tests only"
+  fi
+  limit="$(restart_budget_setting RESTART_BUDGET 5 0)"
+  window="$(restart_budget_setting RESTART_BUDGET_WINDOW_S 1800 1)"
+  min_uptime="$(restart_budget_setting RESTART_BUDGET_MIN_UPTIME_S 600 1)"
+  liveness_read_settings
+  if [ "${limit}" -eq 0 ]; then
+    warned=1
+    doctor_result WARN "${name}" "RESTART_BUDGET=0: no restart budget; a start that fails every time logs in again at every restart, without end" \
+      "remove RESTART_BUDGET unless something else bounds the restarts"
+  fi
+  if [ "${LIVENESS_ACTION_EFFECTIVE}" = "none" ]; then
+    warned=1
+    doctor_result WARN "${name}" "LIVENESS_ACTION=none: a Gateway whose API stops answering is never ended, and only HEALTHCHECK_API=handshake reports it (unhealthy)" \
+      "remove LIVENESS_ACTION unless something else acts on an unresponsive API"
+  fi
+  [ "${warned}" -eq 0 ] || return 0
+  doctor_result PASS "${name}" "a start holds after ${limit} quick failures in a row (each lived under ${min_uptime} s, at most ${window} s apart); a logged-in Gateway whose API misses ${LIVENESS_FAILURES_MAX} handshakes ${LIVENESS_INTERVAL} s apart is ended and the container exits 75"
 }
 
 # check_ibkr_reachable (--online only): a TCP connection to one of IBKR's login servers

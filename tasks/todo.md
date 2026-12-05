@@ -127,7 +127,7 @@
 - [ ] Approve the waiting run 43789700905 of `qualify-paper.yml` (the published stable digest `7773ff7`) and record its result (L04, L16)
 - [x] Sidecar 0.2.2 (#32) reviewed independently and merged on 2026-11-16 (`cbfd49c`); the published digest sent the `resolved` in both paper scenarios (L20). The item as first written: review the sidecar 0.2.2 pull request from the branch `fix/sidecar-resolved-and-skew` when it is opened: no `resolved` followed a short stop of the gateway while a second channel (Teams) was unreachable, because the firing message's result is recorded only when every channel has finished
 - [x] `sidecar/README.md` said "Not verified against a logged-in gateway"; corrected in the sidecar 0.2.2 pull request (#32) from what L20 records, and L20 extended with what 0.2.1 showed on 2026-11-16
-- [ ] Track owed resolutions until a channel accepts them (sidecar 0.2.3, L34): a `resolved` is sent once today, so a stop or kill while it is queued, or every attempt failing, loses it; also resolve or drop the episodes of a class switched off before a restart. Weigh the option the review inferred (not probed): queue resolutions and heartbeats before the state write and announcements and escalations after it, which narrows that window
+- [ ] Track owed resolutions until a channel accepts them (a sidecar release after 0.3.0, L34): a `resolved` is sent once today, so a stop or kill while it is queued, or every attempt failing, loses it; also resolve or drop the episodes of a class switched off before a restart. Weigh the option the review inferred (not probed): queue resolutions and heartbeats before the state write and announcements and escalations after it, which narrows that window
 - [ ] Observe with a real paper login: a daily restart, a second-factor prompt and a competing session (L01, L02, L09, L12)
 - [ ] Decide what `tail-gateway-logs.sh` should do about `ibgateway.*.log`, a name that was not seen (L03), and correct its header (lines 4 to 7, which call the name unverified documentation) with that decision: a change under `rootfs/` rebuilds the image
 
@@ -211,3 +211,17 @@
 - [x] No check keeps `CLAUDE.md` and `.github/copilot-instructions.md` identical (none found in the review of #48). Done: `tests/bats/ci/agent-contract.bats` (lint job's bats step) diffs them
 - [x] `api-handshake.bats` leaves one `sleep 30` per run behind (it ends by itself after 30 s). Done in the shared helper, not the suite: `serve` starts socat under `setsid`, `stop_servers` signals each listener's process group (never the test's own or a group below 2; fails closed when it cannot read its own)
 - [x] `relay.bats` and `start-xvfb.bats` leave stub `sleep 600` processes behind (1 and 4 per run; their stub `socat`/`Xvfb` scripts run `sleep 600 & wait`), found in the review of #49. Done (branch `fix/stub-sleep-leak`): the stand-ins wait in a builtin (`read -t 600` on a FIFO), so they have no child; a test in each suite fails when the stand-in has one
+
+## Bounded self-healing (2026-12-05, branch `feat/self-healing`, ADR 0019)
+
+- [x] Spec `docs/specs/2026-12-05-self-healing.md` (owner: H1+H2+H3, watchdog on by default)
+- [x] H2 `restart-budget.sh` + `restart-budget.bats`; H3 `liveness.sh` + `liveness.bats` (ends IBC's start script first)
+- [x] Entrypoint: exit 75, budget record/hold, watchdog start/stop; preflight check `self_healing`
+- [x] Container tests `--only self-healing` with a stand-in `ibcstart.sh` (RED 10, GREEN 16/16)
+- [x] Docs: ADR 0019, invariant 6, env-vars, log contract refinement, README, architecture, L33/L41/L42, changes
+- [x] Independent review (1 critical, 5 important, 13 suggestions): budget counts failures in a row (C1), trip only over
+  `logged-in`, bounded `pgrep`/`pkill`, shutdown ends IBC's start script, L33 container test, docs (I2, I3, S11-S13)
+- [x] Sidecar 0.3.0: budget hold named in `needs_human`, watchdog trip reported as `gateway_exited`; five runbooks
+- [ ] Lint, full unit + CI bats, full container suite on an image built with `scripts/build-image.sh`, Linux CI
+- [ ] Paper qualification of the locally built image (operator-run), then merge
+- [ ] Observe the watchdog over a multi-day paper soak (BrokerSRE `tools/paper-soak`, L41)

@@ -81,7 +81,7 @@ The essential part of [`compose/docker-compose.sidecar.yml`](../compose/docker-c
 ```yaml
 services:
   sidecar:
-    image: ghcr.io/rocketedge/brokersre-ib-gateway-sidecar:0.2.2   # pin by digest in production
+    image: ghcr.io/rocketedge/brokersre-ib-gateway-sidecar:0.3.0   # pin by digest in production
     restart: unless-stopped
     stop_grace_period: 20s   # stopping takes up to 13 s; Docker's default is 10 s
     read_only: true
@@ -306,13 +306,13 @@ in `ibgw_notify_failures_total`.
 | Class | Default severity | Fires when | What to do |
 |---|---|---|---|
 | `twofa_pending` | critical | From the first second-factor prompt until a login completes. It stays active while the gateway times out a prompt and logs in again to prompt anew (phase `login` between two prompts). | Approve the IBKR Mobile prompt now. Nothing approves it for you. |
-| `needs_human` | critical | The phase is `needs-human`. | Open the gateway screen (VNC) or its log and resolve what it waits on. |
+| `needs_human` | critical | The phase is `needs-human`. The detail names the cause from the newest event: IBKR rejected the login (`login_failed_dialog`), rejected these secret files at an earlier start (`login_rejected_latched`), the second factor was not approved (`needs_human`), or the gateway's restart budget held the start after too many quick failures (`needs_human` with `data.reason` `restart_budget_exhausted`; the detail names the count and the budget, and a `docker restart` releases the hold once the cause is fixed). | Open the gateway screen (VNC) or its log and resolve what it waits on. |
 | `login_failed` | error | The gateway reported a failed login in the last 15 minutes and has not logged in since. Silent while the phase is `needs-human` (that alert carries the cause). | Check the username and password secrets and whether the account is locked. |
 | `existing_session` | error | The phase is `existing-session`. | Log out the other session or give this gateway its own username. |
 | `login_stalled` | error | The gateway reports `login_stalled` (its own `LOGIN_STALL_S`) and has not reported `login_resumed`. When the gateway gives up, exits or is stopped instead, the alert is handed over ("Superseded"). | Look at the gateway screen and log. |
 | `unknown_window` | warning | The gateway reported a window it does not recognise that stayed open, while not logged in. | Handle the dialog and report its title. |
-| `gateway_exited` | critical | The phase is `exited` (IBC ended on its own), or the gateway's boot id changed without a `shutdown_requested` event (the container was killed or crashed; reported for 15 minutes). | Read the container log, then start the container when it is safe (new login and 2FA). |
-| `gateway_stopped` | info | The phase is `stopping` or `stopped`: a shutdown was requested. | Nothing, if the stop was intended. |
+| `gateway_exited` | critical | The gateway's liveness watchdog is ending a Gateway whose API stopped answering (`api_unresponsive` in this start and no `shutdown_requested` after it; through the phases `stopping` and `exited`, after which the container exits 75 and its restart policy logs in again), or the phase is `exited` (IBC ended on its own), or the gateway's boot id changed without a `shutdown_requested` event (the container exited, was killed or crashed; reported for 15 minutes). | Read the container log, then start the container when it is safe (new login and 2FA). |
+| `gateway_stopped` | info | The phase is `stopped`, or `stopping` after a `shutdown_requested` event of this start: a shutdown was requested. `stopping` after the watchdog's `api_unresponsive` is `gateway_exited`; `stopping` before either event has been read decides nothing yet. | Nothing, if the stop was intended. |
 | `api_unhealthy` | error | The status has been `down`, `degraded` or `client_id_in_use` for 5 minutes. A lost IBKR link inside a [reset window](#ibkr-reset-windows) of `IBKR_REGION` is excused; a failed API handshake and a zombie gateway never are. | Read `/status` for the reason. Do not restart blindly. |
 | `restart_storm` | error | 3 or more gateway starts within 30 minutes. | Stop the restart loop and read the first error. |
 | `resource_alert` | error | The gateway reports `memory_high` (until `memory_ok`), or an `oom_kill` in the last 15 minutes. | Raise the memory limit or lower the Java heap. |

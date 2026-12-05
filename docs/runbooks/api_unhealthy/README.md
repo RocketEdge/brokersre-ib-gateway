@@ -36,9 +36,18 @@ The status document says which case it is (`status`, `reason`, `in_reset_window`
 3. **No handshake.** Check that the sidecar's `TRADING_MODE` is the gateway's (it selects
    the port), and look for `relay_refused` events: a `RELAY_ALLOW_CIDR` that does not
    include the sidecar's address closes the probe's connections.
-4. **Zombie, or no answer although everything above is in order.** Only a restart of the
-   Gateway ends it, and that is a new login. Plan it, have the person who approves the
-   second factor ready, then `docker compose ... restart ib-gateway`.
+4. **Zombie, or no answer although everything above is in order.** When the Gateway no
+   longer completes the TWS API handshake, the image's liveness watchdog ends it by itself
+   ([ADR 0019](../../adr/0019-bounded-self-healing.md)): while the phase is `logged-in`,
+   after `LIVENESS_FAILURES` (6) failed handshakes 30 s apart, about three minutes, the
+   container exits 75 and its restart policy logs in again. That is reported as
+   [gateway_exited](../gateway_exited/README.md); with the defaults the watchdog acts after
+   about three minutes of failed handshakes, this alert after five minutes of an unhealthy
+   probe. The watchdog checks the handshake only: a Gateway that still completes it but
+   does not answer the probe's time request is not ended by it, and `LIVENESS_ACTION=none`
+   turns it off. In those cases only a restart of the Gateway ends it, and that is a new
+   login. Plan it, have the person who approves the second factor ready, then
+   `docker compose ... restart ib-gateway`.
 5. **Client id in use.** Stop the client that uses the id, or give the probe another one
    with `HEALTH_CLIENT_ID`. The probe retries every five minutes.
 
@@ -51,4 +60,5 @@ The status document says which case it is (`status`, `reason`, `in_reset_window`
 
 ## When it clears
 
-When the probe reports `ready` again. The probe runs only while the phase is `logged-in`.
+When the probe reports `ready` again. The probe runs only while the phase is `logged-in`:
+after the watchdog ended the Gateway, the alert stays open until the next login answers.

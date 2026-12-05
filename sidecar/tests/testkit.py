@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from brokersre_sidecar.model import GatewayEvent, GatewaySnapshot, MetricsSample
@@ -131,9 +132,19 @@ def probe_snapshot(now: datetime = T0, **overrides: Any) -> ProbeSnapshot:
     return ProbeSnapshot(**fields)
 
 
-def gateway_event(name: str, at: datetime, boot: str | None = BOOT) -> GatewayEvent:
-    """Build a ``GatewayEvent`` as the parser would produce it."""
-    return GatewayEvent(ts=at, event=name, src="ibc", level="info", boot_id=boot, seq=1)
+def gateway_event(
+    name: str, at: datetime, boot: str | None = BOOT, data: dict[str, str] | None = None
+) -> GatewayEvent:
+    """Build a ``GatewayEvent`` as the parser would produce it (``data``: its kept fields)."""
+    return GatewayEvent(
+        ts=at,
+        event=name,
+        src="ibc",
+        level="info",
+        boot_id=boot,
+        seq=1,
+        data=MappingProxyType(dict(data or {})),
+    )
 
 
 def metrics_sample(at: datetime, **values: float) -> MetricsSample:

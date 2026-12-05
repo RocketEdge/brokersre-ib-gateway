@@ -24,7 +24,9 @@ setup() {
   export AUTO_RESTART_TIME='11:45 PM' BOOT_ID=0123456789abcdef
   unset TWS_USERID TWS_PASSWORD AUTO_LOGOFF_TIME JAVA_HEAP_MB JAVA_USER_HOME DISK_MIN_FREE_PCT \
     STRICT_ENV DOCTOR_STRICT DOCTOR_TCP DOCTOR_RESULT_FILE TZ VNC_SERVER_PASSWORD VNC_SERVER_PASSWORD_FILE \
-    LOGIN_LATCH LOGIN_CRED_FINGERPRINT
+    LOGIN_LATCH LOGIN_CRED_FINGERPRINT RESTART_BUDGET RESTART_BUDGET_WINDOW_S RESTART_BUDGET_MIN_UPTIME_S \
+    LIVENESS_ACTION LIVENESS_INTERVAL_S LIVENESS_FAILURES LIVENESS_GRACE_S LIVENESS_TIMEOUT_S \
+    LIVENESS_STOP_GRACE_S LIVENESS_KILL_GRACE_S
   RESULT="${RUN_DIR}/doctor.result"
   REAL_PATH="${PATH}"
   stub_df
@@ -1319,6 +1321,89 @@ record_rejection() {
 }
 
 # ---------------------------------------------------------------------------------------------
+# 13. self_healing: the restart budget and the liveness watchdog (ADR 0019)
+# ---------------------------------------------------------------------------------------------
+
+@test "self_healing: PASS with the defaults, which the detail states" {
+  run check self_healing
+  one_result PASS self_healing
+  [[ "$(detail)" == *"after 5 quick failures in a row"* ]]
+  [[ "$(detail)" == *"at most 1800 s apart"* ]]
+  [[ "$(detail)" == *"under 600 s"* ]]
+  [[ "$(detail)" == *"6 handshakes"* ]]
+  [[ "$(detail)" == *"30 s apart"* ]]
+}
+
+@test "self_healing: the detail follows valid settings" {
+  export RESTART_BUDGET=3 RESTART_BUDGET_WINDOW_S=900 LIVENESS_FAILURES=4 LIVENESS_INTERVAL_S=15
+  run check self_healing
+  one_result PASS self_healing
+  [[ "$(detail)" == *"after 3 quick failures in a row"* ]]
+  [[ "$(detail)" == *"at most 900 s apart"* ]]
+  [[ "$(detail)" == *"4 handshakes"* ]]
+  [[ "$(detail)" == *"15 s apart"* ]]
+}
+
+@test "self_healing: off and no switch the watchdog off too, and are warned about" {
+  LIVENESS_ACTION=off run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"LIVENESS_ACTION"* ]]
+  [[ "$(detail)" == *"never ended"* ]]
+  LIVENESS_ACTION=NO run check self_healing
+  one_result WARN self_healing
+}
+
+@test "self_healing: the watchdog-off warning says only HEALTHCHECK_API=handshake still sees a hang" {
+  LIVENESS_ACTION=none run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"only HEALTHCHECK_API=handshake reports it"* ]]
+  [[ "$(detail)" != *"is reported (unhealthy)"* ]]
+}
+
+@test "self_healing: WARN when a test hook is set, naming it (it changes the decisions)" {
+  # RESTART_BUDGET_NOW would make every start look 0 s long; the command hooks run anything.
+  RESTART_BUDGET_NOW=1 LIVENESS_PKILL=/bin/true run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"RESTART_BUDGET_NOW LIVENESS_PKILL"* ]]
+  [[ "$(fix)" == *"tests"* ]]
+}
+
+@test "self_healing: WARN naming every invalid setting, which falls back to its default" {
+  export RESTART_BUDGET=many RESTART_BUDGET_MIN_UPTIME_S=0 LIVENESS_INTERVAL_S=0 LIVENESS_ACTION=restart
+  run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"RESTART_BUDGET RESTART_BUDGET_MIN_UPTIME_S LIVENESS_ACTION LIVENESS_INTERVAL_S"* ]]
+  [[ "$(detail)" == *"default"* ]]
+  [[ "$(fix)" == *"docs/env-vars.md"* ]]
+}
+
+@test "self_healing: WARN when the breaker or the watchdog is switched off, one line each" {
+  RESTART_BUDGET=0 run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"RESTART_BUDGET=0"* ]]
+  LIVENESS_ACTION=none run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"LIVENESS_ACTION=none"* ]]
+  RESTART_BUDGET=0 LIVENESS_ACTION=none run check self_healing
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 2 ]
+}
+
+@test "self_healing: its variables are known, and a misspelt one gets the closest name" {
+  local name
+  for name in RESTART_BUDGET RESTART_BUDGET_WINDOW_S RESTART_BUDGET_MIN_UPTIME_S RESTART_BUDGET_NOW \
+    LIVENESS_ACTION LIVENESS_INTERVAL_S LIVENESS_FAILURES LIVENESS_GRACE_S LIVENESS_TIMEOUT_S \
+    LIVENESS_STOP_GRACE_S LIVENESS_KILL_GRACE_S LIVENESS_NOW LIVENESS_HANDSHAKE LIVENESS_IBC_CMD \
+    LIVENESS_PGREP LIVENESS_PKILL LIVENESS_IBC_PID; do
+    fn doctor_known_variables | grep -qxF "${name}"
+  done
+  export RESTART_BUGDET=3 LIVENESS_FAILURE=2
+  run check ignored_variables
+  grep -q '^WARN|ignored_variables|RESTART_BUGDET .*|.*RESTART_BUDGET' <<<"$output"
+  grep -q '^WARN|ignored_variables|LIVENESS_FAILURE .*|.*LIVENESS_FAILURES' <<<"$output"
+}
+
+# ---------------------------------------------------------------------------------------------
 # Output modes and exit codes
 # ---------------------------------------------------------------------------------------------
 
@@ -1327,10 +1412,10 @@ record_rejection() {
   [ "$status" -eq 0 ]
   [[ "${lines[0]}" =~ ^STATUS\ +CHECK\ +DETAIL$ ]]
   for name in trading_mode credentials secret_values login_latch auto_restart_time restart_window time_zone \
-    ignored_variables writable_dirs heap_vs_memory read_only_api relay_exposure disk_space; do
+    ignored_variables writable_dirs heap_vs_memory read_only_api relay_exposure disk_space self_healing; do
     grep -Eq "^(PASS|WARN|FAIL|SKIP) +${name} +[^ ]" <<<"$output"
   done
-  [ "${lines[-1]}" == "doctor: pass (11 passed, 0 warned, 0 failed, 2 skipped)" ]
+  [ "${lines[-1]}" == "doctor: pass (12 passed, 0 warned, 0 failed, 2 skipped)" ]
 }
 
 @test "the table columns line up and a fix is printed under its row" {
@@ -1356,7 +1441,7 @@ record_rejection() {
       [[ "${line:${#before_detail}}" == "fix: "* ]]
     fi
   done
-  [ "${rows}" -eq 13 ]
+  [ "${rows}" -eq 14 ]
   [ "${fixes}" -ge 2 ]
   grep -Eq '^FAIL +trading_mode ' <<<"$output"
   grep -Eq '^WARN +auto_restart_time ' <<<"$output"
@@ -1378,10 +1463,10 @@ record_rejection() {
   [ "$status" -eq 0 ]
   [ "${#lines[@]}" -eq 1 ]
   echo "$output" | jq -e 'keys == ["checks", "result", "schema"]' >/dev/null
-  echo "$output" | jq -e '.schema == "brokersre.doctor.v1" and .result == "pass" and (.checks | length) == 13' >/dev/null
+  echo "$output" | jq -e '.schema == "brokersre.doctor.v1" and .result == "pass" and (.checks | length) == 14' >/dev/null
   echo "$output" | jq -e 'all(.checks[]; keys == ["detail", "fix", "name", "status"])' >/dev/null
   echo "$output" | jq -e 'all(.checks[]; .status | IN("pass", "warn", "fail", "skip"))' >/dev/null
-  echo "$output" | jq -e '[.checks[].name] == ["trading_mode", "credentials", "secret_values", "login_latch", "auto_restart_time", "restart_window", "time_zone", "ignored_variables", "writable_dirs", "heap_vs_memory", "read_only_api", "relay_exposure", "disk_space"]' >/dev/null
+  echo "$output" | jq -e '[.checks[].name] == ["trading_mode", "credentials", "secret_values", "login_latch", "auto_restart_time", "restart_window", "time_zone", "ignored_variables", "writable_dirs", "heap_vs_memory", "read_only_api", "relay_exposure", "disk_space", "self_healing"]' >/dev/null
   echo "$output" | jq -e '[.checks[] | select(.status == "skip") | .name] == ["heap_vs_memory", "relay_exposure"]' >/dev/null
 }
 
@@ -1411,7 +1496,7 @@ record_rejection() {
   [ "$status" -eq 0 ]
   [ "${#lines[@]}" -eq 1 ]
   echo "$output" | jq -e '.src == "doctor" and .level == "info" and .event == "doctor_ok" and .boot_id == "0123456789abcdef" and .seq == 1' >/dev/null
-  echo "$output" | jq -e '.msg | contains("11 passed") and contains("2 skipped")' >/dev/null
+  echo "$output" | jq -e '.msg | contains("12 passed") and contains("2 skipped")' >/dev/null
   [ "$(cat "${LOG_DIR}/events/events.jsonl")" == "$output" ]
 }
 
@@ -1666,7 +1751,7 @@ verdict_is() {
   run bash -c "source '${DOCTOR}'; check_time_zone() { exit 7; }; doctor_cli --json"
   [ "$status" -eq 0 ]
   echo "$output" | jq -e --arg detail "${CRASH_DETAIL}" '.checks[] | select(.name == "time_zone") | .status == "warn" and .detail == $detail' >/dev/null
-  echo "$output" | jq -e '[.checks[] | select(.status == "pass")] | length == 10' >/dev/null
+  echo "$output" | jq -e '[.checks[] | select(.status == "pass")] | length == 11' >/dev/null
 }
 
 @test "--help prints the usage and exits 0; an unknown option exits 2" {
@@ -1701,7 +1786,7 @@ verdict_is() {
   export TRADING_MODE=both JAVA_HEAP_SIZE=1 TWS_PASWORD_FILE=/x
   run bash -euo pipefail -c "source '${DOCTOR}'; doctor_main --json"
   [ "$status" -eq 1 ]
-  echo "$output" | jq -e '.result == "fail" and (.checks | length) == 14' >/dev/null
+  echo "$output" | jq -e '.result == "fail" and (.checks | length) == 15' >/dev/null
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -1715,18 +1800,18 @@ verdict_is() {
 @test "a check that exits is reported as WARN 'check crashed', the other checks still run and the exit code stays 0" {
   run bash -uc "source '${DOCTOR}'; check_time_zone() { exit 7; }; doctor_main --json"
   [ "$status" -eq 0 ]
-  echo "$output" | jq -e '.result == "warn" and (.checks | length) == 13' >/dev/null
+  echo "$output" | jq -e '.result == "warn" and (.checks | length) == 14' >/dev/null
   echo "$output" | jq -e --arg detail "${CRASH_DETAIL}" '.checks[] | select(.name == "time_zone") | .status == "warn" and .detail == $detail' >/dev/null
   echo "$output" | jq -e '.checks[] | select(.name == "time_zone") | .fix | contains("exit status 7")' >/dev/null
   echo "$output" | jq -e '[.checks[] | select(.status == "fail")] | length == 0' >/dev/null
-  echo "$output" | jq -e '.checks[-1].name == "disk_space"' >/dev/null
+  echo "$output" | jq -e '.checks[-1].name == "self_healing"' >/dev/null
 }
 
 @test "a crashed check is a WARN row of the table and the exit code stays 0" {
   run bash -uc "source '${DOCTOR}'; check_time_zone() { exit 7; }; doctor_main"
   [ "$status" -eq 0 ]
   grep -Eq "^WARN +time_zone +${CRASH_DETAIL//[()]/.}\$" <<<"$output"
-  [[ "${lines[-1]}" == "doctor: warn (10 passed, 1 warned, 0 failed, 2 skipped)" ]]
+  [[ "${lines[-1]}" == "doctor: warn (11 passed, 1 warned, 0 failed, 2 skipped)" ]]
 }
 
 @test "an unset variable inside a check (nounset) crashes that check only" {
@@ -1734,7 +1819,7 @@ verdict_is() {
   [ "$status" -eq 0 ]
   [ "${#lines[@]}" -eq 1 ]
   echo "$output" | jq -e --arg detail "${CRASH_DETAIL}" '.checks[0] | .name == "trading_mode" and .status == "warn" and .detail == $detail' >/dev/null
-  echo "$output" | jq -e '(.checks | length) == 13' >/dev/null
+  echo "$output" | jq -e '(.checks | length) == 14' >/dev/null
 }
 
 @test "a check that prints something other than a result line is reported as crashed" {
@@ -1782,9 +1867,9 @@ verdict_is() {
   export STRICT_ENV=yes
   run bash -uc "source '${DOCTOR}'; for name in \"\${doctor_checks[@]}\"; do eval \"check_\${name}() { exit 9; }\"; done; doctor_main --startup"
   [ "$status" -eq 0 ]
-  [ "${#lines[@]}" -eq 14 ]
-  echo "$output" | jq -es '[.[0:13][] | select(.event == "doctor_warning" and .level == "warn")] | length == 13' >/dev/null
-  echo "$output" | jq -es '.[13].event == "doctor_ok"' >/dev/null
+  [ "${#lines[@]}" -eq 15 ]
+  echo "$output" | jq -es '[.[0:14][] | select(.event == "doctor_warning" and .level == "warn")] | length == 14' >/dev/null
+  echo "$output" | jq -es '.[14].event == "doctor_ok"' >/dev/null
 }
 
 # ---------------------------------------------------------------------------------------------

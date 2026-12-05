@@ -12,6 +12,7 @@ pwsh -NoProfile -File scripts/build-image.ps1 [-Channel ...] [-Strict] [-Install
 pwsh -NoProfile -Command "Invoke-Pester scripts/tests" ; powershell -NoProfile -Command "Invoke-Pester scripts/tests"   # build-image.ps1, Pester 6.2.0, both editions (docker mocked)
 pwsh -NoProfile -Command "Invoke-ScriptAnalyzer -Path scripts -Recurse -Settings windows/PSScriptAnalyzerSettings.psd1"   # 0 findings
 IMAGE=<image> tests/container/run.sh --only ibc-smoke                                     # the offline IBC smoke test alone (what build-image runs after a build)
+IMAGE=<image> tests/container/run.sh --only self-healing                                  # ADR 0019 alone: exit 75, restart budget, liveness watchdog (stand-in IBC, bind mount)
 eval "$(scripts/bake-env.sh)"                                        # variables from versions.json (jq), incl. <CHANNEL>_BUILD_STAMP
 docker buildx bake --print stable latest > /dev/null                 # bake definition resolves
 docker buildx bake stable --set '*.platform=linux/amd64' --load      # maintainer build of the PINNED version (fails when IBKR moved past it and no archived copy is in downloads/)
@@ -85,7 +86,14 @@ All of these must be green before claiming a change done; run them fresh.
    needs a reason in the ADR log.
 5. **One brokerage session per container** (`TRADING_MODE` is `live` or `paper`, never `both`).
 6. **Honest health**: unhealthy while not logged in, including during a pending 2FA; nothing in
-   this image restarts the Gateway on its own. The second-factor cap (`TWOFA_MAX_PROMPTS`)
+   this image restarts the Gateway on its own, with one bounded exception (ADR 0019): the
+   liveness watchdog (`liveness.sh`, `LIVENESS_ACTION=none` turns it off) may end a logged-in
+   Gateway whose API missed `LIVENESS_FAILURES` handshakes in a row, never in another phase.
+   An end nobody asked for exits 75 for the restart policy, and the restart budget
+   (`restart-budget.sh`) holds a start in `needs-human` after `RESTART_BUDGET` quick failures
+   in a row, so no fast failure loops into endless logins (L42 names what it does not bound).
+   A watchdog trip and a requested stop both end IBC's start script first, or its loop starts
+   a new Gateway (`liveness_stop_gateway`). The second-factor cap (`TWOFA_MAX_PROMPTS`)
    stops IBC and holds the container in phase `needs-human`; it never restarts, answers or
    bypasses anything. The rejected-login latch (`login-latch.sh`, ADR 0016) does the same at
    a start whose secret files IBKR already rejected: no IBC, phase `needs-human`, container
@@ -150,7 +158,7 @@ scripts/tests/build-image.Tests.ps1               Pester tests of build-image.ps
 tests/bats/ci/build-image.bats, fake-ibkr.py, fake-installer.bash   the helper and wrapper against a fake IBKR server and fake install4j installers (stub docker)
 tests/bats/ci/dockerfile-stamp.bats, fetch-installer.bats, bake-env.bats   the stamp check in the Dockerfile's setup stage, in the script, and on the bake path
 rootfs/usr/local/bin/entrypoint.sh            orchestration under tini; SIGTERM -> IBC STOP
-rootfs/usr/local/lib/brokersre/*.sh           common, log (events), render-config, java-env, start-xvfb/vnc/socat/ibc, classify-ibc-log, login-latch (a rejected login is not repeated), screenshot (opt-in picture of the screen, a copy of Xvfb's framebuffer file), rotating-append, tail-gateway-logs, sampler (metrics), doctor (preflight), ibc-cmd, healthcheck
+rootfs/usr/local/lib/brokersre/*.sh           common, log (events), render-config, java-env, start-xvfb/vnc/socat/ibc, classify-ibc-log, login-latch (a rejected login is not repeated), restart-budget (crash-loop breaker) and liveness (hang watchdog) of ADR 0019, screenshot (opt-in picture of the screen, a copy of Xvfb's framebuffer file), rotating-append, tail-gateway-logs, sampler (metrics), doctor (preflight), ibc-cmd, healthcheck
 scripts/readme-versions.sh                    README version table <- versions.json (--check in CI; the detect workflows run it)
 scripts/qualify-paper.sh                      one real paper login and its checks -> qualify-out/result.json (ADR 0014)
 scripts/publish-channels.sh, check-bake-tags.sh, platform-digests.sh, check-report-arch.sh, promote-tags.sh, release-upsert.sh   decisions of publish.yml as tested scripts (channel list, no tag in both channels, platform manifests, platform of a scan report, tags -> the scanned digest, the release written with retries and read back)
@@ -180,6 +188,7 @@ windows/                                              host kit for Windows 10/11
 rootfs/usr/local/lib/brokersre/vnc-hook.sh            x11vnc -afteraccept/-gone hook -> vnc_client_connected, vnc_client_disconnected (ADR 0017)
 compose/docker-compose.console.yml                    break-glass console over the reference compose (secret, VNC_VIEW_ONLY, loopback bridge port); docs/console.md
 tests/container/vnc-client.sh                         RFB 3.8 client in bash with DES: the tests' stand-in for a person on the console
+tests/container/ibc-stub/scripts/ibcstart.sh          stand-in for IBC's start script (STUB_MODE exit-after-login | crash | hang) for the self-healing tests; never starts a Gateway
 scripts/check-upgrade.sh                              channel tag vs running digest (brokersre.upgrade-check.v1); asks only; docs/upgrade-check.md
 docs/recipes/                                         Vector recipes (Loki, OTLP, Datadog), docker-compose.vector.yml (the recipes' one Vector pin), README.md
 tests/recipes/                                        run.sh (validate + offline run against a stand-in), receiver.yaml, fixtures/; CI job recipes
@@ -403,6 +412,8 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   API through the relay (`GATEWAY_HOST`, 4004/4003), never the loopback port, and cannot use
   the IBC command server. A new gateway event that puts the gateway into `needs-human` needs
   its cause added to `notify/rules.py`, or the alert says only that the phase is `needs-human`.
+  A cause read from an event's `data` also needs its key allow-listed in `EVENT_DATA_WORDS`
+  or `EVENT_DATA_COUNTS` (`model/events.py`): the parser drops every other `data` key.
 - The sidecar's Python version is written in seven places that change together:
   `requires-python`, the black target, the ruff target and mypy's `python_version` in
   `sidecar/pyproject.toml`, `sidecar/.python-version`, the `FROM python:<minor>-slim@<digest>`
@@ -576,8 +587,8 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   (info), a failed or overdue write `notify_queued_unsaved` (warning). The
   state is saved again after the shutdown flush (`Notifier.save_on_stop`; compose gives
   the sidecar `stop_grace_period: 20s`). A `resolved` is sent once and not tracked: a
-  stop or kill while it is queued, or every attempt failing, loses it (L34, planned for
-  0.2.3). A change to the ladder state bumps `notifier-state.vN` and keeps reading the
+  stop or kill while it is queued, or every attempt failing, loses it (L34, planned for a
+  release after 0.3.0). A change to the ladder state bumps `notifier-state.vN` and keeps reading the
   previous version.
 - Sidecar `clock_skew`: IBKR's time request is whole seconds and IBKR documents neither
   truncation nor rounding. `skew_exceeds` counts a reading only when it is beyond the limit

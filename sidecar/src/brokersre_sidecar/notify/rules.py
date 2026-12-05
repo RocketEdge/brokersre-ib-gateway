@@ -35,13 +35,20 @@ _NOT_RUNNING = frozenset({Phase.STOPPING, Phase.STOPPED, Phase.EXITED})
 _BETWEEN_PROMPTS = frozenset({Phase.LOGIN, Phase.RESTARTING, Phase.STARTING})
 _TWOFA_EVENTS = ("twofa_initiated", "twofa_dialog", "twofa_timeout")
 # Phases in which another alert takes over from a pending second factor or a stalled login:
-# the gateway did not recover, it moved on to something a different alert describes.
+# the gateway did not recover, it moved on to something a different alert describes. For
+# `stopping` and `stopped` that is the stop alert unless the image's watchdog is ending the
+# Gateway (`_successor`).
 _SUCCESSORS: dict[str, AlertClass] = {
     Phase.NEEDS_HUMAN: AlertClass.NEEDS_HUMAN,
     Phase.EXITED: AlertClass.GATEWAY_EXITED,
     Phase.STOPPING: AlertClass.GATEWAY_STOPPED,
     Phase.STOPPED: AlertClass.GATEWAY_STOPPED,
 }
+_STOP_PHASES = frozenset({Phase.STOPPING, Phase.STOPPED})
+_WATCHDOG_DETAIL = (
+    "the image's liveness watchdog ended a Gateway whose API stopped answering; "
+    "the container exits 75 and the restart policy logs in again"
+)
 # The same hand-over told by the event that ended the gateway's attempt (PairState.ended_with):
 # the phase file and the event feed are read separately, so the event can be seen first.
 _ENDING_SUCCESSORS: dict[str, AlertClass] = {
@@ -106,6 +113,88 @@ class RuleConfig:
 _ACTIVE = Condition.ACTIVE
 _INACTIVE = Evaluation(Condition.INACTIVE)
 _UNKNOWN = Evaluation(Condition.UNKNOWN)
+
+
+def _budget_cause(event: GatewayEvent) -> str:
+    """Name a start that the gateway's restart budget held (ADR 0019), from its event.
+
+    Args:
+        event: The ``needs_human`` event whose ``data.reason`` is ``restart_budget_exhausted``.
+            Its ``quick_failures`` and ``budget`` are ASCII digits when present (the parser
+            keeps nothing else), so the text stays numbers and fixed words.
+
+    Returns:
+        The cause for the ``needs_human`` detail: the two counts when the event carries both,
+        that no login is attempted, and the way out (fix the cause, then a requested stop,
+        which gives the next start a fresh budget).
+    """
+    failures = event.data.get("quick_failures")
+    budget = event.data.get("budget")
+    counts = (
+        f" ({failures} quick failures, budget {budget})"
+        if failures is not None and budget is not None
+        else ""
+    )
+    return (
+        f"the restart budget is exhausted{counts}, so this start does not log in; "
+        "fix the cause, then a docker restart releases it with a fresh budget"
+    )
+
+
+def _of_this_boot(gateway: GatewaySnapshot, name: str) -> GatewayEvent | None:
+    """Return the newest event ``name`` when it belongs to the gateway's current boot.
+
+    An event without a boot id counts as this boot's, as in the second-factor rule.
+
+    Args:
+        gateway: The snapshot whose ``last_events`` and ``boot_id`` are read.
+        name: The event name.
+    """
+    event = gateway.last_events.get(name)
+    if event is None or (event.boot_id is not None and event.boot_id != gateway.boot_id):
+        return None
+    return event
+
+
+def _order(event: GatewayEvent) -> tuple[datetime, int]:
+    """Sort key of an event within one boot: its time, then its sequence number."""
+    return (event.ts, event.seq if event.seq is not None else -1)
+
+
+def _watchdog_tripped(gateway: GatewaySnapshot) -> bool:
+    """Report whether the image's liveness watchdog is ending this boot's Gateway (ADR 0019).
+
+    The watchdog acts only on a logged-in Gateway and always ends the container: it writes
+    the phase ``stopping`` (only over ``logged-in``, for up to about 95 s), then emits
+    ``api_unresponsive``; the phase then becomes ``exited`` and the container exits 75. So an ``api_unresponsive`` of the current boot
+    means this boot is being ended without a request, unless a ``shutdown_requested`` came
+    after it (a person stopped the container during the trip: that is a requested stop).
+    An ``api_unresponsive`` of an earlier boot says nothing about this one.
+
+    Args:
+        gateway: The snapshot to judge.
+    """
+    trip = _of_this_boot(gateway, "api_unresponsive")
+    if trip is None:
+        return False
+    stop = _of_this_boot(gateway, "shutdown_requested")
+    return stop is None or _order(stop) < _order(trip)
+
+
+def _successor(gateway: GatewaySnapshot) -> AlertClass | None:
+    """Return the alert that takes over in the current phase, or None when none does.
+
+    ``_SUCCESSORS`` by phase, except that ``stopping`` and ``stopped`` hand over to
+    ``gateway_exited`` while the watchdog is ending the Gateway (``_watchdog_tripped``):
+    that stop was not requested, and ``gateway_stopped`` is not active then.
+
+    Args:
+        gateway: The snapshot whose phase is read.
+    """
+    successor = _SUCCESSORS.get(gateway.phase) if gateway.phase is not None else None
+    if successor is AlertClass.GATEWAY_STOPPED and _watchdog_tripped(gateway):
+        return AlertClass.GATEWAY_EXITED
+    return successor
 
 
 def skew_exceeds(skew_s: float, limit_s: float) -> bool:
@@ -208,8 +297,9 @@ class RuleEngine:
         phase = gateway.phase
         if phase == Phase.TWOFA_PENDING:
             return Evaluation(_ACTIVE, "gateway phase is 2fa-pending")
-        if phase in _SUCCESSORS:
-            return Evaluation(Condition.INACTIVE, superseded_by=_SUCCESSORS[phase])
+        successor = _successor(gateway)
+        if successor is not None:
+            return Evaluation(Condition.INACTIVE, superseded_by=successor)
         if phase not in _BETWEEN_PROMPTS:
             return _INACTIVE
         prompts = [
@@ -237,13 +327,19 @@ class RuleEngine:
     def _gateway_exited(self, gateway: GatewaySnapshot, known: bool, now: datetime) -> Evaluation:
         """Active when the gateway went away without being asked to.
 
-        Two kinds of evidence: the phase ``exited`` (IBC ended on its own), and a boot id
+        Three kinds of evidence: the image's liveness watchdog is ending this boot's Gateway
+        (``api_unresponsive`` of this boot and no later ``shutdown_requested``, ADR 0019;
+        active from the event on, through ``stopping`` and ``exited``, so the trip is one
+        episode of this class), the phase ``exited`` (IBC ended on its own), and a boot id
         that changed although the previous boot never logged ``shutdown_requested`` (the
-        container was killed or crashed and is running again). The second is a point in
-        time, so it is held for ``event_hold_s``. A requested stop is ``gateway_stopped``.
+        container was killed, crashed or exited 75 and is running again). The last is a
+        point in time, so it is held for ``event_hold_s``. A requested stop is
+        ``gateway_stopped``.
         """
         if not known:
             return _UNKNOWN
+        if _watchdog_tripped(gateway):
+            return Evaluation(_ACTIVE, _WATCHDOG_DETAIL)
         if gateway.phase == Phase.EXITED:
             return Evaluation(_ACTIVE, "gateway phase is exited: IBC ended on its own")
         hold = timedelta(seconds=self._config.event_hold_s)
@@ -259,14 +355,31 @@ class RuleEngine:
 
     @staticmethod
     def _gateway_stopped(gateway: GatewaySnapshot, known: bool) -> Evaluation:
-        """Active while the gateway is down because a shutdown was requested."""
+        """Active while the gateway is down because a shutdown was requested.
+
+        Only a requested stop writes ``stopped``. ``stopping`` is written by a requested stop
+        right after ``shutdown_requested`` and by the image's liveness watchdog right before
+        ``api_unresponsive`` (ADR 0019), so in ``stopping`` the event of this boot decides:
+        the watchdog's trip is ``gateway_exited`` (inactive here), a ``shutdown_requested``
+        makes this active, and without either the verdict is unknown. The feed is read
+        before the phase file, so the phase can be one read ahead of its event; an unknown
+        verdict then neither announces a stop nobody requested nor resolves anything. A
+        gateway that writes no event feed has no event to wait for, and its phase decides.
+        """
         if not known:
             return _UNKNOWN
-        if gateway.phase in (Phase.STOPPING, Phase.STOPPED):
-            return Evaluation(
-                _ACTIVE, f"gateway phase is {gateway.phase}: a shutdown was requested"
-            )
-        return _INACTIVE
+        if gateway.phase not in _STOP_PHASES:
+            return _INACTIVE
+        if _watchdog_tripped(gateway):
+            return _INACTIVE
+        requested = (
+            gateway.phase == Phase.STOPPED
+            or not gateway.feeds_seen
+            or _of_this_boot(gateway, "shutdown_requested") is not None
+        )
+        if not requested:
+            return _UNKNOWN
+        return Evaluation(_ACTIVE, f"gateway phase is {gateway.phase}: a shutdown was requested")
 
     def _fresh(self, gateway: GatewaySnapshot, name: str, now: datetime) -> bool:
         """True when event ``name`` happened within the hold time."""
@@ -277,13 +390,16 @@ class RuleEngine:
     def _needs_human(gateway: GatewaySnapshot, known: bool) -> Evaluation:
         """Active while the phase is ``needs-human``; the detail names the cause when known.
 
-        The gateway reaches the phase in three ways, each announced by one event: IBKR rejected
+        The gateway reaches the phase in four ways, each announced by one event: IBKR rejected
         the login in this start (``login_failed_dialog``), the second factor was not approved
-        after the configured number of prompts (``needs_human``), or the gateway did not log
-        in at all because IBKR had rejected the same secret files at an earlier start
-        (``login_rejected_latched``, the gateway's rejected-login latch). The newest of the
-        three names the cause; on a tie the order below decides, so the result is the same on
-        every evaluation. Without any of them the detail is the bare phase.
+        after the configured number of prompts (``needs_human``), the gateway did not log in
+        at all because IBKR had rejected the same secret files at an earlier start
+        (``login_rejected_latched``, the gateway's rejected-login latch), or the gateway's
+        restart budget held the start after too many quick failures (``needs_human`` whose
+        ``data.reason`` is ``restart_budget_exhausted``, ADR 0019; a crash loop, a watchdog
+        that keeps tripping or a failing preflight, never a second factor). The newest of the
+        three events names the cause; on a tie the order below decides, so the result is the
+        same on every evaluation. Without any of them the detail is the bare phase.
         """
         if not known:
             return _UNKNOWN
@@ -306,6 +422,8 @@ class RuleEngine:
             if event is not None and (newest is None or event.ts > newest.ts):
                 newest = event
                 cause = text
+        if newest is not None and newest.data.get("reason") == "restart_budget_exhausted":
+            cause = _budget_cause(newest)
         if cause:
             detail += f": {cause}"
         return Evaluation(_ACTIVE, detail)
@@ -347,8 +465,9 @@ class RuleEngine:
             return _UNKNOWN if gateway.phase == Phase.LOGIN else _INACTIVE
         if pair.open and gateway.phase == Phase.LOGIN:
             return Evaluation(_ACTIVE, "the gateway reports a stalled login")
-        if pair.open and gateway.phase in _SUCCESSORS:
-            return Evaluation(Condition.INACTIVE, superseded_by=_SUCCESSORS[gateway.phase])
+        successor = _successor(gateway)
+        if pair.open and successor is not None:
+            return Evaluation(Condition.INACTIVE, superseded_by=successor)
         if not pair.open and pair.ended_with in _ENDING_SUCCESSORS:
             return Evaluation(Condition.INACTIVE, superseded_by=_ENDING_SUCCESSORS[pair.ended_with])
         return _INACTIVE
