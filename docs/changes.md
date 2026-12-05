@@ -5,6 +5,30 @@ Next step.
 
 ## Change History
 
+### 2026-12-05 — The publish build gets the build stamps (label and stamp check)
+
+- **What changed:** `publish.yml`'s "Resolve build variables" step hands every variable
+  `scripts/bake-env.sh` exports to the later steps, the names read from the script's own
+  output, instead of a list written out by hand; it also keeps `bake-env.sh`'s exit status.
+  `tests/bats/ci/workflows.bats` runs the step's real script in a sandbox and requires each
+  exported variable, with its value, in `GITHUB_ENV`.
+- **Result:** the new test failed on the old step ("not handed on: STABLE_BUILD_STAMP
+  LATEST_BUILD_STAMP") and passes now; `workflows.bats` and `bake-env.bats` 26/26 in the
+  image's bash, actionlint 1.7.12 clean. The next publish or rebuild carries the label; images
+  already published keep their empty one.
+- **What did NOT work / root cause:** the published stable 10.50.1j image (built 2026-12-04
+  from `b1889fb`) has `com.rocketedge.brokersre.ibkr.build_stamp` empty, while a local
+  `scripts/build-image.sh` build of the same pin has `(.1j) 20261203 16:02:18` (seen
+  2026-12-05 during the paper qualification). The stamps were added to `bake-env.sh` and
+  `docker-bake.hcl` with a test of both, but `publish.yml` evaluates `bake-env.sh` in one step
+  and builds in another, through `GITHUB_ENV`, and its hand-written list of names was not
+  extended. So the push step's bake passed an empty `IB_GATEWAY_BUILD_STAMP`, and the
+  Dockerfile's post-install stamp check printed "build stamp not checked" and went on. The
+  installer was still verified by its pinned SHA-256, so the published bytes were the pinned
+  ones; the stamp check is the second line of that defence.
+- **Next step:** read the label of the next published image
+  (`docker inspect --format '{{ index .Config.Labels "com.rocketedge.brokersre.ibkr.build_stamp" }}'`).
+
 ### 2026-12-05 — Review of bounded self-healing: failures in a row, a safer trip, a stop that ends IBC's loop
 
 - **What changed:** an independent review of the branch found one critical, five important

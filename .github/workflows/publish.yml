@@ -180,7 +180,9 @@ jobs:
       - name: Resolve build variables
         id: vars
         run: |
-          eval "$(scripts/bake-env.sh)"
+          # An assignment keeps bake-env.sh's exit status (eval "$(...)" would hide a failure).
+          exports="$(scripts/bake-env.sh)"
+          eval "$exports"
           case "$CHANNEL" in
             stable) version="$STABLE_VERSION" ;;
             latest) version="$LATEST_VERSION" ;;
@@ -191,10 +193,13 @@ jobs:
           echo "REBUILD_SUFFIX=$suffix" >> "$GITHUB_ENV"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v${version}-${CHANNEL}${suffix}" >> "$GITHUB_OUTPUT"
-          # GITHUB_ENV takes NAME=value literally (no shell quoting), so re-export the evaluated values.
-          for v in UBUNTU_DIGEST IBC_VERSION IBC_RELEASE_TAG IBC_SHA256 STABLE_VERSION STABLE_MINOR STABLE_SHA256_X64 STABLE_SHA256_ARM LATEST_VERSION LATEST_MINOR LATEST_SHA256_X64 LATEST_SHA256_ARM SOURCE_REVISION CREATED; do
+          # GITHUB_ENV takes NAME=value literally (no shell quoting), so re-export the evaluated values:
+          # every name bake-env.sh exports, read from its own output. A list written out by hand
+          # lost the build stamps, so published images had an empty build_stamp label and skipped
+          # the Dockerfile's stamp check (tests/bats/ci/workflows.bats runs this step).
+          while read -r v; do
             echo "$v=${!v}" >> "$GITHUB_ENV"
-          done
+          done < <(sed -n -E 's/^export ([A-Z0-9_]+)=.*/\1/p' <<<"$exports")
       - name: Pre-fetch archived installers when IBKR has moved on (optional)
         # Only needed when rebuilding a version IBKR no longer serves at its channel URL. The
         # private archive needs ARCHIVE_READ_TOKEN; without it the Dockerfile uses IBKR's URL.
