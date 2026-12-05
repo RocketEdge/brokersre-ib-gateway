@@ -333,3 +333,39 @@ cron_conditions() {
   run awk '/^  build-test:/ { job = 1; next } /^  [a-z-]+:$/ { job = 0 } job && /::notice/' "${WF}/ci.yml"
   [[ "$output" != *'${{'* ]]
 }
+
+@test "publish.yml hands every variable of bake-env.sh, the build stamps included, to the push step" {
+  # The push step's `docker buildx bake` sees only what "Resolve build variables" wrote to
+  # GITHUB_ENV. A list of names written out by hand lost STABLE_BUILD_STAMP and
+  # LATEST_BUILD_STAMP, so the published 10.50.1j image of 2026-12-04 carried an empty
+  # com.rocketedge.brokersre.ibkr.build_stamp and its build skipped the post-install stamp
+  # check. The step's own script runs here, in a sandbox, against the real versions.json.
+  if ! command -v jq >/dev/null 2>&1; then
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then
+      echo "jq is not installed on the runner"
+      return 1
+    fi
+    skip "needs jq (scripts/bake-env.sh)"
+  fi
+  script="$(step_run "${WF}/publish.yml" 'Resolve build variables')"
+  [[ "${script}" == *'GITHUB_ENV'* ]]
+  : >"${WORK}/env"
+  : >"${WORK}/out"
+  (cd "${ROOT}" && CHANNEL=stable REBUILD=false GITHUB_ENV="${WORK}/env" GITHUB_OUTPUT="${WORK}/out" \
+    bash -euo pipefail -c "${script}")
+  exports="$(cd "${ROOT}" && scripts/bake-env.sh)"
+  eval "${exports}"
+  names="$(sed -n -E 's/^export ([A-Z0-9_]+)=.*/\1/p' <<<"${exports}")"
+  [[ "${names}" == *STABLE_BUILD_STAMP* ]]
+  missing=""
+  for name in ${names}; do
+    if [ "${name}" = CREATED ]; then
+      # The build time: the step's own run of bake-env.sh may be a second earlier.
+      grep -qE '^CREATED=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$' "${WORK}/env" || missing+=" CREATED"
+    elif ! grep -qxF "${name}=${!name}" "${WORK}/env"; then
+      missing+=" ${name}"
+    fi
+  done
+  echo "not handed on:${missing}"
+  [ -z "${missing}" ]
+}
