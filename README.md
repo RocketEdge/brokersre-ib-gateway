@@ -1220,19 +1220,27 @@ pin passed the project's offline CI.
 
 It starts the image in the hardened reference configuration, makes **one** login attempt in
 paper mode with the read-only API, and checks: the phase reaches `logged-in`, the health check
-agrees, the API answers its handshake, the relay opens, the container is still running after
-the login, the events are complete and numbered without a gap, no window was left unhandled,
-and a stop logs out inside the grace period. Exit 0 (QUALIFIED) means that every one of these
-checks passed; a check that could not run, because the container had stopped for example,
-fails the run. The result is written to `qualify-out/result.json`
-(`brokersre.qualification.v1`); it holds no username, password or account id.
+agrees, the API answers its handshake, the relay opens, the Gateway stays logged in after the
+login (the container still runs, the phase still reads `logged-in`, and no `ibc_exited`,
+`needs_human` or `api_unresponsive` event appeared), the events are complete and numbered
+without a gap, no window was left unhandled, and a stop logs out inside the grace period.
+Exit 0 (QUALIFIED) means that every one of these checks passed; a check that could not run,
+because the container had stopped for example, fails the run. A container that stopped is
+reported with Docker's own facts: when it stopped after the login, its exit code, and
+`OOMKilled` when the kernel ended it for lack of memory. The result is written to
+`qualify-out/result.json` (`brokersre.qualification.v1`); it holds no username, password or
+account id.
 
-A qualified run removes its container and both volumes. A run that is not qualified removes
-the container and the settings volume (it holds the Gateway's session token) and keeps the log
-volume `ibgw-qualify-<pid>-logs`: the script prints the command that reads the raw IBC log
-from it, which explains a failure the events only name, and the command that removes it. That
-log can contain the username (never the password or the session token): do not publish it.
-`--keep` keeps the container and both volumes.
+Every run has a name of its own, `ibgw-qualify-<epoch seconds>-<random>`, and refuses to start
+(exit 1, nothing started or removed) when a container or volume of that name exists. A
+qualified run removes its container and both volumes. A run that is not qualified removes the
+container and the settings volume (it holds the Gateway's session token) and keeps the log
+volume `ibgw-qualify-<epoch seconds>-<random>-logs`: the script prints the command that reads
+the raw IBC log from it, which explains a failure the events only name, and the command that
+removes it. The raw logs on that volume (`ibc/ibc.log`, `jts/launcher.log`) can hold the
+username, the full account id (in a window title), the host name and a session id: keep the
+volume private and never paste its logs into an issue. `--keep` keeps the container and both
+volumes.
 
 It never answers a second factor: if IBKR asks for one, it prints that a person must approve
 it and waits. It never retries, so a wrong password costs one failed login. Do not run it with

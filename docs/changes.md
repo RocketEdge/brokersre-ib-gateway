@@ -5,6 +5,55 @@ Next step.
 
 ## Change History
 
+### 2026-12-05 — Review of the qualification fix: a held container is not "up", Docker's stop facts, one name per run
+
+- **What changed:** five findings of an independent review of the entry below, each fixed
+  test-first. (1) `stays_up` passes only when, at the end of the settle wait, the container
+  runs, its phase still reads `logged-in`, and the copied events hold none of `ibc_exited`,
+  `needs_human` and `api_unresponsive` (the last comes with ADR 0019's liveness watchdog);
+  otherwise it fails with what it found, for example "phase needs-human; event ibc_exited:
+  ...". (2) The offline container suite reads the kept volume's name from the script's
+  `kept for diagnosis:` line and checks and removes only that run's container and volumes; a
+  decoy volume of an "earlier run" must survive. (3) The container and volumes are named
+  `ibgw-qualify-<epoch seconds>-<8 hex digits>` instead of `ibgw-qualify-<pid>`, and the script
+  exits 1, before it sets its cleanup trap and before any container starts, when a container or
+  volume of that name exists. (4) The warning on the kept log volume names what its raw logs
+  (`ibc/ibc.log`, `jts/launcher.log`) can hold: the username, the full account id (in a window
+  title), the host name and a session id; keep it private, never paste it into an issue. The
+  unverified "never the password or the session token" is gone (script, README, ADR 0014).
+  (5) The health-check loop ends at its first failed try on a stopped container; the health
+  check, the handshake and the relay check on a stopped container say so (`not run: the
+  container stopped`) without a reason of their own; a stopped container's `stays_up` gives
+  Docker's `.State.FinishedAt` minus the `ts` of `login_completed` (both UTC, one kernel's
+  clock), the exit code and `OOMKilled` (also in the reason of an exit before the login).
+- **Result:** `tests/bats/ci/qualify-paper.bats` has 24 tests (13 before), about 45 s. On the
+  script before this change, 15 fail: the 11 new tests and the four whose expectations
+  changed (the good login's `stays_up` text, the run-1 replay's stop time and its 25 s settle
+  wait that must end at the stop, the OOM detail, the warning text); the other nine pin what
+  must not change. Sixteen mutations of the new script each fail at least one test; the first
+  round left one survivor (the settle wait ignoring a stopped container: with Docker's stop
+  time nothing showed the wasted wait), so the run-1 replay now also bounds the run's time.
+  The whole `tests/bats/ci` suite: 471 passed, 8 skipped (460 before). The offline container
+  suite's qualification section with a decoy volume: two failures on the old cleanup (the
+  check found two volumes; the decoy was removed), all nine checks pass on the new one; the
+  whole suite has 90 passes and one failure unrelated to this change (`build labels`: the
+  image under test has an empty build-stamp label). `unknown_windows` on a stopped container
+  also uses Docker's stop time.
+- **What did NOT work / root cause:** (1) the fix equated "the container runs" with "the
+  Gateway is logged in", but the entrypoint holds a container in phase `needs-human` after IBC
+  ended (the review's reproduction: `login_completed`, `relay_opened`, `ibc_exited`,
+  `needs_human`, container running, printed QUALIFIED). (2) The suite judged and cleaned by
+  listing every `ibgw-qualify-*` volume, so an operator's earlier evidence failed the check and
+  was then removed. (3) `$$` is not unique: Git Bash's process ids are small counters, so a later
+  run could mount an earlier run's kept log volume and, on its own cleanup, remove it. (4) The
+  warning was written from what the redacted fixture shows, not from the raw log: the fixture's
+  header says that host name and session id were dropped and the account id replaced. (5) The
+  loop that waits for the health check had no exit for a stopped container, so a stop right
+  after the login was reported about 60 s late, first as an unhealthy Gateway; and the time in
+  `stays_up` was when the script looked, not when the container ended.
+- **Next step:** unchanged from the entry below. When ADR 0019 lands, an IBC end that nobody
+  asked for makes the container exit 75, which `stays_up` reports with that exit code.
+
 ### 2026-12-05 — The qualification's verdict comes from its required checks; a failed run keeps its log
 
 - **What changed:** `scripts/qualify-paper.sh` decides from the checks it recorded: QUALIFIED
