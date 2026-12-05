@@ -5,6 +5,61 @@ Next step.
 
 ## Change History
 
+### 2026-12-05 — A competing session that IBC answers by keeping this session no longer closes the API relay; the known-window list is for frames
+
+- **What changed:**
+  - The classifier splits each row of `ibc-patterns.tsv` on single tabs. It read rows with
+    `IFS=$'\t'`, which merges two tabs, so the documented empty phase ("no phase change") had
+    never worked: the level moved into the phase column.
+  - IBC's scenario 5 (this gateway is logged in, keeps its session and tells the other one to
+    exit; the image's `ExistingSessionDetectedAction=primary`) has its own row first: the event
+    `existing_session`, level warn, no phase change. The other five scenarios still set
+    `existing-session`.
+  - `ibc_version` matches `IBC: version: [0-9]`. The synthetic fixture said `IBC: version 3.24.2`,
+    which no real log does; it now has IBC's real form.
+  - `known-windows.txt`: the generic Gateway titles, the start-up titles and `** no title **` are
+    `frame:` lines. The configuration dialog and the Security Code Card prompt are no longer
+    listed. `Shutdown progress` stays for both kinds.
+  - Sidecar 0.3.1: the `existing_session` alert also fires for 15 minutes after the event, so
+    scenario 5 still reaches the operator although the phase stays `logged-in`. The unused
+    `_phase_is` helper is gone.
+  - Docs: `log-contract.md` gains a dated correction, and its `existing_session`, `ibc_version`,
+    `relogin_required` and phase rows are updated. L01 counts twelve rows. L09 records the two
+    phase decisions that rest on IBC's source; L10 records the frame-only list, the silent
+    re-shown dialog and the sidecar's silence about `unknown_window` while logged in. The
+    sidecar README is updated, and so are both agent contracts.
+- **Result:**
+  - New tests, each watched to fail first:
+    - scenario 5 from `logged-in` keeps `logged-in`; the other five set `existing-session`;
+    - a row with an empty phase changes no phase and keeps its level;
+    - echoed Gateway text beginning `version` is no new IBC;
+    - dialogs under generic Gateway titles, the configuration dialog and the code card prompt
+      are reported when they stay open;
+    - the sidecar alerts on a fresh `existing_session` while the phase is `logged-in`.
+  - The re-login test now uses a grace period, so it shows that an answered dialog is not
+    reported and an unanswered one is.
+  - Without a grace period the real paper login now reports five answered dialogs and the daily
+    restart two; with the default grace none, as before.
+  - `classify.bats`, `login-latch.bats` and `screenshot.bats`: 120/120. Sidecar: ruff, black and
+    mypy clean, pytest 1037 passed.
+- **What did not work / what was learned:**
+  - The second review of the branch found the relay bug (R1), after the first review and my own
+    tests had passed scenario 5. The tests checked the event and never the phase it leaves.
+    IBC chooses scenario 5 only in its state `LOGGED_IN` and then changes no state, so the phase
+    `existing-session` could only be left by the next login: the relay stayed closed on a working
+    session.
+  - The root cause was older than the branch. The title-based row did the same, and the table
+    format promised an empty phase that the parser could not read. A table format that no row
+    exercises is untested; the new parser test pins it.
+  - Making scenario 5 change no phase would have silenced the sidecar's phase-only alert, so the
+    alert reads the event too.
+  - Reading `GatewayDialogHandler` showed that IBC echoes Gateway label text after the `IBC:` prefix, so a
+    row anchored on one word of IBC's text can match Gateway text.
+- **Next step:** re-vendor the merged table into the agent (`RocketEdge/brokersre`), and publish
+  sidecar 0.3.1 through `sidecar-publish.yml` on merge. A real log of a competing session against
+  a logged-in paper gateway would confirm scenario 5 and the re-login's return to `logged-in`
+  (L09).
+
 ### 2026-12-05 — Windows IBC handles are classified from IBC's own lines; the known-window list holds only windows that may stay open
 
 - **What changed:**

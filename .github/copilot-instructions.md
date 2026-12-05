@@ -247,6 +247,14 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   first handler that recognises it (`TwsListener`, order in `IbcTws.java`); read the handler's
   `recogniseWindow` (dialog or frame, extra conditions) and `ibc.config.ini.tmpl` (does IBC act
   or leave the window open?) before listing a title.
+- `ibc-patterns.tsv` columns are single tabs and may be empty (an empty phase changes no
+  phase); the classifier splits each row on tabs itself, because `read` with `IFS=$'\t'` merges
+  two tabs and shifts the level into the phase. IBC echoes the label text of a dialog whose
+  title contains `Gateway` right after the `IBC:` prefix (`GatewayDialogHandler`): anchor a row on IBC's
+  own text beyond its first word (`IBC: version: [0-9]`). A phase other than `logged-in`
+  closes the API relay (`start-socat.sh`), and IBC logs `Login has completed` only when its
+  login state changes, so a line after which the session goes on working (IBC's scenario 5)
+  must change no phase.
 - `tests/container/run.sh` needs ~4 minutes: the IBC smoke test waits for the Gateway JVM.
 - JVM options: `ibcstart.sh` drops every `-D` line of `ibgateway.vmoptions` and clears
   `JAVA_TOOL_OPTIONS`; only `_JAVA_OPTIONS` reaches the Gateway JVM (`java-env.sh`). Check what
@@ -547,7 +555,9 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   IBC answers at once closes within it and is never reported, so listing it only hides a
   failure to answer it (review of 2026-12-05), and a window left for a person must be
   reported. Never put a title that says nothing about the content (`Warning`) on it; a list
-  line that starts with `frame:` applies to frames only, any other line to both kinds. A test of
+  line that starts with `frame:` applies to frames only, any other line to both kinds. Write a
+  new line as `frame:` unless a dialog of that title is known to stay open (only `Shutdown
+  progress` is; every dialog under a generic title in the real logs closed within a second). A test of
   the list sets `UNKNOWN_WINDOW_GRACE_S=0`. A test of the grace period keeps the pipe open
   past it (`{ printf ...; sleep N; } | classify-ibc-log.sh`): when the input ends every wait
   ends, and a test that replays a file passes whatever the classifier does with a window.
@@ -599,7 +609,7 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   state is saved again after the shutdown flush (`Notifier.save_on_stop`; compose gives
   the sidecar `stop_grace_period: 20s`). A `resolved` is sent once and not tracked: a
   stop or kill while it is queued, or every attempt failing, loses it (L34, planned for a
-  release after 0.3.0). A change to the ladder state bumps `notifier-state.vN` and keeps reading the
+  release after 0.3.1). A change to the ladder state bumps `notifier-state.vN` and keeps reading the
   previous version.
 - Sidecar `clock_skew`: IBKR's time request is whole seconds and IBKR documents neither
   truncation nor rounding. `skew_exceeds` counts a reading only when it is beyond the limit

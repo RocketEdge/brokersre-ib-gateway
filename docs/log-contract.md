@@ -54,7 +54,29 @@ phase, path or meaning changed):
   person: a *dialog* or *frame* left open with the title `Login Error`, `Re-login is required`,
   `Existing session detected`, `Tip of the Day`, `Cryptocurrency order confirmation`, `Order
   Preview`, `NSE Compliance`, `Password Notice`, `Trades`, a frame titled `Unrecognized Username
-  or Password`, and a dialog titled `Login` or `New Login` are now reported as `unknown_window`.
+  or Password`, and a dialog titled `Login` or `New Login` are now reported as `unknown_window`;
+- the list's lines are for frames, except `Shutdown progress`, the one dialog known to stay open:
+  a *dialog* left open under a Gateway title (`IBKR Gateway`, any title ending in `Gateway`,
+  `IBKR Trader Workstation`), without a title, or with a start-up title (`Connecting to
+  server ...`) is now reported, and so is the configuration dialog (`... Trader Workstation
+  Configuration ...`) and a `Security Code Card Authentication` window of either kind. Every
+  such dialog in the real logs closed within the second it opened. IBC passes a dialog whose
+  title contains `Gateway` to a handler that leaves it for a person unless it reports a failed
+  connection to the server.
+
+**Corrected on 2026-12-05 without a new version** (no key, event name, level, phase token or
+path changed; the phase file now says what its table below defines):
+
+- `existing_session` no longer changes the phase when IBC keeps this gateway's logged-in
+  session and tells the other session to exit (`(scenario 5)`, the image's
+  `ExistingSessionDetectedAction=primary` while logged in). The phase stays `logged-in`, so the
+  API relay stays open; before, it showed `existing-session` and the relay stayed closed until
+  the next login, because IBC's login state does not change there and IBC logs no `Login has
+  completed`. A reader that alerted on the phase also needs the event for this case (the
+  sidecar does from 0.3.1);
+- `ibc_version` requires IBC's own `IBC: version: <number>`. IBC echoes the label text of a
+  dialog whose title contains `Gateway` right after the `IBC:` prefix, and a text beginning with `version`
+  counted as a new IBC: the phase became `login` and every wait for a window ended.
 
 ## Events: one JSON object per line, on stdout and in `events/events.jsonl`
 
@@ -147,11 +169,11 @@ can shape is echoed. The events carry no password and no username.
 | `login_completed` | info | `logged-in` | `IBC: Login has completed` at the end of the line (IBC's stop message `Login has completed: exiting via ...` is not a login) | real log, 10.50.1g (2026-11-15 UTC) |
 | `login_failed` | error | `login` | `IBC: Login failed` | IBC source |
 | `login_failed_dialog` | error | `needs-human` | `detected dialog entitled: <title containing Unrecognized Username or Password>; event=Opened` | real log, 10.50.1g (undecorated title) |
-| `existing_session` | warn | `existing-session` | `IBC: <message> (scenario N)`, N from 1 to 6: the line IBC logs for each `Existing session detected` dialog it recognises, saying how it answers (1: it leaves the choice to a person, `ExistingSessionDetectedAction=manual`); the dialog's own reports are no event | IBC source |
-| `relogin_required` | warn | `login` | `IBC: Re-login to session` (the whole message), which IBC logs once for each `Re-login is required` dialog it recognises, before it clicks `Re-login`; the dialog's own reports are no event | IBC source |
+| `existing_session` | warn | `existing-session`; none for scenario 5 | `IBC: <message> (scenario N)`, N from 1 to 6: the line IBC logs for each `Existing session detected` dialog it recognises, saying how it answers (1: it leaves the choice to a person, `ExistingSessionDetectedAction=manual`; 5: this gateway is logged in and keeps its session, so the phase stays `logged-in`); the dialog's own reports are no event | IBC source |
+| `relogin_required` | warn | `login` | `IBC: Re-login to session` (the whole message), which IBC logs once for each `Re-login is required` dialog it recognises, before it clicks `Re-login`; the dialog's own reports are no event. The phase returns to `logged-in` with IBC's next `Login has completed`, which IBC's source implies after a re-login and no real log has shown yet ([limitations](limitations.md), L09) | IBC source |
 | `daily_restart` | info | `restarting` | `autorestart file found at <path>: authentication will not be required`, a line of IBC's start script without timestamp or `IBC:` prefix | real log, 10.50.1j (2026-12-05 UTC) |
 | `login_dialog` | info | `login` | `IBC: Login dialog WINDOW_OPENED` | real log, 10.50.1g |
-| `ibc_version` | info | `login` | `IBC: version` | real log, 10.50.1g |
+| `ibc_version` | info | `login` | `IBC: version: <number>` (Gateway text that IBC echoes after the `IBC:` prefix and that begins with `version` is no new IBC) | real log, 10.50.1g |
 | `unknown_window` | warn | (none) | a window whose title is in neither this table nor `known-windows.txt` has stayed open for `UNKNOWN_WINDOW_GRACE_S` seconds (default 10; `0`: reported the moment it opens). What ends the wait without an event: IBC reports the window closed (of several waiting windows with one title, the newest counts as the one that closed), a new IBC starts (its `version` line: the Gateway process was replaced), or IBC's output ends. A frame whose title ends with an ellipsis is a start-up step, never unknown | real: the paper-account `Warning` that IBC accepts after every paper login is gone after 0.3 s and is not reported (`tests/fixtures/ibc-real-paper-login.log`); the frame `<account id> Exit Session Setting` that the Gateway shows for about 4.5 minutes before its daily restart is a known window (`tests/fixtures/ibc-real-paper-daily-restart.log`), its `Restart in progress` dialog deliberately is not. The list holds only windows that may stay open past the grace period with nobody having to act (2026-12-05): a window IBC answers at once is never listed, so one IBC failed to answer is reported |
 | `needs_human` | error | `needs-human` | more than `TWOFA_MAX_PROMPTS` second-factor prompts without a login (off by default) | IBC source |
 
@@ -170,8 +192,10 @@ the trading mode (`<account id> Exit Session Setting (Simulated Trading)`, real 
 (`twofa_initiated`, `existing_session`, `relogin_required`), never from its title. The two rows
 that still read a title (`twofa_dialog`, and `login_failed_dialog` for the Gateway's own dialog,
 which no IBC handler touches) match their text anywhere in it, with regard to case. A window that
-no row classifies and that is still open after the grace period is reported (`unknown_window`),
-whatever its title says.
+no row classifies, whose title is not on the list of windows that may stay open
+(`known-windows.txt`, whose lines are for frames unless a dialog of the title is known to stay
+open) and that is still open after the grace period is reported (`unknown_window`), however its
+title is decorated or cased.
 `twofa_dialog` may never appear with Gateway 10.16 and later: according to IBC's source the
 login frame itself turns into the prompt there and only `twofa_initiated` is logged. Count
 prompts by `twofa_initiated`.
@@ -225,7 +249,7 @@ late line of IBC's output still becomes an event but no longer moves the phase.
 | `2fa-pending` | IBKR waits for a second factor; a person must approve it |
 | `logged-in` | login completed; the API is expected to be usable |
 | `restarting` | daily restart in progress |
-| `existing-session` | another session of the same username exists |
+| `existing-session` | another session of the same username exists, and this gateway is not logged in or gives its session up; a gateway that keeps its logged-in session (IBC's scenario 5) stays `logged-in` and reports only the event `existing_session` |
 | `needs-human` | nothing will change until a person acts: IBKR rejected the login (in this start, or in an earlier one with the same secret files: `login_rejected_latched`), the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts, or the restart budget is exhausted (`needs_human` with `data.reason` `restart_budget_exhausted`). The container stays up and unhealthy; it does not exit, so a restart policy cannot start another login |
 | `stopping`, `stopped` | graceful shutdown; `stopping` also while the liveness watchdog ends a hung Gateway |
 | `exited` | IBC exited on its own, or the watchdog ended it; the container exits 75 |
