@@ -981,6 +981,22 @@ ANSWERED_AT_ONCE=(
   [ "$(cat "${LOG_DIR}/state/phase")" == "needs-human" ]
 }
 
+@test "the implicit prompt cap holds across IBC relaunches until the start's first completed login" {
+  # Verification of the F1 round (mutant m5): IBC's script starts IBC again within the same
+  # start (a new `IBC: version:` line, the event ibc_version), and the prompts go on. A relaunch
+  # is no completed login, so the implicit cap still counts every prompt.
+  local prompt='IBC: Second Factor Authentication initiated' version='IBC: version: 3.24.2-rocketedge.2'
+  unset TWOFA_MAX_PROMPTS
+  export BROKERSRE_FIRST_LOGIN_PROMPT_CAP=3 IBC_CMD=/bin/true
+  run classify \
+    "2026-12-13 06:00:00:000 ${version}" "2026-12-13 06:00:10:000 ${prompt}" \
+    "2026-12-13 06:04:00:000 ${version}" "2026-12-13 06:04:10:000 ${prompt}" \
+    "2026-12-13 06:08:00:000 ${version}" "2026-12-13 06:08:10:000 ${prompt}" \
+    "2026-12-13 06:12:00:000 ${version}" "2026-12-13 06:12:10:000 ${prompt}"
+  [ "$output" == $'ibc_version\ntwofa_initiated\nibc_version\ntwofa_initiated\nibc_version\ntwofa_initiated\nibc_version\ntwofa_initiated\nneeds_human' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "needs-human" ]
+}
+
 @test "a TWOFA_MAX_PROMPTS that sets a cap applies before and after a completed login, whatever the implicit cap" {
   local prompt='IBC: Second Factor Authentication initiated'
   export BROKERSRE_FIRST_LOGIN_PROMPT_CAP=3 IBC_CMD=/bin/true
