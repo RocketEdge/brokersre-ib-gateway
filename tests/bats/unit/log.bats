@@ -19,6 +19,21 @@ teardown() {
 
 emit() { bash -c "source '${BROKERSRE_LIB}/log.sh'; log_event \"\$@\"" _ "$@"; }
 
+# emit_limited KIB ARGS...: emit under a file size limit of KIB KiB. A write that crosses the limit
+# is cut short and the next one fails (SIGXFSZ ignored), as on a volume that has no free block.
+emit_limited() {
+  local kib="$1"
+  shift
+  bash -c "trap '' XFSZ; ulimit -f ${kib}; source '${BROKERSRE_LIB}/log.sh'; log_event \"\$@\"" _ "$@"
+}
+
+# emit_stderr ARGS...: emit and print only what the writer put on stderr.
+# shellcheck disable=SC2069 # stderr to the caller, stdout discarded: the order is intended
+emit_stderr() { bash -c "source '${BROKERSRE_LIB}/log.sh'; log_event \"\$@\"" _ "$@" 2>&1 >/dev/null; }
+
+# file_seqs: the seq of every line of events.jsonl that is a JSON object, in file order.
+file_seqs() { jq -R -r 'fromjson? | .seq // empty' "${LOG_DIR}/events/events.jsonl" | tr '\n' ' '; }
+
 @test "an event keeps the five v1 keys and gains boot_id and seq" {
   run emit entrypoint info container_start "hello world"
   [ "$status" -eq 0 ]
@@ -168,10 +183,166 @@ emit() { bash -c "source '${BROKERSRE_LIB}/log.sh'; log_event \"\$@\"" _ "$@"; }
   export LOG_MAX_BYTES=400 LOG_KEEP=2
   for i in $(seq 1 6); do emit entrypoint info "event_${i}" "padding-padding-padding" >/dev/null; done
   last="$(tail -1 "${LOG_DIR}/events/events.jsonl" | jq -r .seq)"
+  # The failed append's `>>` has already created the new file: it is there and empty.
   mv "${LOG_DIR}/events/events.jsonl" "${LOG_DIR}/events/events.jsonl.1"
+  : >"${LOG_DIR}/events/events.jsonl"
   rm -f "${LOG_DIR}/events/.seq"
   emit entrypoint info next "x" >/dev/null
   [ "$(tail -1 "${LOG_DIR}/events/events.jsonl" | jq -r .seq)" == "$((last + 1))" ]
+  # And when the new file is missing altogether.
+  mv "${LOG_DIR}/events/events.jsonl" "${LOG_DIR}/events/events.jsonl.1"
+  rm -f "${LOG_DIR}/events/.seq"
+  emit entrypoint info after_next "x" >/dev/null
+  [ "$(tail -1 "${LOG_DIR}/events/events.jsonl" | jq -r .seq)" == "$((last + 2))" ]
+}
+
+# A full volume: an append that needs a block it cannot get is cut short, and the temporary
+# counter file (a new file) cannot be written either, so the counter falls behind the file
+# (review of brokersre-ib-gateway PR #73, finding 1, reproduced on a 64 KiB tmpfs).
+@test "an append cut short while the counter cannot be written never makes a later event reuse a seq" {
+  local events="${LOG_DIR}/events/events.jsonl" printed="" size line_len limit_kib pad after_1
+  printed+="$(emit entrypoint info event_1 "x" | jq -r .seq) "
+  mkdir "${LOG_DIR}/events/.seq.tmp"
+  for i in 2 3; do printed+="$(emit entrypoint info "event_${i}" "x" | jq -r .seq) "; done
+  # Pad the file to 40 bytes below a KiB boundary; a size limit at the boundary cuts the next
+  # append 40 bytes in.
+  size="$(stat -c %s "${events}")"
+  line_len="$(tail -n 1 "${events}" | wc -c)"
+  limit_kib=$(((size + line_len + 64) / 1024 + 1))
+  pad=$((limit_kib * 1024 - 40 - size - line_len + 1))
+  printed+="$(emit entrypoint info event_4 "$(head -c "${pad}" /dev/zero | tr '\0' x)" | jq -r .seq) "
+  [ "$(stat -c %s "${events}")" -eq $((limit_kib * 1024 - 40)) ]
+  run emit_limited "${limit_kib}" entrypoint info cut "x"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.event == "cut" and (has("seq") | not)' >/dev/null
+  [ "$(stat -c %s "${events}")" -eq $((limit_kib * 1024)) ]
+  after_1="$(emit entrypoint info after_1 "x")"
+  printed+="$(echo "${after_1}" | jq -r .seq) "
+  printed+="$(emit entrypoint info after_2 "x" | jq -r .seq) "
+  [ "${printed}" == "1 2 3 4 5 6 " ]
+  # The cut line never swallows the next event: after_1 is a line of its own, the same line
+  # as on stdout.
+  grep -qFx -- "${after_1}" "${events}"
+  [ "$(file_seqs)" == "1 2 3 4 5 6 " ]
+}
+
+@test "when events.jsonl holds only a cut line after a rotation the sequence continues from the rotated file" {
+  emit entrypoint info event_1 "x" >/dev/null
+  mkdir "${LOG_DIR}/events/.seq.tmp"
+  for i in 2 3 4; do emit entrypoint info "event_${i}" "x" >/dev/null; done
+  mv "${LOG_DIR}/events/events.jsonl" "${LOG_DIR}/events/events.jsonl.1"
+  printf '{"ts":"2026-12-06T00:00:00.000Z","src":"entrypoint"' >"${LOG_DIR}/events/events.jsonl"
+  run emit entrypoint info next "x"
+  echo "$output" | jq -e '.seq == 5' >/dev/null
+  grep -qFx -- "$output" "${LOG_DIR}/events/events.jsonl"
+}
+
+@test "a file that a rotation starts never begins with an empty line, even after a cut line" {
+  export LOG_MAX_BYTES=400 LOG_KEEP=2
+  local events="${LOG_DIR}/events/events.jsonl"
+  for i in 1 2 3; do emit entrypoint info "event_${i}" "x" >/dev/null; done
+  printf '{"ts":"2026-12-06T00:00:00.000Z","src":"entrypoint"' >>"${events}"
+  run emit entrypoint info event_4 "x"
+  echo "$output" | jq -e '.seq == 4' >/dev/null
+  [ "$(cat "${events}")" == "$output" ]
+  # An append that failed after that rotation leaves events.jsonl empty beside a rotated file
+  # that ends with the cut line: the next line still starts the file.
+  : >"${events}"
+  run emit entrypoint info event_5 "x"
+  echo "$output" | jq -e '.seq == 5' >/dev/null
+  [ "$(cat "${events}")" == "$output" ]
+}
+
+# The rename is what keeps the counter when its write fails part-way: a write in place truncates
+# it first (review of PR #73, finding 3).
+@test "a counter write that fails as it starts keeps the previous counter" {
+  emit entrypoint info first "one" >/dev/null
+  # Lose one append, so the counter (2) is ahead of the newest line (1).
+  mv "${LOG_DIR}/events/events.jsonl" "${LOG_DIR}/events/saved"
+  mkdir "${LOG_DIR}/events/events.jsonl"
+  emit entrypoint info lost "two" >/dev/null
+  rmdir "${LOG_DIR}/events/events.jsonl"
+  mv "${LOG_DIR}/events/saved" "${LOG_DIR}/events/events.jsonl"
+  [ "$(cat "${LOG_DIR}/events/.seq")" == "${BOOT_ID} 2" ]
+  emit_limited 0 entrypoint info no_room "three" >/dev/null
+  [ "$(cat "${LOG_DIR}/events/.seq")" == "${BOOT_ID} 2" ]
+  run emit entrypoint info next "four"
+  echo "$output" | jq -e '.seq == 3' >/dev/null
+}
+
+@test "a counter write that fails as it starts leaves no temporary file behind" {
+  emit entrypoint info first "one" >/dev/null
+  emit_limited 0 entrypoint info no_room "two" >/dev/null
+  [ ! -e "${LOG_DIR}/events/.seq.tmp" ]
+}
+
+# With LOG_KEEP=0 a rotation deletes the file, the only other record of the newest seq (review
+# of PR #73, finding 4). keep0_rotation BLOCKED: block the counter at the path BLOCKED (a
+# directory), fill the file to its rotation, fail that rotating append, and check the seqs.
+keep0_rotation() {
+  export LOG_MAX_BYTES=400 LOG_KEEP=0
+  local blocked="$1" printed=""
+  printed+="$(emit entrypoint info event_1 "x" | jq -r .seq) "
+  rm -f "${LOG_DIR}/events/${blocked}"
+  mkdir "${LOG_DIR}/events/${blocked}"
+  for i in 2 3; do printed+="$(emit entrypoint info "event_${i}" "x" | jq -r .seq) "; done
+  # The next event would rotate; its append fails for a reason other than a full volume.
+  run emit_limited 0 entrypoint info rotating "x"
+  echo "$output" | jq -e 'has("seq") | not' >/dev/null
+  printed+="$(emit entrypoint info event_5 "x" | jq -r .seq) "
+  [ "${printed}" == "1 2 3 4 " ]
+  # Once the counter can be written again the file rotates.
+  rm -rf "${LOG_DIR}/events/${blocked}"
+  run emit entrypoint info event_6 "x"
+  echo "$output" | jq -e '.seq == 5' >/dev/null
+  [ "$(file_seqs)" == "5 " ]
+}
+
+@test "with LOG_KEEP=0 the events file is deleted only once the counter holds the newest seq" {
+  keep0_rotation .seq.tmp
+}
+
+# `mv -f` into a counter path that is a directory succeeds by moving the file inside it; only
+# `mv -T` reports that the counter was not written.
+@test "with LOG_KEEP=0 a counter path that is a directory never counts as a written counter" {
+  keep0_rotation .seq
+}
+
+@test "the newline that ends a cut last line counts toward LOG_MAX_BYTES" {
+  local events="${LOG_DIR}/events/events.jsonl" line_len
+  emit entrypoint info event_1 "x" >/dev/null
+  line_len="$(wc -c <"${events}")"
+  printf '{"ts":"2026-12-06T00:00:00.000Z","src":"entrypoint"' >>"${events}"
+  # Room for event_2's line and its newline, not for the newline that ends the cut line first.
+  export LOG_MAX_BYTES=$(($(stat -c %s "${events}") + line_len))
+  emit entrypoint info event_2 "x" >/dev/null
+  [ "$(stat -c %s "${events}")" -le "${LOG_MAX_BYTES}" ]
+}
+
+@test "a newest line damaged by NUL bytes prints nothing on stderr and never swallows the next event" {
+  emit entrypoint info event_1 "x" >/dev/null
+  emit entrypoint info event_2 "x" >/dev/null
+  printf '\0\0\0\0' >>"${LOG_DIR}/events/events.jsonl"
+  [ -z "$(emit_stderr entrypoint info event_3 "x")" ]
+  [ "$(file_seqs)" == "1 2 3 " ]
+}
+
+@test "a counter that cannot be read prints nothing on stderr" {
+  [ "$(id -u)" -ne 0 ] || skip "root reads a file of mode 000"
+  emit entrypoint info event_1 "x" >/dev/null
+  chmod 000 "${LOG_DIR}/events/.seq"
+  [ -z "$(emit_stderr entrypoint info event_2 "x")" ]
+  [ "$(file_seqs)" == "1 2 " ]
+}
+
+@test "a lock file that cannot be opened prints nothing on stderr and the event is still printed" {
+  emit entrypoint info event_1 "x" >/dev/null
+  rm -f "${LOG_DIR}/events/.lock"
+  mkdir "${LOG_DIR}/events/.lock"
+  [ -z "$(emit_stderr entrypoint info event_2 "x")" ]
+  run emit entrypoint info event_3 "x"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.event == "event_3" and (has("seq") | not)' >/dev/null
 }
 
 @test "an event that could not be appended leaves a gap: a gap means a lost event" {

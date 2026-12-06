@@ -7,7 +7,8 @@
 # and it is written twice, as the identical line: to stdout (container logging) and to
 # ${LOG_DIR}/events/events.jsonl (the shared log volume), so a sidecar that mounts only the
 # volume sees exactly what `docker logs` shows. `seq` counts events per `boot_id` across every
-# process of the container without gaps, which lets a reader prove that it lost nothing.
+# process of the container. A gap in events.jsonl means an event that did not reach it; the
+# reverse does not hold (log_event_persist says when an event leaves no gap).
 # Raw IBC and Gateway output never becomes an event; it goes to files under LOG_DIR, so a
 # credential echoed by a dialog cannot leak through an event.
 #
@@ -114,23 +115,35 @@ phase_write() {
 #
 # Contract: returns 0 after the line was written to both places; returns 1 without printing
 # when the lock or the append failed, so the caller can still print the event (without `seq`).
+# Prints nothing on stderr: only JSON reaches the container's output.
 # The lock makes the counter and the file order agree across processes (the entrypoint, the
 # IBC classifier, the sampler and `doctor` all emit events). The timestamp is taken inside the
 # lock, so sequence order is also time order.
-# A seq is never given twice in one boot. The next one follows the larger of the counter file
-# (DIR/.seq, "<boot> <seq>") and the newest complete line of this boot (events.jsonl, or
-# events.jsonl.1 when a rotation's append failed), so a counter that could not be written, or
-# that was lost, emptied or garbled while the container runs, never restarts the count (a
-# repeated seq made a reader replay an older line over a newer one, brokersre-ib-gateway
-# PR #72). The counter is written before the line, by rename (a killed writer never leaves it
-# torn), and a failure to write it is not an error: the line is still appended and printed,
-# the identical line in both places. An append that fails after the counter moved leaves a
-# gap, so a gap in the file means an event that did not reach it (it went to stdout without
-# `seq`).
+# Seq: the next one follows the larger of the counter file (DIR/.seq, "<boot> <seq>") and the
+# newest complete line of this boot among the last 8 lines of events.jsonl, else of
+# events.jsonl.1 (after a rotation whose append failed or was cut short), so a counter that
+# could not be written, or that was lost, emptied or garbled while the container runs, never
+# restarts or repeats the count (a repeated seq made a reader replay an older line over a newer
+# one, brokersre-ib-gateway PR #72). A seq is not given twice in one boot unless, at once, the
+# counter cannot be written and none of those lines is a complete line of this boot (eight
+# appends in a row cut short or damaged, or both files removed). The counter is written
+# before the line, by rename (a write cut short keeps the old counter; one in place would
+# empty it first), and a failure to write it is not an error: the line is still appended and
+# printed, the identical line in both places. With LOG_KEEP=0 a rotation deletes the file, the
+# only other record of the newest seq, so it waits until the counter is written.
+# Gaps: a gap in the file means an event that did not reach it as a line of its own, printed
+# on stdout without `seq` (its append failed or was cut short), or not at all (the writer was
+# killed between the counter and the append). The reverse does not hold: while the counter
+# cannot be written, the next event takes the seq of an event that missed the file, which then
+# leaves no gap; a reader cannot prove from seq alone that it lost nothing.
+# A last line without its newline (an append cut short, a damaged file) never swallows the next
+# event: the next append starts with a newline, so a line-based reader loses only the cut line.
 # Rotation: LOG_MAX_BYTES (default 10485760) and LOG_KEEP (default 3), as for the other logs.
 log_event_persist() {
   local dir="$1" boot="$2" body="$3" file="$1/events.jsonl"
-  local seq_boot="" seq=0 newest="" line max="${LOG_MAX_BYTES:-10485760}" keep="${LOG_KEEP:-3}" size=0 i
+  local seq_boot="" seq=0 newest=0 line lead="" max="${LOG_MAX_BYTES:-10485760}" keep="${LOG_KEEP:-3}" size=0 i
+  local candidate recent_line counter_written=0
+  local -a recent=()
   # The end of a complete line as this function writes it; a partial line does not match. A seq,
   # here and in the counter, is a plain decimal of at most 18 digits (no leading zero): bash
   # reads a leading zero as octal, and 19 digits can overflow its arithmetic.
@@ -139,28 +152,48 @@ log_event_persist() {
   local LC_ALL=C
   [[ "${max}" =~ ^[1-9][0-9]*$ ]] || max=10485760
   [[ "${keep}" =~ ^[0-9]+$ ]] || keep=3
+  # A lock file that cannot be opened (a directory, no permission) makes bash report the failed
+  # redirection on stderr, which is not JSON: try it silently first.
+  { : 9>>"${dir}/.lock"; } 2>/dev/null || return 1
   {
     flock -w 5 9 || return 1
     if [ -f "${dir}/.seq" ]; then { read -r seq_boot seq <"${dir}/.seq"; } 2>/dev/null || true; fi
     if [ "${seq_boot}" != "${boot}" ] || ! [[ "${seq}" =~ ^${seq_re}$ ]]; then seq=0; fi
-    if [ -s "${file}" ]; then
-      newest="$(tail -n 1 "${file}" 2>/dev/null)" || newest=""
-    elif [ -s "${file}.1" ]; then
-      newest="$(tail -n 1 "${file}.1" 2>/dev/null)" || newest=""
-    fi
-    if [[ "${newest}" =~ ${newest_re} ]] && [ "${BASH_REMATCH[1]}" == "${boot}" ] \
-      && ((BASH_REMATCH[2] > seq)); then
-      seq="${BASH_REMATCH[2]}"
-    fi
+    # The newest complete line of this boot among the last lines of events.jsonl, else of
+    # events.jsonl.1. The last line alone is not enough: an append cut short (a full volume)
+    # leaves a partial last line. mapfile, not $(...): a NUL byte in a damaged line makes a
+    # command substitution warn on stderr; mapfile cuts the element at the NUL, silently.
+    for candidate in "${file}" "${file}.1"; do
+      recent=()
+      if [ -f "${candidate}" ]; then mapfile recent < <(tail -n 8 -- "${candidate}" 2>/dev/null); fi
+      # A last line without its newline (cut short or damaged) would swallow the next event:
+      # the next line starts on a line of its own.
+      if [ "${candidate}" == "${file}" ] && ((${#recent[@]} > 0)) && [[ "${recent[-1]}" != *$'\n' ]]; then
+        lead=$'\n'
+      fi
+      for ((i = ${#recent[@]} - 1; i >= 0; i--)); do
+        recent_line="${recent[i]%$'\n'}"
+        if [[ "${recent_line}" =~ ${newest_re} ]] && [ "${BASH_REMATCH[1]}" == "${boot}" ]; then
+          newest="${BASH_REMATCH[2]}"
+          break 2
+        fi
+      done
+    done
+    if ((newest > seq)); then seq="${newest}"; fi
     seq=$((seq + 1))
-    if printf '%s %s\n' "${boot}" "${seq}" 2>/dev/null >"${dir}/.seq.tmp"; then
-      mv -fT "${dir}/.seq.tmp" "${dir}/.seq" 2>/dev/null || rm -f "${dir}/.seq.tmp" 2>/dev/null || true
+    if printf '%s %s\n' "${boot}" "${seq}" 2>/dev/null >"${dir}/.seq.tmp" \
+      && mv -fT "${dir}/.seq.tmp" "${dir}/.seq" 2>/dev/null; then
+      counter_written=1
+    else
+      rm -f "${dir}/.seq.tmp" 2>/dev/null || true
     fi
     line="{\"ts\":\"$(ts_now)\",${body},\"boot_id\":\"${boot}\",\"seq\":${seq}}"
     if [ -f "${file}" ]; then size="$(stat -c %s "${file}" 2>/dev/null || echo 0)"; fi
-    if [ "${size}" -gt 0 ] && [ $((size + ${#line} + 1)) -gt "${max}" ]; then
+    if [ "${size}" -gt 0 ] && [ $((size + ${#lead} + ${#line} + 1)) -gt "${max}" ]; then
       if [ "${keep}" -eq 0 ]; then
-        rm -f "${file}"
+        # The file is then the only other record of the newest seq: delete it only once the
+        # counter holds it.
+        if [ "${counter_written}" -eq 1 ]; then rm -f "${file}"; fi
       else
         rm -f "${file}.${keep}"
         for ((i = keep - 1; i >= 1; i--)); do
@@ -168,12 +201,13 @@ log_event_persist() {
         done
         mv -f "${file}" "${file}.1"
       fi
+      if ! [ -s "${file}" ]; then lead=""; fi
     fi
     # stderr first: redirections apply left to right, and a failing `>>` reports its error
     # before a later 2>/dev/null, which put a line that is not JSON on the container's output.
-    printf '%s\n' "${line}" 2>/dev/null >>"${file}" || return 1
+    printf '%s%s\n' "${lead}" "${line}" 2>/dev/null >>"${file}" || return 1
     printf '%s\n' "${line}"
-  } 9>"${dir}/.lock"
+  } 9>>"${dir}/.lock"
 }
 
 # json_object KEY VALUE [KEY VALUE ...]: print a flat JSON object whose values are strings.

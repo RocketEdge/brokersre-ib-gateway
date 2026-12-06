@@ -5,42 +5,60 @@ Next step.
 
 ## Change History
 
-### 2026-12-06 — An event `seq` is never given twice in one boot
+### 2026-12-06 — An event `seq` is no longer given twice in one boot, and a cut line no longer swallows the next event
 
 - **What changed:** `log_event_persist` (`log.sh`) takes the next `seq` from the larger of the
-  counter file (`events/.seq`) and the newest complete line of this boot in `events.jsonl`
-  (or in `events.jsonl.1` when the file is empty after a rotation), then adds one. The counter
-  is written before the line, through a temporary file and a rename, and a failure to write
-  it is no longer an error: the line is still appended and printed, the same line in both
-  places. A failed append returns 1 as before (the caller prints the event without `seq`)
-  and leaves a gap. The append's stderr is now redirected before `>>`, so a failing append no
-  longer puts bash's error text, which is not JSON, on the container's output. The log
-  contract's `seq` row says what a gap means now and that older images could repeat a `seq`.
-  The comment in `azure/vm/apply-config.sh` says why its reader still never deduplicates by
-  `seq` (a VM can run an older image).
-- **Result:** nine new tests in `tests/bats/unit/log.bats`; the whole unit suite passes in the
-  image (659 tests). A `seq` in the counter or in the newest line counts only as a
-  plain decimal of at most 18 digits (no leading zero, which bash reads as octal; 19 digits
-  can overflow its arithmetic). 13 of 14 mutants are caught, each by the test aimed at it:
-  no newest line, no rotated file, a newest line of any boot, a partial line accepted, the
-  newest line or the counter always winning, the counter written after the append, a
-  failed counter write fatal, a temporary file left behind, the append's stderr redirected
-  after `>>`, a counter or line seq with a leading zero or without a length bound. The
-  survivor writes the counter in place instead of by rename: what the rename guards, a
-  writer killed between truncating the counter and writing it, cannot be timed in a unit
-  test, and the newest line covers a torn counter except where an append had failed too
-  (the gap would close).
-- **What did not work / what was learned:** the writer appended the line, then wrote the
-  counter, and treated a failed counter write as a failed event. So a counter write that kept
-  failing (a full volume) made every later event of the boot repeat the last `seq` that
-  reached the counter, and a counter file lost or emptied while the container ran restarted
-  the count at 1. The reviews of PR #72 (apply-config's 2FA guard) found that a reader
-  deduplicating by `seq`, or by `seq` and `ts`, then skipped a newer prompt; the reader was
-  changed to compare whole lines, and this change fixes the writer. Taking the newest line
-  alone is not enough either: an append that failed after a rotation leaves `events.jsonl`
-  empty, so the rotated file is read then.
+  counter file (`events/.seq`) and the newest complete line of this boot among the last 8
+  lines of `events.jsonl`, else of `events.jsonl.1` (after a rotation whose append failed or
+  was cut short), then adds one. The counter is written before the line, through a temporary
+  file and a rename (`mv -T`), and a failure to write it is no longer an error: the line is
+  still appended and printed, the same line in both places; a temporary file that could not
+  be written or renamed is removed. With `LOG_KEEP=0` a rotation deletes the file, the only
+  other record of the newest `seq`, so it waits until the counter is written. A last line
+  without its newline (an append cut short, a damaged file) gets one before the next line, so
+  a line-based reader loses only the cut line, never the event after it. The writer prints
+  nothing on stderr any more: the append's stderr is redirected before `>>`, the lock file is
+  opened silently once before the locked block, and the newest lines are read with `mapfile`,
+  which cuts at a NUL byte silently where a command substitution warned. The log contract's
+  `seq` row, the schema, the README, ADR 0013 (amendment) and `docs/evidence.md` say what
+  `seq` promises now: not given twice in a boot unless the counter cannot be written and none
+  of those lines is a complete line of the boot; a gap means a lost event, but a lost event
+  can leave no gap. The comment in `azure/vm/apply-config.sh` says why its reader still never
+  deduplicates by `seq` (images up to `cc6c97a` repeat one, and a VM can run such an image).
+- **Result:** 20 new tests in `tests/bats/unit/log.bats` (41 in the file, 21 before; the
+  rotation test covers both a missing and an empty `events.jsonl`). 25 of 25 mutants of the writer are
+  caught, each by the test aimed at it: no newest line, the newest line or the counter always
+  winning, no rotated file, a newest line of any boot, a partial line accepted, the last line
+  only, the window read oldest first, the window read by command substitution, no newline
+  before a cut line, that newline taken from the rotated file or kept after a rotation, the
+  newline not counted toward `LOG_MAX_BYTES`, no counter, a failed counter write fatal, the
+  counter written in place, `mv` without `-T`, the temporary file left behind, `LOG_KEEP=0`
+  rotating without the counter, the append's stderr redirected after `>>`, no silent lock
+  check, the counter read's stderr not redirected, a counter or line `seq` with a leading
+  zero or without a length bound. Before the fix, 7 of the 11 tests its review added failed
+  on the first version of this change (a cut append, a cut line after a rotation, the
+  temporary file, both `LOG_KEEP=0` rotation tests, NUL bytes, the lock file), and 14 of the
+  20 new tests fail on `main`'s writer.
+- **What did not work / what was learned:** `main`'s writer appended the line, then wrote the
+  counter, and treated a failed counter write as a failed event, so a counter write that kept
+  failing made every later event repeat the last `seq` that reached the counter, and a counter
+  lost or emptied while the container ran restarted the count at 1. The reviews of PR #72
+  (apply-config's 2FA guard) found that a reader deduplicating by `seq`, or by `seq` and `ts`,
+  then skipped a newer prompt. The first version of this fix read only the last line, and
+  the review of PR #73 reproduced on a 64 KiB tmpfs what that costs on a full volume: the
+  temporary counter file (a new file, which needs a block) cannot be written while appends
+  that fit the last block still succeed, so the counter falls behind; the append that needs a
+  new block is cut short; the last line is then partial, the counter decides, and later events
+  repeated `seq` 2, 3, 4, on stdout and in the file. `main`'s writer did not repeat there,
+  because its in-place counter rewrite reuses the counter's own block: for that case the
+  first version was a regression. A unit test reproduces the cut append with a file size
+  limit (`ulimit -f`, SIGXFSZ ignored). A last-line-only reader also let the next event glue
+  onto the cut line, which made it invalid JSON for every line-based reader. The first
+  version's claim that the rename could not be unit-tested was wrong: a counter write under
+  `ulimit -f 0` empties a counter written in place and keeps one written by rename.
 - **Next step:** ships with the next image build; the monorepo pins the image through
-  `image-pin.yml` and the operator-run `regression-paper`.
+  `image-pin.yml` and the operator-run `regression-paper`. The monorepo's mirror of the log
+  contract (`docs/log-contract.md`, "without gaps") is corrected there.
 
 ### 2026-12-06 — `apply-config.sh --restart-gateway` reads an open second-factor prompt from the events
 

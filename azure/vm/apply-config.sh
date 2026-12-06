@@ -162,12 +162,12 @@ gateway_active() {
 # then repeats lines instead of losing them. A repeat is the same line again, byte for byte: a
 # line identical to one already taken is skipped, so an older copy can never close a newer
 # prompt, and skipping a true duplicate loses nothing. Never by `seq`: the writer of an image
-# built before the fix of 2026-12-06 (docs/changes.md) starts `seq` at 1 again when its counter
-# file is empty or unreadable, and reuses one for every later line when the counter write fails
-# (log.sh), and a VM can run such an image (pinned by digest), so neither a `seq` at or below
-# the highest taken nor a `seq` and `ts` equal to a taken line's mark a repeat (reviews 4 and 5
-# of brokersre-ib-gateway PR #72: each let a newer prompt go unseen). The current writer never
-# repeats a `seq` within a boot, but this reader must not rely on it while older images run.
+# built from `main` up to cc6c97a starts `seq` at 1 again when its counter file is empty or
+# unreadable, and reuses one for every later line when the counter write fails (log.sh), and a
+# VM can run such an image (pinned by digest), so neither a `seq` at or below the highest taken
+# nor a `seq` and `ts` equal to a taken line's mark a repeat (reviews 4 and 5 of
+# brokersre-ib-gateway PR #72: each let a newer prompt go unseen). The later writer repeats a
+# `seq` only in a corner it documents (docs/log-contract.md), and older images still run.
 # events.jsonl missing beside an events.jsonl.1 is
 # that moment of a rotation, not "no events". A prompt whose `ts` cannot be read counts as
 # fresh. Lines that are not JSON objects (a partial last line) are skipped. jq reads the files

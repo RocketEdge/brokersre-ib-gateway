@@ -96,7 +96,7 @@ Schema: [`schemas/log-event.v2.schema.json`](../schemas/log-event.v2.schema.json
 | `event` | snake_case name (tables below) |
 | `msg` | text for a person. Never a raw IBC or Gateway line, never a credential |
 | `boot_id` | 16 hex characters: one container start. Also in `state/boot_id` |
-| `seq` | 1, 2, 3 … per `boot_id`, across every process of the container; never repeated within a boot, even when the counter file cannot be written or is lost. A gap means an event that did not reach `events.jsonl` (it was printed on stdout without `seq`). Images built before 2026-12-06 could repeat a `seq` after a failed counter write: never deduplicate by `seq` alone |
+| `seq` | 1, 2, 3 … per `boot_id`, across every process of the container. Not given twice in one boot unless, at once, the counter file cannot be written and none of the last 8 lines of `events.jsonl` (else `events.jsonl.1`) is a complete line of the boot. A gap means an event that did not reach `events.jsonl` as a line of its own: printed on stdout without `seq`, or not at all when the writer was killed between counter and append. An event can also miss the file without a gap (while the counter cannot be written, the next event takes its `seq`), so `seq` cannot prove that nothing was lost. Images built from brokersre-ib-gateway `main` up to `cc6c97a` repeat a `seq` when the counter write fails and restart at 1 when the counter is lost or emptied: never deduplicate by `seq` |
 | `data` | optional flat object of strings (see the schema); never a credential, username or full account id |
 
 The two copies are the identical line. The stdout line is never lost: when the volume cannot be

@@ -1051,7 +1051,9 @@ The finer lifecycle lives in `/var/log/ibgateway/state/phase`:
 `boot_id`, `seq`; schema in [schemas/log-event.v2.schema.json](schemas/log-event.v2.schema.json)).
 It goes to stdout and, as the identical line, to `/var/log/ibgateway/events/events.jsonl`, so a
 sidecar that mounts only the log volume sees what `docker logs` shows. `seq` counts the events
-of one container start without gaps: a reader can tell that it lost nothing. Raw IBC output
+of one container start; a gap in the file means an event that did not reach it, but an event
+can also miss the file without a gap, so `seq` alone cannot prove that nothing was lost
+([log contract](docs/log-contract.md)). Raw IBC output
 goes to `/var/log/ibgateway/ibc/ibc.log` and the Gateway's `launcher.log` is mirrored under
 `/var/log/ibgateway/jts/` (its log after the login is encrypted by IBKR and stays in the
 settings directory, [limitations](docs/limitations.md) L03), so a dialog that echoes a
