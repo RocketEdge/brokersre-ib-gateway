@@ -13,7 +13,7 @@
 # or a ping URL in here.
 services:
   sidecar:
-    image: ghcr.io/rocketedge/brokersre-ib-gateway-sidecar:0.3.1
+    image: ghcr.io/rocketedge/brokersre-ib-gateway-sidecar:0.3.2
     restart: unless-stopped
     # Stopping takes up to 13 s (flush 3 s, an interrupted state write 5 s, the final save
     # 5 s); Docker's default of 10 s would kill the final save.
