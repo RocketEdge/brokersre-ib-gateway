@@ -353,11 +353,15 @@ relogin_end() {
 }
 
 @test "an expired session that ends a start quickly is a quick failure like any other unrequested end" {
+  # The starts are 700 s apart (within the 1800 s window) and each one's session_expired end
+  # comes 1 s after it: only that end makes them quick failures. Without it each start would
+  # live until the next one (700 s, above RESTART_BUDGET_MIN_UPTIME_S), and the newest until
+  # now (700 s too), so no streak at all.
   local i
   for i in 1 2 3 4 5; do
-    relogin_end "b00000000000000${i}" $((1000000 + i * 60)) $((1000001 + i * 60))
+    relogin_end "b00000000000000${i}" $((1000000 + i * 700)) $((1000001 + i * 700))
   done
-  export RESTART_BUDGET_NOW=1000400 RESTART_BUDGET_RELOGINS=0
+  export RESTART_BUDGET_NOW=$((1000000 + 6 * 700)) RESTART_BUDGET_RELOGINS=0
   run restart_budget_quick_failures
   [ "${output}" = "5" ]
 }
