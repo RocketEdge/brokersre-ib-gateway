@@ -51,8 +51,8 @@ ts_now() {
 
 # phase_write_now PHASE MODE DIR: the write itself; call it through phase_write only.
 # Returns 0 when written, 3 when MODE held the write back (--unless-ending and the gateway is
-# ending; --only-from=P and the phase is not P), 1 when the file could not be written (the
-# temporary file is removed).
+# ending; --only-from=LIST and the phase is not one of LIST's names), 1 when the file could not
+# be written (the temporary file is removed).
 phase_write_now() {
   local phase="$1" mode="$2" dir="$3" current="" tmp="$3/phase.tmp.${BASHPID}"
   if [ "${mode}" = "--unless-ending" ] && [ -r "${dir}/phase" ]; then
@@ -63,16 +63,24 @@ phase_write_now() {
   fi
   if [[ "${mode}" == --only-from=* ]]; then
     if [ -r "${dir}/phase" ]; then read -r current <"${dir}/phase" || true; fi
-    [ "${current}" = "${mode#--only-from=}" ] || return 3
+    # A comma-separated list; each name is compared whole, and an empty phase never matches.
+    [ -n "${current}" ] || return 3
+    case ",${mode#--only-from=}," in
+      *",${current},"*) ;;
+      *) return 3 ;;
+    esac
   fi
-  if printf '%s\n' "${phase}" >"${tmp}" 2>/dev/null && mv -f "${tmp}" "${dir}/phase" 2>/dev/null; then
+  # The braces put the stderr redirect in force before the file's: bash reports a redirect it
+  # cannot open on the stderr in force when it tries, so "printf >tmp 2>/dev/null" was not quiet.
+  if { printf '%s\n' "${phase}" >"${tmp}"; } 2>/dev/null && mv -f "${tmp}" "${dir}/phase" 2>/dev/null; then
     return 0
   fi
   rm -f "${tmp}" 2>/dev/null
   return 1
 }
 
-# phase_write PHASE [--unless-ending | --only-from=FROM]: publish the gateway's lifecycle phase.
+# phase_write PHASE [--unless-ending | --only-from=FROM[,FROM...]]: publish the gateway's
+# lifecycle phase.
 #
 # The phase file (${LOG_DIR}/state/phase, one token and a newline) has two writers, the
 # entrypoint and the IBC classifier, and readers that act on it: the health check, the relay
@@ -89,7 +97,9 @@ phase_write_now() {
 #   - with --only-from=FROM (the liveness watchdog's mode, ADR 0019) the phase is written only
 #     over the phase FROM: the watchdog moves logged-in to stopping in one step, so a phase IBC
 #     wrote after the watchdog's last look (needs-human, a re-login) is never overwritten and
-#     the trip is abandoned instead;
+#     the trip is abandoned instead. FROM may be a comma-separated list (ADR 0020: an expired
+#     session is ended from logged-in, login or restarting); each name is compared whole, so
+#     `log` never matches `login`, and an empty or missing phase matches none;
 #   - the phase is never lost to the lock: when the lock file cannot be opened, or the lock is
 #     not obtained within 2 s, the write goes ahead without it.
 # Returns 0 when written, 3 when held back by --unless-ending or --only-from, 1 when the file
