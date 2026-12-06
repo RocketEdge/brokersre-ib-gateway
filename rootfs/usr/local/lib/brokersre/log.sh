@@ -152,7 +152,7 @@ phase_write() {
 log_event_persist() {
   local dir="$1" boot="$2" body="$3" file="$1/events.jsonl"
   local seq_boot="" seq=0 newest=0 line lead="" max="${LOG_MAX_BYTES:-10485760}" keep="${LOG_KEEP:-3}" size=0 i
-  local candidate recent_line counter_written=0
+  local candidate recent_line counter_written=0 free
   local -a recent=()
   # The end of a complete line as this function writes it; a partial line does not match. A seq,
   # here and in the counter, is a plain decimal of at most 18 digits (no leading zero): bash
@@ -194,10 +194,14 @@ log_event_persist() {
     if ((newest > seq)); then seq="${newest}"; fi
     seq=$((seq + 1))
     # Whatever a killed writer or anyone else left at the temporary path goes first: a FIFO
-    # there would block the write until something reads it. Under the lock, so no other writer
-    # is between the removal and the rename.
-    rm -f "${dir}/.seq.tmp" 2>/dev/null
-    if printf '%s %s\n' "${boot}" "${seq}" 2>/dev/null >"${dir}/.seq.tmp" \
+    # there would block the write until something reads it, and a symlink would redirect it.
+    # Under the lock, so no other writer is between the removal and the rename. What cannot be
+    # removed (another user's file in a sticky directory, a bind mount) is never opened: the
+    # counter is then not written, as when its write fails. The test before the removal saves
+    # a fork on every event.
+    if [ -e "${dir}/.seq.tmp" ] || [ -L "${dir}/.seq.tmp" ]; then rm -f "${dir}/.seq.tmp" 2>/dev/null; fi
+    if ! [ -e "${dir}/.seq.tmp" ] && ! [ -L "${dir}/.seq.tmp" ] \
+      && printf '%s %s\n' "${boot}" "${seq}" 2>/dev/null >"${dir}/.seq.tmp" \
       && mv -fT "${dir}/.seq.tmp" "${dir}/.seq" 2>/dev/null; then
       counter_written=1
     else
@@ -210,24 +214,29 @@ log_event_persist() {
         # The file is then the only other record of the newest seq: delete it only once the
         # counter holds it.
         if [ "${counter_written}" -eq 1 ]; then rm -f "${file}" 2>/dev/null; fi
-      elif [ -d "${file}.1" ] && ! [ -L "${file}.1" ]; then
-        # A directory at events.jsonl.1 would refuse the last move on every event, and the
-        # steps before it would drop the older generations one event at a time: no step runs,
-        # and the file stays in place, past the cap, until the directory is gone.
-        :
       else
-        # A generation path that cannot be removed or replaced costs the rotation, never the
-        # event, never a generation and never a line on stderr. A step moves a generation only
-        # onto a path that no longer holds a file (it moved up, or a directory takes it in), so a
-        # generation that stays stops the steps below it instead of being overwritten; the last
-        # move runs only once events.jsonl.1 is gone, and takes -T, so that a directory that
-        # appears there meanwhile never swallows the file and its newest seq.
-        rm -f "${file}.${keep}" 2>/dev/null
-        for ((i = keep - 1; i >= 1; i--)); do
-          if [ -f "${file}.${i}" ] && ! [ -f "${file}.$((i + 1))" ]; then
-            mv -f "${file}.${i}" "${file}.$((i + 1))" 2>/dev/null
-          fi
+        # The generations move up only as far as the lowest generation path that holds no
+        # regular file (the oldest is deleted only when every path holds one), top first, and
+        # the first move that fails stops the steps below it: a generation that stays is never
+        # overwritten, and one stuck low (a bind mount: EBUSY) never lets the generations above
+        # it be dropped one event at a time. The last move runs only once events.jsonl.1 is
+        # gone. Every move takes -T: a directory at the destination refuses the move instead of
+        # taking the generation in (the next move into it would replace that copy), and a
+        # symlink there is replaced, never followed. Whatever stops the rotation costs no
+        # event, no generation beyond the oldest that a completed rotation deletes too, and no
+        # line on stderr; the file then stays in place, past the cap.
+        for ((free = 1; free <= keep; free++)); do
+          [ -f "${file}.${free}" ] || break
         done
+        if ((free > keep)); then
+          rm -f "${file}.${keep}" 2>/dev/null
+          free="${keep}"
+        fi
+        if ! [ -f "${file}.${free}" ]; then
+          for ((i = free - 1; i >= 1; i--)); do
+            mv -fT "${file}.${i}" "${file}.$((i + 1))" 2>/dev/null || break
+          done
+        fi
         if ! [ -f "${file}.1" ]; then mv -fT "${file}" "${file}.1" 2>/dev/null; fi
       fi
       if ! [ -s "${file}" ]; then lead=""; fi

@@ -226,7 +226,7 @@
 
 ## Follow-ups from the review of #73 (2026-12-06)
 
-- [ ] A rotation that stops at a generation it cannot move (a directory at `events.jsonl.1`, a generation that
+- [ ] A rotation that stops at a generation it cannot move or remove (a directory at a generation path, a generation that
   cannot be moved, the file bind-mounted on its own) and `LOG_KEEP=0` with a counter that cannot be written leave
   `events/events.jsonl` uncapped, and
   nothing reports it. Design a sign: a `doctor` or sampler check that a log file is larger than `LOG_MAX_BYTES`

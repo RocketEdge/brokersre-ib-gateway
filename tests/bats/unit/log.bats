@@ -2,8 +2,8 @@
 # Unit tests for log.sh (log contract v2): every event goes to stdout AND, as the identical
 # line, to ${LOG_DIR}/events/events.jsonl, so a sidecar that only mounts the log volume sees
 # the same events as `docker logs`. Each line carries the boot id and a sequence number that
-# is monotonic per boot across all processes of the container, so a reader can prove it lost
-# nothing.
+# increases per boot across all processes of the container: a gap in the file means a lost
+# event, but a lost event can leave no gap (docs/log-contract.md, the seq row).
 
 setup() {
   : "${BROKERSRE_LIB:?set BROKERSRE_LIB to rootfs/usr/local/lib/brokersre}"
@@ -387,6 +387,42 @@ keep0_rotation() {
   echo "$output" | jq -e '.event == "event_2" and (has("seq") | not)' >/dev/null
 }
 
+# A directory at a middle generation path took .1 in on every rotation, and each move replaced
+# the copy the previous one had put there (found by the review of the log contract's monorepo
+# mirror, during round 4 of PR #73): a directory at any generation path holds the rotation back.
+@test "a directory at a middle generation path costs no generation" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=3
+  local events="${LOG_DIR}/events/events.jsonl" e
+  emit entrypoint info event_1 "x" >/dev/null
+  printf 'one\n' >"${events}.1"
+  mkdir "${events}.2"
+  printf 'three\n' >"${events}.3"
+  for e in event_2 event_3; do emit entrypoint info "${e}" "x" >/dev/null; done
+  [ "$(cat "${events}.1")" == "one" ]
+  [ "$(cat "${events}.3")" == "three" ]
+  [ -d "${events}.2" ]
+  [ -z "$(ls -A "${events}.2")" ]
+  [ "$(file_seqs)" == "1 2 3 " ]
+}
+
+# A plain move onto a symlink to a directory moves the generation into that directory, outside
+# events/: the shift takes -T, so the symlink itself is replaced.
+@test "a symlink at a middle generation path is replaced, never followed" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=3
+  local events="${LOG_DIR}/events/events.jsonl"
+  mkdir "${LOG_DIR}/elsewhere"
+  emit entrypoint info event_1 "x" >/dev/null
+  printf 'one\n' >"${events}.1"
+  ln -s "${LOG_DIR}/elsewhere" "${events}.2"
+  emit entrypoint info event_2 "x" >/dev/null
+  [ -z "$(ls -A "${LOG_DIR}/elsewhere")" ]
+  [ -f "${events}.2" ]
+  [ ! -L "${events}.2" ]
+  [ "$(cat "${events}.2")" == "one" ]
+  [ "$(jq -r .seq "${events}.1")" == "1" ]
+  [ "$(file_seqs)" == "2 " ]
+}
+
 # Only a real directory at events.jsonl.1 holds the rotation back: a symlink there (to a
 # directory, even outside events/) is replaced by the last move, and the cap holds.
 @test "a symlink at events.jsonl.1 to a directory is replaced and the cap holds" {
@@ -396,18 +432,16 @@ keep0_rotation() {
   emit entrypoint info event_1 "x" >/dev/null
   ln -s "${LOG_DIR}/elsewhere" "${events}.1"
   emit entrypoint info event_2 "x" >/dev/null
-  [ -f "${events}.1" ] && ! [ -L "${events}.1" ]
+  [ -f "${events}.1" ]
+  [ ! -L "${events}.1" ]
   [ "$(jq -r .seq "${events}.1")" == "1" ]
   [ -z "$(ls -A "${LOG_DIR}/elsewhere")" ]
   [ "$(file_seqs)" == "2 " ]
 }
 
-# Directories at the generation paths make the rotation's rm and both of its mv commands fail
-# (review of PR #73, round 2, finding 2): rm of a directory, and mv onto a non-empty directory
-# inside the destination.
-# A generation that a step cannot move stops the steps below it: moving .1 onto a .2 that stayed
-# would overwrite it (review of PR #73, round 4).
-@test "a rotation that cannot remove or move a generation prints nothing on stderr, keeps the event and overwrites no generation" {
+# A directory at the oldest generation path (rm of a directory and a move onto a non-empty
+# directory fail, review of PR #73, round 2, finding 2) holds the rotation back like any other.
+@test "a directory at the oldest generation path prints nothing on stderr and overwrites no generation" {
   export LOG_MAX_BYTES=200 LOG_KEEP=3
   local events="${LOG_DIR}/events/events.jsonl"
   emit entrypoint info event_1 "x" >/dev/null
@@ -420,18 +454,93 @@ keep0_rotation() {
   [ "$(file_seqs)" == "1 2 " ]
 }
 
-# The shift moves .1 into a directory at .2, and that move fails when the directory already
-# holds a non-empty events.jsonl.1: the last move must not overwrite the .1 that stayed (review
-# of PR #73, round 4, finding 1).
-@test "a generation the shift could not move is never overwritten by the last move" {
+# A step can fail where no directory predicts it (a generation bind-mounted on its own cannot be
+# removed or renamed: EBUSY); stand-in commands show it, as for the LOG_KEEP=0 delete below. A
+# generation that stays stops the steps below it: moving .2 onto a .3 that stayed would
+# overwrite it (review of PR #73, rounds 2 and 4).
+@test "a generation the rotation cannot remove stops the shift, prints nothing on stderr and is never overwritten" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=3
+  local events="${LOG_DIR}/events/events.jsonl" stub="${LOG_DIR}/stub"
+  mkdir "${stub}"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'for a in "$@"; do case "${a}" in */events.jsonl.3) echo "rm: cannot remove ${a}: Device or resource busy" >&2; exit 1 ;; esac; done' \
+    'exec /bin/rm "$@"' >"${stub}/rm"
+  chmod +x "${stub}/rm"
+  emit entrypoint info event_1 "x" >/dev/null
+  printf 'three\n' >"${events}.3"
+  printf 'two\n' >"${events}.2"
+  printf 'one\n' >"${events}.1"
+  [ -z "$(PATH="${stub}:${PATH}" emit_stderr entrypoint info event_2 "x")" ]
+  [ "$(cat "${events}.3")" == "three" ]
+  [ "$(cat "${events}.2")" == "two" ]
+  [ "$(cat "${events}.1")" == "one" ]
+  [ "$(file_seqs)" == "1 2 " ]
+}
+
+# The shift's move of .2 fails (stand-in mv, matched on the source only): the steps below it
+# stop, so .1 never overwrites the .2 that stayed, and the last move never overwrites the .1
+# that stayed (review of PR #73, round 4, finding 1).
+@test "a generation the shift could not move stops the steps below it, prints nothing on stderr and is never overwritten" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=3
+  local events="${LOG_DIR}/events/events.jsonl" stub="${LOG_DIR}/stub"
+  mkdir "${stub}"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'case "${@: -2:1}" in */events.jsonl.2) echo "mv: cannot move ${@: -2:1}: Device or resource busy" >&2; exit 1 ;; esac' \
+    'exec /bin/mv "$@"' >"${stub}/mv"
+  chmod +x "${stub}/mv"
+  emit entrypoint info event_1 "x" >/dev/null
+  printf 'one\n' >"${events}.1"
+  printf 'two\n' >"${events}.2"
+  [ -z "$(PATH="${stub}:${PATH}" emit_stderr entrypoint info event_2 "x")" ]
+  [ ! -e "${events}.3" ]
+  [ "$(cat "${events}.2")" == "two" ]
+  [ "$(cat "${events}.1")" == "one" ]
+  [ "$(file_seqs)" == "1 2 " ]
+}
+
+# A generation stuck low (a bind mount: EBUSY; a stand-in mv refuses to move .1 here) let each
+# later event's rotation drop the generation above it until none was left (review of PR #73,
+# confirmation of round 4, finding 1): the generations move only up to the lowest free path,
+# so the oldest is dropped once, as a completed rotation would, and nothing after it.
+@test "a generation stuck at a low path costs no generation beyond the oldest, and that once" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=4
+  local events="${LOG_DIR}/events/events.jsonl" stub="${LOG_DIR}/stub" errors="" e
+  mkdir "${stub}"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'case "${@: -2:1}" in */events.jsonl.1) echo "mv: cannot move ${@: -2:1}: Device or resource busy" >&2; exit 1 ;; esac' \
+    'exec /bin/mv "$@"' >"${stub}/mv"
+  chmod +x "${stub}/mv"
+  emit entrypoint info event_1 "x" >/dev/null
+  printf 'one\n' >"${events}.1"
+  printf 'two\n' >"${events}.2"
+  printf 'three\n' >"${events}.3"
+  printf 'four\n' >"${events}.4"
+  for e in event_2 event_3 event_4; do
+    errors+="$(PATH="${stub}:${PATH}" emit_stderr entrypoint info "${e}" "x")"
+  done
+  [ -z "${errors}" ]
+  [ "$(cat "${events}.1")" == "one" ]
+  [ ! -e "${events}.2" ]
+  [ "$(cat "${events}.3")" == "two" ]
+  [ "$(cat "${events}.4")" == "three" ]
+  [ "$(file_seqs)" == "1 2 3 4 " ]
+}
+
+# A path that is neither a regular file nor a directory (here a FIFO) is a free generation path:
+# the move replaces it and the cap holds (review of PR #73, confirmation of round 4, finding 4).
+@test "a FIFO at a generation path is replaced and the cap holds" {
   export LOG_MAX_BYTES=200 LOG_KEEP=3
   local events="${LOG_DIR}/events/events.jsonl"
   emit entrypoint info event_1 "x" >/dev/null
   printf 'one\n' >"${events}.1"
-  mkdir -p "${events}.2/events.jsonl.1/kept"
-  [ -z "$(emit_stderr entrypoint info event_2 "x")" ]
-  [ "$(cat "${events}.1")" == "one" ]
-  [ "$(file_seqs)" == "1 2 " ]
+  mkfifo "${events}.2"
+  run emit_bounded entrypoint info event_2 "x"
+  [ "$status" -eq 0 ]
+  [ -f "${events}.2" ]
+  [ "$(cat "${events}.2")" == "one" ]
+  [ "$(jq -r .seq "${events}.1")" == "1" ]
+  [ ! -e "${events}.3" ]
+  [ "$(file_seqs)" == "2 " ]
 }
 
 # A directory at events.jsonl.1 makes every last move fail, so the file stays over the cap and
@@ -555,6 +664,52 @@ keep0_rotation() {
   [ "$status" -eq 0 ]
   echo "$output" | jq -e '.seq == 2' >/dev/null
   [ "$(cat "${LOG_DIR}/events/.seq")" == "0123456789abcdef 2" ]
+}
+
+# A FIFO the writer cannot remove (another user's, in a sticky world-writable directory; a bind
+# mount) was still opened, and the writer blocked (review of PR #73, confirmation of round 4,
+# finding 2): a stand-in rm refuses it here, since those setups need root.
+@test "a FIFO at the counter's temporary path that cannot be removed never blocks an event" {
+  local stub="${LOG_DIR}/stub"
+  mkdir "${stub}"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'for a in "$@"; do case "${a}" in */.seq.tmp) echo "rm: cannot remove ${a}: Operation not permitted" >&2; exit 1 ;; esac; done' \
+    'exec /bin/rm "$@"' >"${stub}/rm"
+  chmod +x "${stub}/rm"
+  emit entrypoint info event_1 "x" >/dev/null
+  mkfifo "${LOG_DIR}/events/.seq.tmp"
+  PATH="${stub}:${PATH}" run emit_bounded entrypoint info event_2 "x"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.seq == 2' >/dev/null
+  [ "$(cat "${LOG_DIR}/events/.seq")" == "0123456789abcdef 1" ]
+  [ "$(file_seqs)" == "1 2 " ]
+}
+
+# A symlink at the temporary path would redirect the counter write to its target, wherever that
+# is: it is removed first, also when it dangles, and one that cannot be removed is never written
+# through.
+@test "a symlink at the counter's temporary path is removed, never written through" {
+  emit entrypoint info event_1 "x" >/dev/null
+  ln -s "${LOG_DIR}/outside" "${LOG_DIR}/events/.seq.tmp"
+  emit entrypoint info event_2 "x" >/dev/null
+  [ ! -e "${LOG_DIR}/outside" ]
+  [ ! -L "${LOG_DIR}/events/.seq.tmp" ]
+  [ "$(cat "${LOG_DIR}/events/.seq")" == "0123456789abcdef 2" ]
+}
+
+@test "a symlink at the counter's temporary path that cannot be removed is never written through" {
+  local stub="${LOG_DIR}/stub"
+  mkdir "${stub}"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'for a in "$@"; do case "${a}" in */.seq.tmp) echo "rm: cannot remove ${a}: Operation not permitted" >&2; exit 1 ;; esac; done' \
+    'exec /bin/rm "$@"' >"${stub}/rm"
+  chmod +x "${stub}/rm"
+  emit entrypoint info event_1 "x" >/dev/null
+  ln -s "${LOG_DIR}/outside" "${LOG_DIR}/events/.seq.tmp"
+  [ -z "$(PATH="${stub}:${PATH}" emit_stderr entrypoint info event_2 "x")" ]
+  [ ! -e "${LOG_DIR}/outside" ]
+  [ "$(cat "${LOG_DIR}/events/.seq")" == "0123456789abcdef 1" ]
+  [ "$(file_seqs)" == "1 2 " ]
 }
 
 @test "a counter temporary path that is a directory prints nothing on stderr" {

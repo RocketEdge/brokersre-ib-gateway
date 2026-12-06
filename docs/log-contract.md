@@ -106,7 +106,9 @@ written, the event is printed without `seq` (and without `boot_id` when none is 
 path on the writer's way that is not a regular file (a FIFO, for one) counts as not writable and
 is never opened, so it never blocks an event: at `events/.lock` or `state/boot_id` the event is
 printed without `seq`; at `events/events.jsonl` it is printed without `seq` and leaves a gap, as
-a failed append does; one at the counter's temporary path is removed. A reader must ignore keys
+a failed append does; one at the counter's temporary path (or a symlink there) is removed, and
+one that cannot be removed costs the counter write, not the event, as a failed counter write
+does. A reader must ignore keys
 and events it does not know.
 
 ### Events of the entrypoint and its helpers
@@ -298,11 +300,14 @@ Every `*.jsonl` and `*.log` file above is size-capped: before a line would take 
 `LOG_KEEP=0` the rotation deletes `events/events.jsonl`, the only record of the newest `seq`
 besides the counter file, so it waits until the counter is written; while the counter cannot be
 written (on a full volume, for one) that file is neither capped nor deleted. Likewise, a rotation
-never deletes or overwrites a generation it could not move: it stops at the first one that stays
-and leaves `events/events.jsonl` in place, so it grows past `LOG_MAX_BYTES`. A directory left at
-`events.jsonl.1` stops it before any step, so no older generation is dropped either; a
-generation that cannot be moved, or the file bind-mounted on its own, stop it later. Nothing
-reports that yet. Rotation happens between
+never overwrites a generation it could not move: the generations of `events/events.jsonl` move
+up only as far as the lowest generation path that holds no regular file (the oldest is deleted
+only when every path holds one), and the first move that fails stops the moves below it. A
+directory left at a generation path, a generation that cannot be moved or (the oldest) removed,
+or the file bind-mounted on its own stop the rotation, and the file stays in place, so it grows
+past `LOG_MAX_BYTES`. A stopped rotation costs at most the oldest generation, once, as a
+completed one would; nothing is moved into a directory, and a symlink at a generation path is
+replaced, never followed. Nothing reports that yet. Rotation happens between
 two lines, never inside one. A reader follows a file by name, reopens it when the inode changes,
 and tolerates a partial last line. The mirror copies each source line once: a container restart
 continues after the last line already mirrored.
