@@ -54,8 +54,8 @@ Next step.
   rules, the recipes and the architecture diagram name the uncapped corners, and the todo
   holds the other writers (`rotating-append.sh` goes on after a failed step and overwrites;
   `sampler.sh` stops and drops the sample), which still move with a plain `mv -f`.
-- **Result:** 50 new tests in `tests/bats/unit/log.bats` (71 in the file, 21 before; the
-  rotation test covers both a missing and an empty `events.jsonl`). 57 of 57 mutants of the writer are
+- **Result:** 52 new tests in `tests/bats/unit/log.bats` (73 in the file, 21 before; the
+  rotation test covers both a missing and an empty `events.jsonl`). 60 of 60 mutants of the writer are
   caught, each by the test aimed at it: no newest line, the newest line or the counter always
   winning, no rotated file, a newest line of any boot, a partial line accepted, the last line
   only, the window read oldest first, the window read by command substitution, no newline
@@ -75,8 +75,8 @@ Next step.
   the oldest deleted while a lower path is free, the temporary path's removal skipping a
   dangling symlink, and a counter write that does not check that the temporary path is gone,
   or that follows a symlink there; `LOG_MAX_BYTES` or `LOG_KEEP` without a length bound or
-  with one a place wider, `LOG_KEEP` read as octal, and a `LOG_KEEP` with a leading zero
-  refused. Before the fix,
+  with one a place wider or narrower, `LOG_KEEP` read as octal, and a `LOG_KEEP` with a
+  leading zero refused. Before the fix,
   7 of the 11 tests its first review added failed
   on the first version of this change (a cut append, a cut line after a rotation, the
   temporary file, both `LOG_KEEP=0` rotation tests, NUL bytes, the lock file), the rotation
@@ -92,8 +92,10 @@ Next step.
   `7368b1d` already has and pass there), the 3 tests of the sixth round on the sixth
   version (`53affcc`: `LOG_KEEP=08`, and 20-digit `LOG_MAX_BYTES` and `LOG_KEEP`, each
   printing on stderr; the seventh round moved them to the bounds, 19 and 10 digits, and
-  gave the `08` test three generations, so each now kills the mutant aimed at it), and 14
-  of the first 20 new tests fail on `main`'s writer.
+  gave the `08` test three generations, so each now kills the mutant aimed at it; the
+  eighth round's 2 tests pin each bound from below and pass on the eighth version
+  (`14c4cc3`, the same writer), each killing a bound narrowed by a place), and 14 of the first 20 new tests fail on `main`'s
+  writer.
 - **What did not work / what was learned:** `main`'s writer appended the line, then wrote the
   counter, and treated a failed counter write as a failed event, so a counter write that kept
   failing made every later event repeat the last `seq` that reached the counter, and a counter
@@ -165,7 +167,10 @@ Next step.
   and either bound could widen by a place), that the new sentences gave the metrics writer
   the IBC writer's behaviour (`sampler.sh` stops at a failed step and drops the sample, so
   it overwrites nothing but stops the metrics), and that "a decimal of at most 18 digits"
-  also describes `0` and `0200`, which fall back to the default.
+  also describes `0` and `0200`, which fall back to the default. The eighth review approved,
+  with two nits: the bounds were pinned only from above (8 digits for `LOG_KEEP` or 17 for
+  `LOG_MAX_BYTES` passed the whole suite), and a directory at `metrics.jsonl.1` takes the
+  current file itself in, which "a middle path" left out.
 - **Next step:** ships with the next image build; the monorepo pins the image through
   `image-pin.yml` and the operator-run `regression-paper`. The monorepo's mirror of the log
   contract (`docs/log-contract.md`, "without gaps") is corrected there. The other writers'

@@ -312,8 +312,9 @@ at last deleted, as a link; its target is never touched), and any other symlink 
 Nothing reports a stopped rotation yet. The image's other writers still rotate with a plain
 move (an image todo). The writer of `ibc/ibc.log` and the mirrored Gateway logs moves a
 generation into a directory at a generation path and overwrites a generation it could not
-move. The writer of `metrics/metrics.jsonl` moves a generation into a directory at a middle
-generation path; a step that fails ends its rotation and drops that sample, so a generation
+move. The writer of `metrics/metrics.jsonl` moves a generation into a directory at any
+generation path but the oldest (at `.1` it takes the current file itself in, and each later
+rotation replaces that copy); a step that fails ends its rotation and drops that sample, so a generation
 stuck low costs the generations above it one per sample, and a directory at the oldest path
 stops the metrics once the file is past the cap. Rotation happens between
 two lines, never inside one. A reader follows a file by name, reopens it when the inode changes,

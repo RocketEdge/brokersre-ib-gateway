@@ -233,7 +233,8 @@
   generation that cannot be moved is overwritten, and one stuck low lets the ones above it be dropped one rotation at
   a time. `sampler.sh` (`append_sample`, `metrics/metrics.jsonl`) stops at a failed step and drops that sample
   (return 1): metrics stop flowing while a rotation step fails (a directory at the oldest path stops them for good
-  once the file is past the cap), a directory at a middle path still takes a generation in, and a generation stuck
+  once the file is past the cap), a directory at any other generation path still takes a generation in (at `.1` the
+  current file itself, each later rotation replacing that copy), and a generation stuck
   low costs the ones above it one per sample. `rotating-append.sh` also accepts `LOG_KEEP` with a leading zero (`08`
   and `09` fail on stderr and break its shift, `010` is 8) and `LOG_MAX_BYTES`/`LOG_KEEP` values longer than bash's
   arithmetic holds; `doctor` checks neither variable. Found by the review of #73, rounds 5 and 6.

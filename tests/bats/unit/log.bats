@@ -562,8 +562,39 @@ keep0_rotation() {
   [ "$(file_seqs)" == "2 " ]
 }
 
-# 19 digits do not fit bash's arithmetic: `[ -gt ]` printed "integer expected" on stderr. A
-# LOG_MAX_BYTES of more than 18 digits falls back to the default (10485760 bytes), silently.
+# The 9-digit bound and the leading zero together: nine digits with leading zeros still count,
+# in base 10. A bound narrowed to 8 digits reads the default 3 and loses the fourth generation
+# (review of PR #73 at 14c4cc3).
+@test "a LOG_KEEP of 9 digits with leading zeros is read as decimal" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=000000008
+  local events="${LOG_DIR}/events/events.jsonl"
+  emit entrypoint info event_1 "x" >/dev/null
+  printf 'one\n' >"${events}.1"
+  printf 'two\n' >"${events}.2"
+  printf 'three\n' >"${events}.3"
+  [ -z "$(emit_stderr entrypoint info event_2 "x")" ]
+  [ "$(cat "${events}.4")" == "three" ]
+  [ "$(cat "${events}.3")" == "two" ]
+  [ "$(cat "${events}.2")" == "one" ]
+}
+
+# The 18-digit bound from below: a LOG_MAX_BYTES of 18 digits is taken as given, so a file one
+# byte past the default cap (10485760) is not rotated. A bound narrowed to 17 digits reads the
+# default and rotates it (review of PR #73 at 14c4cc3). The file is sparse.
+@test "a LOG_MAX_BYTES of 18 digits is taken as given" {
+  export LOG_MAX_BYTES=100000000000000000
+  local events="${LOG_DIR}/events/events.jsonl"
+  mkdir -p "${LOG_DIR}/events"
+  truncate -s 10485761 "${events}"
+  [ -z "$(emit_stderr entrypoint info event_1 "x")" ]
+  [ ! -e "${events}.1" ]
+  [ "$(stat -c %s "${events}")" -gt 10485761 ]
+  [ "$(tail -n 1 "${events}" | jq -r .seq)" == "1" ]
+}
+
+# A 19-digit value can overflow bash's arithmetic (9999999999999999999 does; 1000000000000000000
+# would not): `[ -gt ]` printed "integer expected" on stderr. A LOG_MAX_BYTES of more than 18
+# digits falls back to the default (10485760 bytes), silently.
 @test "a LOG_MAX_BYTES of 19 digits falls back to the default silently" {
   export LOG_MAX_BYTES=9999999999999999999
   emit entrypoint info event_1 "x" >/dev/null
