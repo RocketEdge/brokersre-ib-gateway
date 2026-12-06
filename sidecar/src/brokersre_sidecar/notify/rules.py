@@ -49,6 +49,18 @@ _WATCHDOG_DETAIL = (
     "the image's liveness watchdog ended a Gateway whose API stopped answering; "
     "the container exits 75 and the restart policy logs in again"
 )
+_RELOGIN_DETAIL = (
+    "IBKR expired the Gateway's session and the image's liveness watchdog ended the Gateway; "
+    "the container exits 75 and the restart policy logs in again with full authentication "
+    "(a live account is asked for its second factor)"
+)
+# The events by which the image's liveness watchdog announces that it is ending this boot's
+# Gateway, with the detail each gives gateway_exited: a hung API (H3, ADR 0019) and a session
+# IBKR expired (H4, ADR 0020).
+_WATCHDOG_TRIPS: dict[str, str] = {
+    "api_unresponsive": _WATCHDOG_DETAIL,
+    "session_expired_relogin": _RELOGIN_DETAIL,
+}
 # The same hand-over told by the event that ended the gateway's attempt (PairState.ended_with):
 # the phase file and the event feed are read separately, so the event can be seen first.
 _ENDING_SUCCESSORS: dict[str, AlertClass] = {
@@ -141,6 +153,35 @@ def _budget_cause(event: GatewayEvent) -> str:
     )
 
 
+def _relogin_cause(event: GatewayEvent) -> str:
+    """Name a start that the gateway's cap on re-logins after an expired session held (ADR 0020).
+
+    Args:
+        event: The ``needs_human`` event whose ``data.reason`` is ``relogin_budget_exhausted``.
+            Its ``relogins`` and ``budget`` are ASCII digits when present (the parser keeps
+            nothing else), so the text stays numbers and fixed words.
+
+    Returns:
+        The cause for the ``needs_human`` detail: that IBKR expired the session again after the
+        image's re-logins (the two counts when the event carries both), that no login is
+        attempted, what to look at (each of those starts lived long, so the restart budget's
+        crash-loop advice would mislead), and the way out (a requested stop).
+    """
+    relogins = event.data.get("relogins")
+    budget = event.data.get("budget")
+    counts = (
+        f" ({relogins} re-logins within 24 h, budget {budget})"
+        if relogins is not None and budget is not None
+        else ""
+    )
+    return (
+        f"IBKR expired the session again after the image's re-login{counts}, "
+        "so this start does not log in; "
+        "look at the Gateway's dialog and the session_expired events, "
+        "then a docker restart releases it with a fresh budget"
+    )
+
+
 def _of_this_boot(gateway: GatewaySnapshot, name: str) -> GatewayEvent | None:
     """Return the newest event ``name`` when it belongs to the gateway's current boot.
 
@@ -161,38 +202,49 @@ def _order(event: GatewayEvent) -> tuple[datetime, int]:
     return (event.ts, event.seq if event.seq is not None else -1)
 
 
-def _watchdog_tripped(gateway: GatewaySnapshot) -> bool:
-    """Report whether the image's liveness watchdog is ending this boot's Gateway (ADR 0019).
+def _watchdog_trip(gateway: GatewaySnapshot) -> GatewayEvent | None:
+    """Return the event by which the image's watchdog is ending this boot's Gateway, if any.
 
-    The watchdog acts only on a logged-in Gateway and always ends the container: it writes
-    the phase ``stopping`` (only over ``logged-in``, for up to about 95 s), then emits
-    ``api_unresponsive``; the phase then becomes ``exited`` and the container exits 75. So an ``api_unresponsive`` of the current boot
-    means this boot is being ended without a request, unless a ``shutdown_requested`` came
-    after it (a person stopped the container during the trip: that is a requested stop).
-    An ``api_unresponsive`` of an earlier boot says nothing about this one.
+    The watchdog always ends the container when it trips: it writes the phase ``stopping``
+    (for up to about 95 s), then emits ``api_unresponsive`` (a logged-in Gateway whose API
+    stopped answering, ADR 0019) or ``session_expired_relogin`` (a Gateway whose session IBKR
+    expired, from ``logged-in``, ``login`` or ``restarting``, ADR 0020); the phase then
+    becomes ``exited`` and the container exits 75. So the newest of those events of the
+    current boot means this boot is being ended without a request, unless a
+    ``shutdown_requested`` came after it (a person stopped the container during the trip: that
+    is a requested stop). A trip of an earlier boot says nothing about this one. Only the
+    newest trip counts: a stop requested after an older one does not cancel a newer one.
 
     Args:
         gateway: The snapshot to judge.
+
+    Returns:
+        The trip event (its ``event`` names which kind), or None when none is in progress.
     """
-    trip = _of_this_boot(gateway, "api_unresponsive")
-    if trip is None:
-        return False
+    trips = [
+        event
+        for event in (_of_this_boot(gateway, name) for name in _WATCHDOG_TRIPS)
+        if event is not None
+    ]
+    if not trips:
+        return None
+    trip = max(trips, key=_order)
     stop = _of_this_boot(gateway, "shutdown_requested")
-    return stop is None or _order(stop) < _order(trip)
+    return trip if stop is None or _order(stop) < _order(trip) else None
 
 
 def _successor(gateway: GatewaySnapshot) -> AlertClass | None:
     """Return the alert that takes over in the current phase, or None when none does.
 
     ``_SUCCESSORS`` by phase, except that ``stopping`` and ``stopped`` hand over to
-    ``gateway_exited`` while the watchdog is ending the Gateway (``_watchdog_tripped``):
+    ``gateway_exited`` while the watchdog is ending the Gateway (``_watchdog_trip``):
     that stop was not requested, and ``gateway_stopped`` is not active then.
 
     Args:
         gateway: The snapshot whose phase is read.
     """
     successor = _SUCCESSORS.get(gateway.phase) if gateway.phase is not None else None
-    if successor is AlertClass.GATEWAY_STOPPED and _watchdog_tripped(gateway):
+    if successor is AlertClass.GATEWAY_STOPPED and _watchdog_trip(gateway) is not None:
         return AlertClass.GATEWAY_EXITED
     return successor
 
@@ -319,9 +371,10 @@ class RuleEngine:
         """Active when the gateway went away without being asked to.
 
         Three kinds of evidence: the image's liveness watchdog is ending this boot's Gateway
-        (``api_unresponsive`` of this boot and no later ``shutdown_requested``, ADR 0019;
-        active from the event on, through ``stopping`` and ``exited``, so the trip is one
-        episode of this class), the phase ``exited`` (IBC ended on its own), and a boot id
+        (``_watchdog_trip``: ``api_unresponsive``, ADR 0019, or ``session_expired_relogin``,
+        ADR 0020, of this boot and no later ``shutdown_requested``; active from the event on,
+        through ``stopping`` and ``exited``, so the trip is one episode of this class, and the
+        detail says which trip), the phase ``exited`` (IBC ended on its own), and a boot id
         that changed although the previous boot never logged ``shutdown_requested`` (the
         container was killed, crashed or exited 75 and is running again). The last is a
         point in time, so it is held for ``event_hold_s``. A requested stop is
@@ -329,8 +382,9 @@ class RuleEngine:
         """
         if not known:
             return _UNKNOWN
-        if _watchdog_tripped(gateway):
-            return Evaluation(_ACTIVE, _WATCHDOG_DETAIL)
+        trip = _watchdog_trip(gateway)
+        if trip is not None:
+            return Evaluation(_ACTIVE, _WATCHDOG_TRIPS[trip.event])
         if gateway.phase == Phase.EXITED:
             return Evaluation(_ACTIVE, "gateway phase is exited: IBC ended on its own")
         hold = timedelta(seconds=self._config.event_hold_s)
@@ -350,7 +404,8 @@ class RuleEngine:
 
         Only a requested stop writes ``stopped``. ``stopping`` is written by a requested stop
         right after ``shutdown_requested`` and by the image's liveness watchdog right before
-        ``api_unresponsive`` (ADR 0019), so in ``stopping`` the event of this boot decides:
+        ``api_unresponsive`` (ADR 0019) or ``session_expired_relogin`` (ADR 0020), so in
+        ``stopping`` the event of this boot decides:
         the watchdog's trip is ``gateway_exited`` (inactive here), a ``shutdown_requested``
         makes this active, and without either the verdict is unknown. The feed is read
         before the phase file, so the phase can be one read ahead of its event; an unknown
@@ -361,7 +416,7 @@ class RuleEngine:
             return _UNKNOWN
         if gateway.phase not in _STOP_PHASES:
             return _INACTIVE
-        if _watchdog_tripped(gateway):
+        if _watchdog_trip(gateway) is not None:
             return _INACTIVE
         requested = (
             gateway.phase == Phase.STOPPED
@@ -415,16 +470,19 @@ class RuleEngine:
     def _needs_human(gateway: GatewaySnapshot, known: bool) -> Evaluation:
         """Active while the phase is ``needs-human``; the detail names the cause when known.
 
-        The gateway reaches the phase in four ways, each announced by one event: IBKR rejected
+        The gateway reaches the phase in five ways, each announced by one event: IBKR rejected
         the login in this start (``login_failed_dialog``), the second factor was not approved
         after the configured number of prompts (``needs_human``), the gateway did not log in
         at all because IBKR had rejected the same secret files at an earlier start
-        (``login_rejected_latched``, the gateway's rejected-login latch), or the gateway's
+        (``login_rejected_latched``, the gateway's rejected-login latch), the gateway's
         restart budget held the start after too many quick failures (``needs_human`` whose
         ``data.reason`` is ``restart_budget_exhausted``, ADR 0019; a crash loop, a watchdog
-        that keeps tripping or a failing preflight, never a second factor). The newest of the
-        three events names the cause; on a tie the order below decides, so the result is the
-        same on every evaluation. Without any of them the detail is the bare phase.
+        that keeps tripping or a failing preflight, never a second factor), or its cap on
+        re-logins after an expired session held it (``needs_human`` whose ``data.reason`` is
+        ``relogin_budget_exhausted``, ADR 0020; IBKR expired the session again within 24 h).
+        The newest of the three events names the cause; on a tie the order below decides, so
+        the result is the same on every evaluation. Without any of them the detail is the bare
+        phase.
         """
         if not known:
             return _UNKNOWN
@@ -447,8 +505,11 @@ class RuleEngine:
             if event is not None and (newest is None or event.ts > newest.ts):
                 newest = event
                 cause = text
-        if newest is not None and newest.data.get("reason") == "restart_budget_exhausted":
+        reason = newest.data.get("reason") if newest is not None else None
+        if newest is not None and reason == "restart_budget_exhausted":
             cause = _budget_cause(newest)
+        elif newest is not None and reason == "relogin_budget_exhausted":
+            cause = _relogin_cause(newest)
         if cause:
             detail += f": {cause}"
         return Evaluation(_ACTIVE, detail)
