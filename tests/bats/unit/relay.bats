@@ -4,6 +4,8 @@
 # drops it (the Gateway behind it is not there yet), which strategy code sees as a connection
 # reset instead of a clean "connection refused".
 
+bats_require_minimum_version 1.5.0
+
 setup() {
   : "${BROKERSRE_LIB:?set BROKERSRE_LIB to rootfs/usr/local/lib/brokersre}"
   export LOG_DIR="$(mktemp -d)"
@@ -49,11 +51,16 @@ teardown() {
   rm -rf "${LOG_DIR}" "${STUB_DIR}"
 }
 
-# start_relay: run start_socat in a background shell that stays alive, record the supervisor's
-# pid and send the events to a file (descriptor 3 closed so bats does not wait for it).
+# start_relay [STDERR_FILE]: run start_socat in a background shell that stays alive, record the
+# supervisor's pid and send the events to a file, with standard error (to STDERR_FILE when
+# given; descriptor 3 closed so bats does not wait for it).
 start_relay() {
-  bash -c "source '${BROKERSRE_LIB}/common.sh'; source '${BROKERSRE_LIB}/start-socat.sh'; start_socat; echo \"\${SOCAT_PID}\" >'${PIDFILE}'; wait" \
-    >"${STUB_DIR}/events" 2>&1 3>&- &
+  local command="source '${BROKERSRE_LIB}/common.sh'; source '${BROKERSRE_LIB}/start-socat.sh'; start_socat; echo \"\${SOCAT_PID}\" >'${PIDFILE}'; wait"
+  if [ -n "${1:-}" ]; then
+    bash -c "${command}" >"${STUB_DIR}/events" 2>"$1" 3>&- &
+  else
+    bash -c "${command}" >"${STUB_DIR}/events" 2>&1 3>&- &
+  fi
 }
 
 wait_until() {
@@ -275,6 +282,38 @@ refusal() {
   run relay_fn relay_refusals_poll "${STUB_DIR}/relay.log" 2000
   [ "$status" -eq 0 ]
   echo "${lines[0]}" | jq -e '.data.count == "1" and .data.last_peer == "unknown"' >/dev/null
+}
+
+@test "a relay log that cannot be emptied says nothing on stderr and the refusal is still reported" {
+  # bash opens a redirect's file before a later 2>/dev/null applies: `: >relay.log
+  # 2>/dev/null` put bash's own "Permission denied" into the container's output (JSON only).
+  if [ "$(id -u)" -eq 0 ]; then skip "root writes a file of mode 0444"; fi
+  export RELAY_ALLOW_CIDR=10.20.0.0/16
+  refusal 172.18.0.9 >"${STUB_DIR}/relay.log"
+  chmod 0444 "${STUB_DIR}/relay.log"
+  run --separate-stderr relay_fn relay_refusals_poll "${STUB_DIR}/relay.log" 1000
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ] || {
+    echo "stderr: ${stderr}"
+    false
+  }
+  [ "${#lines[@]}" -eq 1 ]
+  echo "${lines[0]}" | jq -e '.event == "relay_refused" and .data.count == "1" and .data.last_peer == "172.18.0.9"' >/dev/null
+}
+
+@test "a relay log that cannot be created is reported, says nothing on stderr, and the allowlist still applies" {
+  # The same order trap in relay_supervise's `if : >relay.log 2>/dev/null`: bash's "Is a
+  # directory" came out ahead of the event that says the same.
+  export RELAY_MODE=always RELAY_ALLOW_CIDR=10.20.0.0/16 RUN_DIR="${STUB_DIR}"
+  mkdir "${STUB_DIR}/relay.log"
+  start_relay "${STUB_DIR}/stderr"
+  wait_until 5 grep -q '"event":"relay_log_unwritable"' "${STUB_DIR}/events"
+  wait_until 5 starts_are 1
+  [ "$(cat "${STARTS}")" == "TCP-LISTEN:4004,fork,reuseaddr,range=10.20.0.0/16 TCP:127.0.0.1:4002" ]
+  [ ! -s "${STUB_DIR}/stderr" ] || {
+    echo "stderr: $(cat "${STUB_DIR}/stderr")"
+    false
+  }
 }
 
 @test "a missing or empty relay log reports nothing" {
