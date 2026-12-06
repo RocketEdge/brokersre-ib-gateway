@@ -84,7 +84,8 @@ sha_of() {
   assets IBCLinux-3.24.2-rocketedge.2.zip IBCLinux-3.24.2-rocketedge.2.zip.sha256 IBCWin-3.24.2-rocketedge.2.zip SHA256SUMS.txt
   run --separate-stderr "${SCRIPT}" 3.24.2-rocketedge.2 "${VERSIONS}"
   [ "$status" -eq 0 ]
-  [ "$output" = "$(sha_of IBCLinux-3.24.2-rocketedge.2.zip)" ]
+  # Two fields: the SHA-256, then the asset pinned (detect-ibc-release.yml names it in its PR).
+  [ "$output" = "$(sha_of IBCLinux-3.24.2-rocketedge.2.zip) IBCLinux-3.24.2-rocketedge.2.zip" ]
   [ "$(jq -r '.ibc.version' "${VERSIONS}")" = "3.24.2-rocketedge.2" ]
   [ "$(jq -r '.ibc.release_tag' "${VERSIONS}")" = "3.24.2-rocketedge.2" ]
   [ "$(jq -r '.ibc.sha256' "${VERSIONS}")" = "$(sha_of IBCLinux-3.24.2-rocketedge.2.zip)" ]
@@ -94,6 +95,7 @@ sha_of() {
   assets IBCLinux-3.24.2.zip IBCLinux-3.24.2.zip.sha256 IBCMacos-3.24.2.zip
   run --separate-stderr "${SCRIPT}" 3.24.2-rocketedge.1 "${VERSIONS}"
   [ "$status" -eq 0 ]
+  [ "$output" = "$(sha_of IBCLinux-3.24.2.zip) IBCLinux-3.24.2.zip" ]
   [ "$(jq -r '.ibc.version' "${VERSIONS}")" = "3.24.2" ]
   [ "$(jq -r '.ibc.release_tag' "${VERSIONS}")" = "3.24.2-rocketedge.1" ]
   [ "$(jq -r '.ibc.sha256' "${VERSIONS}")" = "$(sha_of IBCLinux-3.24.2.zip)" ]
@@ -127,8 +129,30 @@ sha_of() {
   assets IBCWin-3.24.2-rocketedge.2.zip IBCLinux-3.24.2-rocketedge.9.zip
   run --separate-stderr "${SCRIPT}" 3.24.2-rocketedge.2 "${VERSIONS}"
   [ "$status" -eq 1 ]
-  [[ "$stderr" == *"neither IBCLinux-3.24.2-rocketedge.2.zip nor IBCLinux-3.24.2.zip"* ]]
+  [[ "$stderr" == *"carries no IBCLinux-3.24.2-rocketedge.2.zip"* ]]
   [ "$(cat "${VERSIONS}")" = "${ORIGINAL}" ]
+  assets IBCWin-3.24.2.zip
+  run --separate-stderr "${SCRIPT}" 3.24.2-rocketedge.1 "${VERSIONS}"
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"carries neither IBCLinux-3.24.2-rocketedge.1.zip nor IBCLinux-3.24.2.zip"* ]]
+  [ "$(cat "${VERSIONS}")" = "${ORIGINAL}" ]
+}
+
+@test "a release after the first one without IBCLinux-<tag>.zip fails naming it, even with the upstream zip" {
+  # Only 3.24.2-rocketedge.1 was uploaded by hand as upstream's bytes. A later release that
+  # carries IBCLinux-<upstream>.zip alone was not built by release.yml from the fork: pinning it
+  # would ship upstream IBC, without the fork's `Gateway dialog text:` line, as the fork's
+  # release (review Y6).
+  local tag
+  for tag in 3.24.2-rocketedge.2 3.24.2-rocketedge.11 3.24.2-rocketedge.10 3.24.2-rocketedge.21; do
+    assets IBCLinux-3.24.2.zip IBCLinux-3.24.2.zip.sha256
+    : >"${CALLS}"
+    run --separate-stderr "${SCRIPT}" "${tag}" "${VERSIONS}"
+    [ "$status" -eq 1 ] || { echo "${tag}: ${status} ${output}"; false; }
+    [[ "$stderr" == *"carries no IBCLinux-${tag}.zip"* ]] || { echo "${tag}: ${stderr}"; false; }
+    [ "$(cat "${VERSIONS}")" = "${ORIGINAL}" ]
+    run ! grep -q 'release download' "${CALLS}"
+  done
 }
 
 @test "a failed asset listing or download fails and leaves versions.json as it was" {
@@ -159,6 +183,9 @@ sha_of() {
   local wf="${REPO}/.github/workflows/detect-ibc-release.yml"
   grep -q 'scripts/pin-ibc-release.sh "\$TAG"' "${wf}"
   grep -q 'TAG: \${{ steps.cmp.outputs.latest }}' "${wf}"
+  # The pull request names the asset that was pinned, the script's second output field.
+  grep -q 'asset="\${out#\* }"' "${wf}"
+  grep -q 'Linux zip `\${{ env.asset }}`' "${wf}"
   # The download and the JSON edit live in the tested script, not in the workflow.
   run ! grep -q 'gh release download' "${wf}"
   run ! grep -q "jq --arg" "${wf}"

@@ -35,12 +35,14 @@ jobs:
         run: |
           set -euo pipefail
           # The fork's releases carry IBCLinux-<tag>.zip (release.yml builds with -Dver=<tag>);
-          # the hand-uploaded first one carries IBCLinux-<upstream>.zip. The script pins
-          # whichever the release has (tests/bats/ci/pin-ibc-release.bats).
-          sha="$(scripts/pin-ibc-release.sh "$TAG")"
+          # only the hand-uploaded first one (-rocketedge.1) may pin IBCLinux-<upstream>.zip.
+          # The script prints `<sha256> <asset>` (tests/bats/ci/pin-ibc-release.bats).
+          out="$(scripts/pin-ibc-release.sh "$TAG")"
+          sha="${out%% *}"
+          asset="${out#* }"
           # The README's version table is generated from versions.json (CI checks it).
           scripts/readme-versions.sh
-          echo "sha=$sha" >> "$GITHUB_ENV"
+          { echo "sha=$sha"; echo "asset=$asset"; } >> "$GITHUB_ENV"
           git diff --stat
       - uses: peter-evans/create-pull-request@v8.1.2
         if: steps.cmp.outputs.update == 'true'
@@ -51,5 +53,5 @@ jobs:
           commit-message: "build(ibc): pin IBC ${{ steps.cmp.outputs.latest }} with its SHA-256"
           labels: ibc-update
           body: |
-            RocketEdge/ibc published `${{ steps.cmp.outputs.latest }}` (Linux zip SHA-256 `${{ env.sha }}`).
+            RocketEdge/ibc published `${{ steps.cmp.outputs.latest }}` (Linux zip `${{ env.asset }}`, SHA-256 `${{ env.sha }}`).
             Merging publishes new images for both channels (publish.yml).

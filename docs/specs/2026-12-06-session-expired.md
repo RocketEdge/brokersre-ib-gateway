@@ -102,8 +102,9 @@ watchdog to use it, with its own end cause and its own daily cap.
    `release.yml` builds with `-Dver=$GITHUB_REF_NAME`, so the zips are `IBCLinux-<tag>.zip` and
    IBC logs `IBC: version: <tag>`, which the `ibc_version` row still matches). Fix
    `detect-ibc-release.yml`, which looks for `IBCLinux-<upstream>.zip`: it fetches
-   `IBCLinux-<tag>.zip`, falls back to the upstream name (the hand-uploaded `rocketedge.1`), and
-   sets the version to what it found. Update the fixtures of `readme-versions.bats`. Before the
+   `IBCLinux-<tag>.zip`, falls back to the upstream name only for the hand-uploaded
+   `-rocketedge.1` (any later release without `IBCLinux-<tag>.zip` fails naming it), sets the
+   version to what it found and names the pinned asset in its pull request. Update the fixtures of `readme-versions.bats`. Before the
    pin, the release's Linux zip is compared with upstream's: only `IBC.jar` may differ.
 2. **Classify** (`ibc-patterns.tsv`, first row): event `session_expired`, level `warn`, no
    phase in the table (the classifier decides it, step 3), matching any line of IBC's output that
