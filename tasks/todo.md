@@ -228,6 +228,15 @@
   passed 3 of 3 alone with this branch's `log.sh` and 3 of 3 with `main`'s. Hypothesis: the input stays open 5 s for a
   1 s grace, and a classifier slowed by load has not reported when the input closes. Prove it the same way, then find which of the classifier tests
   share the fixed window, and keep the input open until the report arrives (with a bound) instead
+  2026-12-06, still unexplained: under a 0.1-CPU limit the classifier starts in about 0.2 s and the test passes, and
+  the pipeline gave the expected output 20 of 20 times. The failing runs bind-mounted the code from NTFS, where one
+  classifier run took 71 to 880 ms (median 87, 40 runs) against 21 to 30 ms from a copy inside the container (CI
+  bind-mounts its checkout too, through `tests/bats/run-in-image.sh`, but from the Linux runner's own file system, not
+  from NTFS through Docker Desktop's file share); yet with four readers of the mount as load the test passed 15 of 15
+  from the mount and 15 of 15 from the copy. It failed once together with tests 30, 35, 36 and 67 (all timed by the
+  grace period). Those runs called bats directly, without `--print-output-on-failure`, so the failing output is
+  unknown: run the suite with `tests/bats/run-in-image.sh` (it passes the flag) and quote the output here before the
+  next hypothesis
 
 ## Follow-ups from the review of #73 (2026-12-06)
 
