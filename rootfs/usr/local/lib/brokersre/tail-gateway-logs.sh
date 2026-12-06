@@ -70,7 +70,11 @@ follow() {
   writer_pid[${name}]=$!
   # --follow=descriptor: keep reading this very file even after its name is given to a new
   # file; the loop below notices the new identity and starts a fresh mirror for it.
-  tail -c "+$((skip + 1))" --follow=descriptor "${src}" >"${fifo}" 2>/dev/null &
+  # 2>/dev/null comes first: bash opens a redirect's file before a later 2>/dev/null applies,
+  # so a pipe that could not be opened printed bash's own error on the container's output. Not
+  # a `{ ...; } 2>/dev/null` group: backgrounded, the group is a subshell with the tail as its
+  # child, $! would be that subshell, and stop_mirror's kill would leave the tail running.
+  tail -c "+$((skip + 1))" --follow=descriptor "${src}" 2>/dev/null >"${fifo}" &
   tail_pid[${name}]=$!
   mirror_id[${name}]="${id}"
 }
