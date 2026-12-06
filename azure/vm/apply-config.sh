@@ -27,14 +27,17 @@
 #               between two prompts of an unanswered second factor the phase reads `login`);
 #             - or the gateway container is not known to be stopped (running, paused,
 #               restarting, being removed, or docker ps failed) and its phase or events cannot
-#               be read: a read that fails, exceeds IBGW_READ_TIMEOUT_S or meets a rotation, or
-#               jq failing on them.
+#               be read: the phase file is missing, a read fails, exceeds IBGW_READ_TIMEOUT_S
+#               or meets a rotation, or jq fails on them.
 #           Each refusal names the way out when nobody will approve: stop the gateway container.
 #           When the events cannot tell (no event of this container start, no events file, no
 #           boot id or one that is not 16 hex characters), the phase decides alone and the
 #           script says so. A container that is not running (stopped, or never started) shows
 #           no prompt, so it is re-created.
-#           A change that only concerns the shipper is applied without the flag.
+#           A change that only concerns the shipper is applied without the flag, and leaves the
+#           gateway container as it is: docker compose up brings up the other services only, so
+#           a stopped container (the way out of a prompt nobody approves) or a missing one is
+#           not started, and the script says how to start it.
 # --initial First boot (install.sh): render and check out only; the stack unit starts it.
 # Env       IBGW_ROOT (default /opt/ibgateway), IBGW_USERDATA_URL (sovereign clouds, tests),
 #           IBGW_READ_TIMEOUT_S (default 30, a whole number from 1: the limit of each read
@@ -153,9 +156,13 @@ gateway_active() {
 # Rotation: the image moves events.jsonl to events.jsonl.1 under its own lock and the next line
 # creates events.jsonl again (log.sh, log_event_persist). This reader takes no lock (holding it
 # would block the writers), so it reads events.jsonl first: a rotation between the two reads
-# then repeats lines instead of losing them, and a line whose `seq` is not above the highest
-# one already taken is a repeat and skipped (`seq` counts 1, 2, 3 ... per boot_id, in file
-# order), so an older copy can never close a newer prompt; and events.jsonl missing beside an
+# then repeats lines instead of losing them. A repeat is the same line again: a line whose `seq`
+# and `ts` both equal those of a line already taken in this container start is skipped, so an
+# older copy can never close a newer prompt. Only exact repeats: the writer starts `seq` at 1
+# again when its counter file is empty or unreadable, and reuses one when the counter write
+# fails (log.sh), so a `seq` at or below the highest taken can be a newer line (review 4 of
+# brokersre-ib-gateway PR #72; skipping those let a newer prompt go unseen); and events.jsonl
+# missing beside an
 # events.jsonl.1 is that moment of a rotation, not "no events". A prompt whose `ts` cannot be
 # read counts as fresh. Lines that are not JSON objects (a partial last line) are skipped; jq
 # reads the files as a stream, so a file at its size cap (10 MiB) costs no more memory.
@@ -191,10 +198,11 @@ outstanding_prompt() {
   fi
   if ! verdict="$(jq --null-input --raw-input --raw-output --arg boot "${boot}" --argjson fresh "${prompt_fresh_s}" '
     reduce (inputs | (try fromjson catch null) | objects | select(.boot_id == $boot)) as $line
-      ({seen: false, open: false, at: null, last: 0};
-        if ($line.seq | type) == "number" and $line.seq <= .last then .
+      ({seen: false, open: false, at: null, taken: {}};
+        (if ($line.seq | type) == "number" then $line.seq | tojson else null end) as $key
+        | if $key != null and (.taken | has($key)) and .taken[$key] == $line.ts then .
         else
-          .last = (if ($line.seq | type) == "number" then $line.seq else .last end)
+          (if $key != null then .taken[$key] = $line.ts else . end)
           | .seen = true
           | if ($line.event | IN("login_completed", "login_failed_dialog", "shutdown_requested", "ibc_exited")) then .open = false
             elif ($line.event | IN("twofa_initiated", "twofa_dialog")) then .open = true | .at = $line.ts
@@ -216,8 +224,10 @@ outstanding_prompt() {
 
 # The way out of a prompt nobody will answer, for every refusal (exit 4): IBC asks again until
 # someone approves (TWOFA_MAX_PROMPTS, off by default, caps it), so "run this again later" alone
-# could wait forever. A stopped container stays stopped (restart: unless-stopped) until this
-# script re-creates it or the VM boots (ibgw-stack.service runs up --force-recreate). The command
+# could wait forever. A stopped container stays stopped (restart: unless-stopped; a later apply
+# without a gateway change leaves it out of docker compose up) until this script re-creates it
+# for a gateway change, someone starts it, or the VM boots (ibgw-stack.service runs
+# up --force-recreate). The command
 # is one line without quotes, so it also works as an az vm run-command script.
 say_way_out() {
   say "If nobody will approve it, stop the gateway container, then run this again:"
@@ -440,13 +450,45 @@ if [[ "${gateway_restarts}" == yes ]]; then
 fi
 
 # 4. Apply.
+# docker compose up includes the gateway only for a gateway change that passed the checks above.
+# Otherwise it brings up every other service (--no-deps: nothing in the azure profile depends on
+# the gateway), because up would start a stopped gateway container (the way out of a prompt
+# nobody approves, say_way_out) and create a missing one, and either starts a new login with a
+# second-factor prompt (review 4 of brokersre-ib-gateway PR #72). The services come from the
+# staged configuration, before anything is installed, so a failure changes nothing. An empty
+# list must never reach up: `up --no-deps` without services brings up every service, the
+# gateway included.
+up_args=(up --detach --remove-orphans)
+if [[ "${gateway_restarts}" != yes ]]; then
+  if ! services="$(compose_at "${staging}" config --services)"; then
+    rm -rf "${staging}"
+    say "docker compose could not list the services of the new configuration; nothing was changed"
+    exit 1
+  fi
+  other_services=()
+  while IFS= read -r service; do
+    if [[ -n "${service}" && "${service}" != ib-gateway ]]; then other_services+=("${service}"); fi
+  done <<<"${services}"
+  if [[ ${#other_services[@]} -eq 0 ]]; then
+    rm -rf "${staging}"
+    say "the new configuration has no service besides the gateway; nothing was changed"
+    exit 1
+  fi
+  up_args+=(--no-deps "${other_services[@]}")
+fi
 install_staged
-compose_at "${root}" up --detach --remove-orphans 2>&1 | tail -n 20 || {
+compose_at "${root}" "${up_args[@]}" 2>&1 | tail -n 20 || {
   say "docker compose up failed; the configuration files are in place, see the lines above"
   exit 1
 }
 if [[ "${gateway_restarts}" == yes ]]; then
   say "applied. The gateway container was re-created: approve the new IBKR login (second factor)."
-else
+elif gateway_active; then
   say "applied. The gateway container was not touched."
+else
+  say "applied. The gateway container was not touched: it is not running (stopped, or never"
+  say "created) and was not started. When a human is ready to approve the new IBKR login"
+  say "(second factor), start it with:"
+  say "  /usr/local/sbin/ibgw-compose.sh up --detach ib-gateway"
+  say "It also starts when the VM boots."
 fi

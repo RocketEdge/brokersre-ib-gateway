@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Test double for docker, installed as /usr/local/bin/docker by apply-config.test.sh. It
-# answers the four things apply-config.sh asks Docker and records every call in
+# answers the five things apply-config.sh asks Docker and records every call in
 # FAKE_DOCKER_LOG so the test can see whether (and how) the stack was touched.
 #
 #   docker ps ...                          prints a container id when FAKE_GATEWAY_EXISTS=1; with
@@ -12,6 +12,9 @@
 #                                          gateway service: its image line of the VM overlay,
 #                                          the gateway's variables of the env file and the
 #                                          reference compose file of the pack next to them
+#   docker compose ... config --services   prints the services of the azure profile, one a line
+#                                          (FAKE_SERVICES, words, default "ib-gateway vector");
+#                                          fails when FAKE_SERVICES_FAIL=1
 #   docker compose ... exec -T S CMD...    first reads a line of standard input when that is a
 #                                          terminal, as docker compose exec reads its input even
 #                                          with -T (from a background process group that stops
@@ -82,11 +85,20 @@ case "${1:-}" in
     done
     case "${subcommand}" in
       config)
-        {
-          grep -A 1 '^  ib-gateway:' "${overlay}"
-          grep -E '^(TRADING_MODE|READ_ONLY_API|TIME_ZONE|AUTO_RESTART_TIME|IBGW_INSTANCE)=' "${env_file}"
-          cat "$(dirname "${overlay}")/pack/compose/docker-compose.example.yml"
-        } | sha256sum | awk '{ print "ib-gateway " $1 }'
+        if [[ " $* " == *" --services "* ]]; then
+          if [[ "${FAKE_SERVICES_FAIL:-0}" == 1 ]]; then
+            echo "service \"vector\" refers to undefined secret ib-username: invalid compose project" >&2
+            exit 15
+          fi
+          read -r -a services <<<"${FAKE_SERVICES-ib-gateway vector}"
+          if [[ ${#services[@]} -gt 0 ]]; then printf '%s\n' "${services[@]}"; fi
+        else
+          {
+            grep -A 1 '^  ib-gateway:' "${overlay}"
+            grep -E '^(TRADING_MODE|READ_ONLY_API|TIME_ZONE|AUTO_RESTART_TIME|IBGW_INSTANCE)=' "${env_file}"
+            cat "$(dirname "${overlay}")/pack/compose/docker-compose.example.yml"
+          } | sha256sum | awk '{ print "ib-gateway " $1 }'
+        fi
         ;;
       pull)
         if [[ "${FAKE_PULL_FAILS:-0}" == 1 ]]; then

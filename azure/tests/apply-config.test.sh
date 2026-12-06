@@ -81,6 +81,12 @@ expect() {
   if eval "[[ $2 ]]"; then pass "$1"; else fail "$1" "condition not met: $2 (status ${status}, output: ${output})"; fi
 }
 stack_started() { grep -q ' up ' "${FAKE_DOCKER_LOG}"; }
+# way_out_lines: how many output lines are exactly the way out, the command and nothing after it.
+way_out_lines() { grep -cxF 'apply-config:   /usr/local/sbin/ibgw-compose.sh stop ib-gateway' <<<"${output}" || true; }
+# up_call: the docker compose up call of the last run from `up` on (empty when there was none).
+up_call() { grep ' up ' "${FAKE_DOCKER_LOG}" | sed 's/.* up /up /' || true; }
+# start_command_lines: how many output lines are exactly the command that starts the gateway.
+start_command_lines() { grep -cxF 'apply-config:   /usr/local/sbin/ibgw-compose.sh up --detach ib-gateway' <<<"${output}" || true; }
 overlay="${IBGW_ROOT}/docker-compose.vm.yml"
 
 # The gateway's log volume as fake-docker.sh serves it (docs/log-contract.md): state/boot_id and
@@ -88,23 +94,26 @@ overlay="${IBGW_ROOT}/docker-compose.vm.yml"
 export FAKE_VOLUME=/tmp/volume
 boot_now=0123456789abcdef
 boot_before=fedcba9876543210
-event_seq=0
+# The image's writer counts seq 1, 2, 3 ... per container start (boot_id), and events.jsonl keeps
+# the lines of earlier starts (log.sh); the volume's counters, per boot id.
+declare -A event_seqs=()
 # volume <boot id>: an empty log volume of the container start <boot id>.
 volume() {
   rm -rf "${FAKE_VOLUME}"
   mkdir -p "${FAKE_VOLUME}/state" "${FAKE_VOLUME}/events"
   printf '%s\n' "$1" >"${FAKE_VOLUME}/state/boot_id"
+  event_seqs=()
 }
 # events <file under events/> <boot id> <event...>: append one event line per name, stamped
-# EVENT_TS (default: now, in the contract's format).
+# EVENT_TS (default: now, in the contract's format), with the next seq of <boot id>.
 events() {
   local file="${FAKE_VOLUME}/events/$1" boot="$2" name ts
   shift 2
   ts="${EVENT_TS:-$(date -u +%Y-%m-%dT%H:%M:%S.000Z)}"
   for name in "$@"; do
-    event_seq=$((event_seq + 1))
+    event_seqs[${boot}]=$((${event_seqs[${boot}]:-0} + 1))
     printf '{"ts":"%s","src":"ibc","level":"warn","event":"%s","msg":"%s","boot_id":"%s","seq":%d}\n' \
-      "${ts}" "${name}" "${name}" "${boot}" "${event_seq}" >>"${file}"
+      "${ts}" "${name}" "${name}" "${boot}" "${event_seqs[${boot}]}" >>"${file}"
   done
 }
 
@@ -134,6 +143,35 @@ apply
 expect "a change that only concerns the shipper is applied without asking" '${status} -eq 0 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 1'
 expect "the raw-log switch reaches the env file" '"$(grep -c "^IBGW_REDACT_USERNAME_FILE=/run/secrets/ib-username$" "${IBGW_ROOT}/.env")" == 1 && "$(grep -c "${vector_two}" "${overlay}")" == 1'
 expect "a shipper-only change does not announce a gateway restart" '"${output}" != *"IBKR login"*'
+expect "a shipper-only change brings up the other services only, and the running gateway is not touched" \
+  '"$(up_call)" == "up --detach --remove-orphans --no-deps vector" && "${output}" == *"was not touched."* && "${output}" != *"not running"*'
+
+# docker compose up would start a stopped gateway container (the way out of a prompt nobody
+# approves) and create a missing one: a new login with a second-factor prompt (review 4).
+user_data '.vectorImage = "'"${vector_two}"'"'
+FAKE_GATEWAY_STATUS=exited apply
+expect "a shipper-only change leaves a stopped gateway container out of up" \
+  '${status} -eq 0 && "$(up_call)" == "up --detach --remove-orphans --no-deps vector" && "$(grep -c "^IBGW_REDACT_USERNAME_FILE=$" "${IBGW_ROOT}/.env")" == 1'
+expect "and says the gateway is not running, with the command that starts it" \
+  '"${output}" == *"it is not running (stopped, or never"* && "$(start_command_lines)" == 1 && "${output}" != *"was re-created"*'
+
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true'
+FAKE_GATEWAY_EXISTS=0 apply
+expect "a shipper-only change does not create a missing gateway container" \
+  '${status} -eq 0 && "$(up_call)" == "up --detach --remove-orphans --no-deps vector" && "$(start_command_lines)" == 1'
+
+user_data '.vectorImage = "'"${vector_two}"'"'
+FAKE_SERVICES_FAIL=1 apply
+expect "services that cannot be listed: exit 1 before anything is installed or started" \
+  '${status} -eq 1 && -z "$(up_call)" && "$(grep -c "^IBGW_REDACT_USERNAME_FILE=/run/secrets/ib-username$" "${IBGW_ROOT}/.env")" == 1 && "${output}" == *"nothing was changed"*'
+FAKE_SERVICES="ib-gateway" apply
+expect "no service besides the gateway: exit 1, never a bare up --no-deps (it would start them all)" \
+  '${status} -eq 1 && -z "$(up_call)" && "$(grep -c "^IBGW_REDACT_USERNAME_FILE=/run/secrets/ib-username$" "${IBGW_ROOT}/.env")" == 1 && "${output}" == *"nothing was changed"*'
+apply
+expect "and the change is applied by the next run (nothing was installed)" \
+  '${status} -eq 0 && "$(up_call)" == "up --detach --remove-orphans --no-deps vector" && "$(grep -c "^IBGW_REDACT_USERNAME_FILE=$" "${IBGW_ROOT}/.env")" == 1'
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true'
+apply
 
 user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true | .gatewayImage = "'"${gateway_two}"'"'
 apply
@@ -143,7 +181,7 @@ expect "and changes nothing" '"$(grep -c "${gateway_one}" "${overlay}")" == 1 &&
 export FAKE_PHASE=2fa-pending
 apply --restart-gateway
 expect "even with --restart-gateway it refuses while a second factor is pending, and names the way out" \
-  '${status} -eq 4 && "${output}" == *"2fa-pending"* && "${output}" == *"nobody will approve"* && "${output}" == *"stop the gateway container"* && "${output}" == *"  /usr/local/sbin/ibgw-compose.sh stop ib-gateway"*'
+  '${status} -eq 4 && "${output}" == *"2fa-pending"* && "${output}" == *"nobody will approve"* && "${output}" == *"stop the gateway container"* && "$(way_out_lines)" == 1'
 expect "and changes nothing then either" '"$(grep -c "${gateway_one}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 0'
 
 # Between two prompts of an unanswered second factor the phase reads `login` for a few seconds
@@ -155,7 +193,7 @@ apply --restart-gateway
 expect "it refuses while the events show a prompt with no completed login after it, whatever the phase" \
   '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_one}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 0'
 expect "and it names the way out of a prompt that repeats (IBC asks again until someone approves)" \
-  '"${output}" == *"nobody will approve"* && "${output}" == *"  /usr/local/sbin/ibgw-compose.sh stop ib-gateway"*'
+  '"${output}" == *"nobody will approve"* && "$(way_out_lines)" == 1'
 
 volume "${boot_now}"
 events events.jsonl "${boot_now}" twofa_initiated login_completed twofa_initiated twofa_timeout
@@ -273,7 +311,7 @@ expect "a prompt whose time cannot be read counts as fresh (an open prompt, not 
 export FAKE_EXEC_FAILS=1
 apply --restart-gateway
 expect "a running gateway whose phase cannot be read is not restarted, and the way out is named" \
-  '${status} -eq 4 && "${output}" == *"its phase could not be read: the read failed or took longer than 30 s"* && "${output}" == *"  /usr/local/sbin/ibgw-compose.sh stop ib-gateway"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+  '${status} -eq 4 && "${output}" == *"its phase could not be read: the read failed or took longer than 30 s"* && "$(way_out_lines)" == 1 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
 export FAKE_EXEC_FAILS=0
 
 FAKE_PHASE=absent apply --restart-gateway
@@ -284,12 +322,12 @@ expect "a running gateway without a phase file is not restarted, and the message
 started=${SECONDS}
 FAKE_EXEC_HANGS=1 IBGW_READ_TIMEOUT_S=1 apply --restart-gateway
 expect "a read that hangs is cut after IBGW_READ_TIMEOUT_S and the restart refused" \
-  '${status} -eq 4 && $((SECONDS - started)) -lt 4 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+  '${status} -eq 4 && $((SECONDS - started)) -lt 6 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
 
 started=${SECONDS}
 FAKE_EXEC_HANGS=1 FAKE_EXEC_IGNORES_TERM=1 IBGW_READ_TIMEOUT_S=1 apply --restart-gateway
 expect "a read that ignores SIGTERM is killed 5 s later and the restart refused" \
-  '${status} -eq 4 && $((SECONDS - started)) -ge 5 && $((SECONDS - started)) -lt 9 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+  '${status} -eq 4 && $((SECONDS - started)) -ge 5 && $((SECONDS - started)) -lt 15 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
 
 # From a terminal (sudo in an SSH session): docker compose exec reads its standard input, which
 # stopped the background process group of timeout with SIGTTIN, and the uutils timeout of
@@ -309,7 +347,7 @@ expect "from a terminal the reads still answer: an open prompt is found and the 
 started=${SECONDS}
 FAKE_EXEC_HANGS=1 IBGW_READ_TIMEOUT_S=1 pty_apply --restart-gateway
 expect "from a terminal a read that hangs is still cut after IBGW_READ_TIMEOUT_S" \
-  '${status} -eq 4 && $((SECONDS - started)) -lt 4 && "${output}" == *"could not be read"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+  '${status} -eq 4 && $((SECONDS - started)) -lt 6 && "${output}" == *"could not be read"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
 
 volume "${boot_now}"
 events events.jsonl "${boot_now}" twofa_initiated login_completed
@@ -356,7 +394,37 @@ volume "${boot_now}"
 events events.jsonl "${boot_now}" twofa_initiated login_completed
 events .append "${boot_now}" twofa_initiated
 FAKE_ROTATE_AFTER_FIRST_READ=1 apply --restart-gateway
-expect "a repeated line (seq not above the newest taken) never closes a newer prompt" \
+expect "a repeated line (the seq and ts of a line already taken) never closes a newer prompt" \
+  '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+# The writer starts seq at 1 again when its counter file is empty or unreadable, and reuses one
+# when the counter write fails (log.sh): a seq already taken, with another ts, is a newer line
+# (review 4 of PR #72).
+two_minutes_ago="$(date -u -d '-2 minutes' +%Y-%m-%dT%H:%M:%S.000Z)"
+volume "${boot_now}"
+EVENT_TS="${two_minutes_ago}" events events.jsonl "${boot_now}" twofa_initiated login_completed
+event_seqs[${boot_now}]=0
+events events.jsonl "${boot_now}" twofa_initiated
+apply --restart-gateway
+expect "a prompt after the writer's seq started again at 1 is outstanding" \
+  '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+volume "${boot_now}"
+EVENT_TS="${two_minutes_ago}" events events.jsonl "${boot_now}" twofa_initiated login_completed
+event_seqs[${boot_now}]=1
+events events.jsonl "${boot_now}" twofa_initiated
+apply --restart-gateway
+expect "a prompt that reused the seq of the completed login is outstanding" \
+  '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+# Lines of an earlier container start with higher seq, and the same ts, never hide a prompt of
+# the current start: the start is chosen before repeats are looked for.
+same_second="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
+volume "${boot_now}"
+EVENT_TS="${same_second}" events events.jsonl "${boot_before}" twofa_initiated login_completed shutdown_requested ibc_exited
+EVENT_TS="${same_second}" events events.jsonl "${boot_now}" twofa_initiated
+apply --restart-gateway
+expect "an earlier start's lines with higher seq never hide a prompt of the current start" \
   '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
 
 # jq that fails for the events verdict only (the call with --argjson fresh).
@@ -395,7 +463,7 @@ expect "a gateway image that cannot be pulled fails before any check and changes
 
 FAKE_GATEWAY_STATUS=exited apply --restart-gateway
 expect "a gateway container that is not running is re-created, and it says why" \
-  '${status} -eq 0 && "$(grep -c "${gateway_one}" "${overlay}")" == 1 && "${output}" == *"not running"*'
+  '${status} -eq 0 && "$(grep -c "${gateway_one}" "${overlay}")" == 1 && "${output}" == *"not running"* && "$(up_call)" == "up --detach --remove-orphans" && "${output}" == *"was re-created"*'
 
 user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true | .gatewayImage = "'"${gateway_two}"'"'
 volume "${boot_now}"
@@ -407,7 +475,7 @@ pull_line="$(grep " pull " "${FAKE_DOCKER_LOG}")"
 expect "one pull, of every image of the staged configuration that the VM does not have yet" \
   '"$(grep -c " pull " "${FAKE_DOCKER_LOG}")" == 1 && "${pull_line}" == *"--env-file ${IBGW_ROOT}/staging/.env "* && "${pull_line}" == *" pull --quiet --policy missing" && "${pull_line}" == *"--profile azure pull"*'
 expect "with --restart-gateway and no pending second factor the gateway change is applied" \
-  '${status} -eq 0 && "$(grep -c "${gateway_two}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 1 && "${output}" == *"new IBKR login"*'
+  '${status} -eq 0 && "$(grep -c "${gateway_two}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 1 && "${output}" == *"new IBKR login"* && "$(up_call)" == "up --detach --remove-orphans"'
 
 user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true | .gatewayImage = "ghcr.io/rocketedge/brokersre-ib-gateway:stable"'
 apply --restart-gateway

@@ -243,8 +243,11 @@ Every refusal names the way out when nobody will approve: stop the gateway conta
 script) and run the script again. Waiting does not always help: IB Gateway asks again until
 someone approves, unless `TWOFA_MAX_PROMPTS` caps the prompts (off by default,
 [env-vars](../docs/env-vars.md)). A stopped container stays stopped (`restart:
-unless-stopped`) until the script re-creates it or the VM boots (`ibgw-stack.service` runs
-`up --force-recreate`).
+unless-stopped`) until the script re-creates it for a gateway change, someone starts it, or
+the VM boots (`ibgw-stack.service` runs `up --force-recreate`). An apply without a gateway
+change brings up the other services only, so it never starts a stopped or missing gateway
+container: it says so and prints the command that starts it when a human is ready to approve
+(`/usr/local/sbin/ibgw-compose.sh up --detach ib-gateway`).
 
 A prompt older than 15 minutes with nothing after it no longer blocks (nobody can approve
 it), and the script says so. When the events cannot tell (an image without them, no boot id,

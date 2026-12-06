@@ -27,9 +27,11 @@ Next step.
     `events.jsonl.1`), or jq failing on them. Each read runs
     `sh -c '[ -e "$1" ] || exit 3; exec cat "$1"'` in the container, so a missing file
     (exit 3) is told apart from a failed read; a missing phase file refuses and says so.
-    Each read takes its standard input from `/dev/null`. Lines repeated across a rotation are
-    skipped by their `seq` (one not above the highest already taken), so an older copy of
-    `events.jsonl` can never close a newer prompt.
+    Each read takes its standard input from `/dev/null`. A line whose `seq` and `ts` both
+    equal those of a line already taken in this container start is a repeat (a rotation
+    repeats lines) and is skipped, so an older copy of `events.jsonl` can never close a
+    newer prompt. Only exact repeats: the image's writer starts `seq` at 1 again when its
+    counter file is empty or unreadable and reuses one when the counter write fails.
   Every refusal names the way out when nobody will approve: stop the gateway container with
   `/usr/local/sbin/ibgw-compose.sh stop ib-gateway` (one line, also a run-command script).
   IB Gateway asks again until someone approves (`TWOFA_MAX_PROMPTS` is off by default), so
@@ -37,16 +39,22 @@ Next step.
   longer blocks, and the script says so. When the events cannot tell (no boot id or one that
   is not 16 hex characters, no events file, no event of the current start), the phase
   decides alone, as before, and the script says so. A container that is not running is
-  re-created. jq reads the events as a stream, so a file at its size cap costs no more
+  re-created. An apply without a gateway change (no flag needed) now runs
+  `docker compose up --detach --remove-orphans --no-deps` with every service but the
+  gateway, listed from the staged configuration before anything is installed (exit 1,
+  nothing changed, when that fails or lists none): a plain `up` started a stopped or
+  missing gateway container, a new login with a second-factor prompt, and reported
+  "not touched". When the gateway is not running the script says so and prints
+  `/usr/local/sbin/ibgw-compose.sh up --detach ib-gateway`. jq reads the events as a stream, so a file at its size cap costs no more
   memory. `fake-docker.sh` runs the read's `sh -c` script against a fake log volume (and
   keeps `cat` semantics for a plain `cat`), and fakes a failed pull, a failed or hung exec
-  per path (also one that ignores SIGTERM), each container state, a failing `docker ps` and
-  a rotation between two reads.
-- **Result:** 49 new tests in `azure/tests/apply-config.test.sh` (33 before, 82 now). With
+  per path (also one that ignores SIGTERM), each container state, a failing `docker ps`, a
+  rotation between two reads and the service list (`config --services`).
+- **Result:** 59 new tests in `azure/tests/apply-config.test.sh` (33 before, 92 now). With
   the phase at `login` between two prompts the old script applied the restart: the first new
   test failed with status 0 instead of 4. All tests pass after the change
-  (`azure/tests/run.sh secrets`: 102 checks), and so does the lint group (21 checks:
-  shellcheck, shfmt, line endings). Each of 50 mutants of the guard fails at least one test,
+  (`azure/tests/run.sh secrets`: 112 checks), and so does the lint group (21 checks:
+  shellcheck, shfmt, line endings). Each of 62 mutants of the guard fails at least one test,
   among them: the rotated generation not read, read first or processed last; every boot
   counted; a session end or a rejected login not closing a prompt; the earliest prompt
   deciding instead of the newest; the window 5 s, 60 s or an hour; the pull skipped, its
@@ -58,11 +66,18 @@ Next step.
   way out missing from a refusal or without its command; the read taking standard input (both
   terminal tests then fail in an ubuntu:26.04 container); the read limit fixed
   at 10 s or the SIGKILL delay at 20 s; a missing phase file read as an empty phase; the
-  `seq` de-duplication dropped. Docker behaviour the fake stands in for was checked on
+  repeat check dropped, keyed on `seq` alone or on the highest `seq` taken (the earlier
+  rule), or applied across container starts; `up` with every service, with the gateway,
+  without `--no-deps` or with an empty list; the service list taken after the install; the
+  not-running notice missing, always printed or without its command; a way-out line with
+  an extra word. Docker behaviour the fake stands in for was checked on
   Compose v5.8.1 with a throwaway project: the wrapper's exit 3 comes back through
   `docker compose exec`; exec into a paused or stopped service fails with 1; `docker ps`
   ORs `status` filters and ANDs `label` filters; `pull --policy missing` skips a present
-  image. The image has `sh` and `cat` (checked in a new container from the soak's image).
+  image; with the gateway stopped, `up --detach --remove-orphans --no-deps vector` removes
+  an orphan and re-creates `vector` but leaves the gateway exited (and a removed one
+  absent), while a plain `up --detach --remove-orphans` starts it. The image has `sh` and
+  `cat` (checked in a new container from the soak's image).
 - **What did NOT work / root cause:** the phase is a snapshot. An unanswered prompt times out
   after about three minutes, and IBC logs in again (phase `login` for a few seconds) and
   prompts again, so the old check could pass at the wrong second and restart the Gateway
@@ -89,7 +104,13 @@ Next step.
   standard input from `/dev/null`. The same review found the read limit and the SIGKILL delay
   unpinned by the tests (a hard-coded 10 s and a 20 s delay both passed), a missing phase
   file untested, and a rotation between the two reads able to replay an older
-  `login_completed` over a newer prompt.
+  `login_completed` over a newer prompt. The fourth review found that the first repeat
+  check (skip a `seq` not above the highest taken) failed open after the writer's counter
+  reset or reuse (observed with the image's own `log_event`), that the fixture numbered
+  `seq` across container starts (so applying the check before choosing the start passed),
+  and that the way out it now printed led into an older bug: a later apply without a
+  gateway change started the stopped container (`up` starts every service) and said the
+  gateway was not touched.
 - **Next step:** none planned. The 15-minute window assumes the image's fixed 180 s prompt
   timeout and the default `TWOFA_EXIT_INTERVAL` (60 s); raising either one needs a longer
   window here.
