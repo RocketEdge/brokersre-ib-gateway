@@ -72,7 +72,9 @@ relay_refusals_poll() {
       fi
       relay_refused_pending=$((relay_refused_pending + count))
     fi
-    : >"${file}" 2>/dev/null || true
+    # Grouped: bash reports a file it cannot open on the stderr in force at that moment, so a
+    # trailing 2>/dev/null came too late for it (the container's output is JSON only).
+    { : >"${file}"; } 2>/dev/null || true
   fi
   ((relay_refused_pending > 0)) || return 0
   if [ -n "${relay_refused_reported_at}" ] && ((now - relay_refused_reported_at < interval)); then
@@ -103,7 +105,8 @@ relay_supervise() {
   if [ -n "${allow}" ]; then
     listen+=",range=${allow}"
     suffix="; allowed peers ${allow}"
-    if : >"${relay_log}" 2>/dev/null; then
+    # Grouped, as in relay_refusals_poll: the event below says what bash's error would.
+    if { : >"${relay_log}"; } 2>/dev/null; then
       log_option=(-lf "${relay_log}")
     else
       log_event socat warn relay_log_unwritable "cannot write ${relay_log}: RELAY_ALLOW_CIDR applies, but refused peers will not be reported"

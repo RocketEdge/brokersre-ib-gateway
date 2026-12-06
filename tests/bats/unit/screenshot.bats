@@ -5,6 +5,8 @@
 # and a screenshot is a copy of that file. Opt-in (SCREENSHOTS=yes): the screen can show the
 # username, so nothing is written unless the operator asked for it.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
   : "${BROKERSRE_LIB:?set BROKERSRE_LIB to rootfs/usr/local/lib/brokersre}"
   WORK="$(mktemp -d)"
@@ -109,6 +111,25 @@ files() {
   SCREENSHOTS=yes run shot screenshot_save unknown_window
   [ "$status" -eq 0 ]
   echo "${lines[0]}" | jq -e '.event == "screenshot_failed" and .level == "warn" and .src == "xvfb"' >/dev/null
+}
+
+@test "a time of the last screenshot that cannot be written says nothing on stderr; the picture is saved" {
+  # bash opens a redirect's file before a later 2>/dev/null applies: `printf >.last
+  # 2>/dev/null` put bash's own "Permission denied" into the container's output (JSON only).
+  if [ "$(id -u)" -eq 0 ]; then skip "root writes a file of mode 0444"; fi
+  mkdir -p "${SCREENS}"
+  printf '1000\n' >"${SCREENS}/.last"
+  chmod 0444 "${SCREENS}/.last"
+  SCREENSHOTS=yes SCREENSHOT_NOW=1794441600 run --separate-stderr shot screenshot_save unknown_window
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ] || {
+    echo "stderr: ${stderr}"
+    false
+  }
+  [ "$(files)" == "20261112T000000Z-unknown_window.xwd" ]
+  [ "${#lines[@]}" -eq 1 ]
+  echo "${lines[0]}" | jq -e '.event == "screenshot_saved"' >/dev/null
+  [ "$(cat "${SCREENS}/.last")" == "1000" ]
 }
 
 @test "screenshot.sh as a command takes one screenshot now" {

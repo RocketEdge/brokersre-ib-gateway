@@ -5,6 +5,36 @@ Next step.
 
 ## Change History
 
+### 2026-12-07 — A file that cannot be opened behind `2>/dev/null` no longer prints bash's error (ten sites)
+
+- **What changed:** the ten redirects the H4 entry left in the todo (seven writes, three reads)
+  now have `2>/dev/null` in force before the file's own redirect, so a file that cannot be
+  opened (a directory at the path, no permission, a read-only volume) says nothing on the
+  container's output, while every `&&`, `||` and `if` sees the same status as before. Seven
+  are grouped as `log.sh` does: `login-latch.sh` (the record's write and read),
+  `restart-budget.sh` (the record's write), `rotating-append.sh` (the mirror's position),
+  `screenshot.sh` (`.last`) and both relay-log opens of `start-socat.sh`. The two record loops
+  of `restart-budget.sh` read `done 2>/dev/null <file`, and the log mirror starts its tail as
+  `tail ... 2>/dev/null >fifo &`. The agent contract's redirect gotcha says when the order is
+  used instead of a group.
+- **Result:** ten new unit tests: nine make one or two of the opens fail and assert an empty
+  stderr with the old status and output (each failed before the fix with bash's own
+  `Permission denied` or `Is a directory`, naming the script), and one proves that stopping the
+  mirror ends its tail and lets the mirror exit (it failed against a grouped tail). Full unit
+  suite in the image (`8e1cc5c`'s soak build, uid 1000): 788 passed, none failed or skipped;
+  shellcheck and shfmt clean over every tracked shell file.
+- **What did not work / what was learned:** root cause: bash performs a command's redirections
+  left to right and reports a file it cannot open on the stderr in force at that moment, so a
+  trailing `2>/dev/null` comes too late for the open before it. A group is not always neutral:
+  `{ tail ...; } 2>/dev/null &` is a subshell with the tail as its child (the image's bash
+  5.3.9), so `$!` was the subshell, the mirror's kill left the tail holding the pipe open and
+  the stop waited on the writer for ever; written in order, `$!` stays the tail. The loops' open
+  fails only when the record changes between their `[ -r ]` check and the read; the test makes
+  that race deterministic by shadowing `[` for the call. Reads guarded by `[ -r ]` alone and
+  without any `2>/dev/null` (`current_phase`, `.last`, the mirror's state and others) print a
+  read error when a directory sits at the path: a separate todo item, not changed here.
+- **Next step:** Linux CI on the pull request; then the `[ -r ]`-only reads (`tasks/todo.md`).
+
 ### 2026-12-06 — A Gateway whose session IBKR expired is ended for a fresh login (H4, ADR 0020)
 
 - **What changed:** the classifier turns IBKR's expiry text ("The security tokens associated

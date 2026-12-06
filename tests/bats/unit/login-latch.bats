@@ -5,6 +5,8 @@
 # keyed on the identity of the credential source (the modification times of the secret files),
 # never on its content: nothing derived from a password is written anywhere.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
   : "${BROKERSRE_LIB:?set BROKERSRE_LIB to rootfs/usr/local/lib/brokersre}"
   export LOG_DIR="$(mktemp -d)"
@@ -104,6 +106,22 @@ reject() {
   [ ! -e "${LATCH}" ]
 }
 
+@test "a rejection that cannot be written returns 1 and says nothing on stderr" {
+  # bash opens a redirect's file before a later 2>/dev/null applies, so `printf >tmp
+  # 2>/dev/null` put bash's own "Permission denied" into the container's output (JSON only).
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  chmod 0500 "${LOG_DIR}/state"
+  run --separate-stderr reject
+  chmod 0700 "${LOG_DIR}/state"
+  [ "$status" -eq 1 ]
+  [ -z "$stderr" ] || {
+    echo "stderr: ${stderr}"
+    false
+  }
+  [ ! -e "${LATCH}" ]
+  [ -z "$(ls -A "${LOG_DIR}/state")" ]
+}
+
 # --- the state at the next start --------------------------------------------------------------
 
 @test "without a recorded rejection the state is none" {
@@ -161,6 +179,21 @@ reject() {
       return 1
     }
   done
+}
+
+@test "a record that cannot be opened is unreadable and says nothing on stderr" {
+  # The record exists ([ -e ] passes) but its read fails: bash's own "Permission denied" for
+  # the open came out ahead of the later 2>/dev/null.
+  if [ "$(id -u)" -eq 0 ]; then skip "root reads a file of mode 0000"; fi
+  reject
+  chmod 0000 "${LATCH}"
+  run --separate-stderr latch login_latch_state
+  [ "$status" -eq 0 ]
+  [ "$output" == "unreadable" ]
+  [ -z "$stderr" ] || {
+    echo "stderr: ${stderr}"
+    false
+  }
 }
 
 @test "a rejection recorded without a usable fingerprint never holds a start" {

@@ -83,7 +83,9 @@ screenshot_save() {
     log_event xvfb warn screenshot_failed "a screenshot could not be written to the log volume"
     return 0
   fi
-  printf '%s\n' "${now}" >"${dir}/.last" 2>/dev/null || true
+  # Grouped: bash reports a file it cannot open on the stderr in force at that moment, so a
+  # trailing 2>/dev/null came too late for it (the container's output is JSON only).
+  { printf '%s\n' "${now}" >"${dir}/.last"; } 2>/dev/null || true
   size="$(stat -c %s "${dir}/${name}" 2>/dev/null || echo 0)"
   # The names start with the time, so name order is age order: drop all but the newest.
   mapfile -t kept < <(find "${dir}" -maxdepth 1 -name '*.xwd' -printf '%f\n' 2>/dev/null | sort)

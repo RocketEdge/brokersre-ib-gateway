@@ -77,7 +77,12 @@ login_latch_set() {
   file="$(login_latch_file)"
   tmp="${file}.tmp.${BASHPID}"
   mkdir -p "${file%/*}" 2>/dev/null || true
-  if printf 'v1 %s %s\n' "$(login_latch_current)" "$(ts_now)" >"${tmp}" 2>/dev/null && mv -f "${tmp}" "${file}" 2>/dev/null; then
+  # The braces put 2>/dev/null in force before the file's redirect: bash reports a file it
+  # cannot open on the stderr in force at that moment, and the container's output is JSON only.
+  # They also cover the two command substitutions, which bash expands before it applies a
+  # command's own redirects: a raw sha256sum or cut error of the credential fingerprint stays
+  # out of the output too.
+  if { printf 'v1 %s %s\n' "$(login_latch_current)" "$(ts_now)" >"${tmp}"; } 2>/dev/null && mv -f "${tmp}" "${file}" 2>/dev/null; then
     return 0
   fi
   rm -f "${tmp}" 2>/dev/null
@@ -117,7 +122,8 @@ login_latch_state() {
     printf 'clear'
     return 0
   fi
-  read -r version latched since extra <"${file}" 2>/dev/null || true
+  # Grouped, so that a record that exists but cannot be opened prints nothing (see login_latch_set).
+  { read -r version latched since extra <"${file}"; } 2>/dev/null || true
   if [ "${version}" != "v1" ] || [ -n "${extra}" ] \
     || ! [[ "${latched}" =~ ^(files:[0-9a-f]{16}|env|none|unknown)$ ]] \
     || ! [[ "${since}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]]; then

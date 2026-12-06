@@ -134,6 +134,8 @@ restart_budget_quick_failures() {
     printf '0'
     return 0
   fi
+  # `done 2>/dev/null <file`, in that order: bash opens the record before a later 2>/dev/null
+  # applies, and a record that became unreadable after the check above printed bash's own error.
   while read -r v kind epoch boot extra; do
     [ "${v}" = "v1" ] || continue
     # No leading zero: bash arithmetic would read it as octal (and print an error to stdout's
@@ -155,7 +157,7 @@ restart_budget_quick_failures() {
         end_epochs["${boot}"]="${epoch}"
         ;;
     esac
-  done <"${file}" 2>/dev/null
+  done 2>/dev/null <"${file}"
   n="${#start_epochs[@]}"
   next="${now}"
   for ((i = n - 1; i >= 0; i--)); do
@@ -205,6 +207,7 @@ restart_budget_relogins() {
     printf '0'
     return 0
   fi
+  # `done 2>/dev/null <file`, in that order, as in restart_budget_quick_failures.
   while read -r v kind epoch boot extra; do
     [ "${v}" = "v1" ] || continue
     [[ "${epoch}" =~ ^[1-9][0-9]{0,11}$ ]] || continue
@@ -215,7 +218,7 @@ restart_budget_relogins() {
         if [ "${epoch}" -le "${now}" ] && [ $((now - epoch)) -le 86400 ]; then count+=1; fi
         ;;
     esac
-  done <"${file}" 2>/dev/null
+  done 2>/dev/null <"${file}"
   printf '%s' "${count}"
 }
 
@@ -295,10 +298,14 @@ restart_budget_append() {
   # A directory (or anything else) in the record's place is left alone: a rename would move the
   # temporary file into it.
   if [ -e "${file}" ] && [ ! -f "${file}" ]; then return 1; fi
+  # The outer braces put 2>/dev/null in force before the temporary file's redirect: bash
+  # reports a file it cannot open on the stderr in force at that moment (JSON only here).
   if {
-    if [ -f "${file}" ]; then tail -n $((keep - 1)) -- "${file}"; fi
-    printf '%s\n' "$1"
-  } >"${tmp}" 2>/dev/null && mv -f "${tmp}" "${file}" 2>/dev/null; then
+    {
+      if [ -f "${file}" ]; then tail -n $((keep - 1)) -- "${file}"; fi
+      printf '%s\n' "$1"
+    } >"${tmp}"
+  } 2>/dev/null && mv -f "${tmp}" "${file}" 2>/dev/null; then
     return 0
   fi
   rm -f "${tmp}" 2>/dev/null

@@ -308,17 +308,35 @@
   mutants F1a to F1d killed), the `session_expired` screenshot waits 1 s for the dialog, the README's
   `SCREENSHOTS` row, the record-length claim corrected by experiment (48 other ends), the doctor names the
   values read as no cap (`docs/changes.md`, the H4 entry's re-review round)
-- [ ] Linux CI on the pushed fix rounds; a re-review of the F1/F2 round; merge (the local gates passed on
+- [x] Linux CI on the pushed fix rounds; a re-review of the F1/F2 round; merge (the local gates passed on
   2026-12-07 for both rounds: lint, full unit suite in the image, CI bats, the self-healing container group;
-  sidecar in the first round, untouched by the second)
+  sidecar in the first round, untouched by the second). Done: PR #75 merged 2026-12-06 19:25 UTC as `8e1cc5c`
+  after a narrow verification round; CI 17/17 on `2d3ab9e`; post-merge CI, Publish, Sidecar publish, Sidecar,
+  Windows kit and CodeQL all green
 - [ ] Soak image rebuilt from merged main with `SCREENSHOTS=yes` before 2026-12-13 01:00 America/New_York
-  (EST, UTC-5; = 06:00 UTC = 14:00 SGT, UTC+8); watch the first real expiry on it and record the real `Gateway dialog text` line
-- [ ] Other opens whose failure reaches stderr despite `2>/dev/null` (bash opens left to right; group the
+  (EST, UTC-5; = 06:00 UTC = 14:00 SGT, UTC+8): done, the operator's paper soak runs an image built with
+  `scripts/build-image.sh --channel stable --strict` from a clean checkout of `8e1cc5c` since 2026-12-06 19:29 UTC
+  (IBC `3.24.2-rocketedge.2`, `SCREENSHOTS=yes`, paper login in 6 s). Open: watch the first real expiry on it and
+  record the real `Gateway dialog text` line
+- [x] Other opens whose failure reaches stderr despite `2>/dev/null` (bash opens left to right; group the
   redirect in braces first, as `log.sh` and `liveness_marker_value` do now). Writes: `login-latch.sh:80`,
   `restart-budget.sh:300` (the record), `rotating-append.sh:79`, `screenshot.sh:86`, `start-socat.sh:75` and
   `:106`, `tail-gateway-logs.sh:73`. Reads: `login-latch.sh:120` (guarded by `[ -e ]` only, so an
   unreadable latch file prints bash's error), `restart-budget.sh:158` and `:218` (the `done <file 2>/dev/null`
   of both loops; the `[ -r ]` guard before each leaves only a race). The entrypoint's
-  marker reads were fixed in the H4 review round (2026-12-06)
+  marker reads were fixed in the H4 review round (2026-12-06). Done 2026-12-07 (branch
+  `fix/quiet-failed-redirects`): seven sites grouped; the two loops and the mirror's background `tail` put
+  `2>/dev/null` first instead (a backgrounded group is a subshell with the tail as its child, so `$!` would
+  not be the tail: measured, a kill of `$!` left the tail running); a test for each site (the two loops share
+  one), each red before the fix
+- [ ] Reads guarded by `[ -r ]` alone and without any `2>/dev/null`: a directory at the path passes the guard and
+  `read` prints `read: 0: read error: Is a directory` (the image's bash 5.3.9), a FIFO blocks the read.
+  `common.sh:112` (`current_phase`), `liveness.sh:167`, `log.sh:59` and `:65`, `screenshot.sh:75`,
+  `tail-gateway-logs.sh:57` and `entrypoint.sh:201` read files on the log or run volume; `doctor.sh:823` and
+  `java-env.sh:36` read cgroup files. Also, found by the review of PR #76: `common.sh:39` (a secret file) and
+  `doctor.sh:311`, both behind `[ -f ]` and `[ -r ]` (a race only); `classify-ibc-log.sh:200` (the known-windows
+  list, behind `[ -r ]`) and `:184` (the image's own pattern table, with no guard at all). Decide per site (a
+  regular-file check and a grouped read, as `log.sh` reads `state/boot_id`); found 2026-12-07, not in the list
+  above
 - [ ] A scheduled weekly login (the design review's primary fix, H4 its safety net) and a runbook for the weekly
   re-authentication of a live account: owner decision

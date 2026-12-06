@@ -3,6 +3,8 @@
 # of the Gateway's own logs). A long-running gateway must not fill its log volume, rotation
 # must not lose a line, and a container restart must not copy the same lines twice.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
   : "${BROKERSRE_LIB:?set BROKERSRE_LIB to rootfs/usr/local/lib/brokersre}"
   WORK="$(mktemp -d)"
@@ -21,12 +23,13 @@ teardown() {
   rm -rf "${WORK}"
 }
 
-# start_mirror: run tail-gateway-logs.sh in the background against the scratch directories.
-# Output is discarded and bats' own descriptor 3 is closed, otherwise bats waits for the
-# background process before it reports the test.
+# start_mirror [STDERR_FILE]: run tail-gateway-logs.sh in the background against the scratch
+# directories. Output is discarded (standard error goes to STDERR_FILE when given) and bats'
+# own descriptor 3 is closed, otherwise bats waits for the background process before it
+# reports the test.
 start_mirror() {
   TWS_SETTINGS_PATH="${WORK}/settings" LOG_DIR="${WORK}/logs" MIRROR_INTERVAL_S=1 \
-    "${BROKERSRE_LIB}/tail-gateway-logs.sh" >/dev/null 2>&1 3>&- &
+    "${BROKERSRE_LIB}/tail-gateway-logs.sh" >/dev/null 2>"${1:-/dev/null}" 3>&- &
   MIRROR_PID=$!
 }
 
@@ -102,6 +105,20 @@ lines_in() { wc -l <"$1"; }
   [ ! -e "${LOG}.1" ]
 }
 
+@test "a state file that cannot be written says nothing on stderr and every line still arrives" {
+  # bash opens a redirect's file before a later 2>/dev/null applies: `printf >state.tmp
+  # 2>/dev/null` put bash's own "Is a directory" into the container's output (JSON only).
+  mkdir "${WORK}/state.tmp"
+  run --separate-stderr bash -c "printf 'one\ntwo\n' | '${BROKERSRE_LIB}/rotating-append.sh' '${LOG}' --state '${WORK}/state' id 0"
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ] || {
+    echo "stderr: ${stderr}"
+    false
+  }
+  [ "$(cat "${LOG}")" == $'one\ntwo' ]
+  [ ! -e "${WORK}/state" ]
+}
+
 @test "the mirror copies the Gateway launcher log into the log volume" {
   mkdir -p "${WORK}/settings" "${WORK}/logs"
   printf 'l1\nl2\nl3\n' >"${WORK}/settings/launcher.log"
@@ -149,4 +166,52 @@ lines_in() { wc -l <"$1"; }
   printf 'l2\n' >>"${WORK}/settings/launcher.log"
   wait_until 10 bash -c "[ \"\$(wc -l <'${WORK}/logs/jts/launcher.log')\" = 2 ]"
   [ "$(cat "${WORK}/logs/jts/launcher.log")" == $'l1\nl2' ]
+}
+
+# Called directly (not through bash -c), so pgrep -f cannot match a shell whose own command
+# line holds the pattern.
+launcher_tail_running() { pgrep -f "follow=descriptor ${WORK}/settings/launcher.log" >/dev/null; }
+launcher_tail_gone() { ! launcher_tail_running; }
+# process_gone PID: true once PID has ended (bash reaps its background children itself).
+process_gone() { ! kill -0 "$1" 2>/dev/null; }
+# mkfifo_calls_at_least N: true once the stand-in mkfifo below ran N times.
+mkfifo_calls_at_least() { [ -s "${MKFIFO_CALLS}" ] && [ "$(wc -l <"${MKFIFO_CALLS}")" -ge "$1" ]; }
+
+@test "stopping the mirror ends its tail, so the writer drains and the mirror exits" {
+  # The mirror kills the pid it kept from `tail ... &` ($!). Were that a subshell with the
+  # tail as its child (what `{ tail ...; } 2>/dev/null &` gives), the kill would leave the tail
+  # holding the pipe open, the writer would never see its end, and the stop would hang.
+  mkdir -p "${WORK}/settings" "${WORK}/logs"
+  printf 'l1\n' >"${WORK}/settings/launcher.log"
+  start_mirror
+  wait_until 10 bash -c "[ \"\$(wc -l <'${WORK}/logs/jts/launcher.log')\" = 1 ]"
+  launcher_tail_running
+  kill "${MIRROR_PID}"
+  wait_until 10 launcher_tail_gone
+  wait_until 10 process_gone "${MIRROR_PID}"
+  MIRROR_PID=""
+  # The writer recorded the position it reached when the tail ended.
+  [ "$(cut -d' ' -f2 "${WORK}/logs/jts/.mirror/launcher.state")" == "3" ]
+}
+
+@test "a pipe the tail cannot open says nothing on stderr and the mirror goes on" {
+  # bash opens a redirect's file before a later 2>/dev/null applies: `tail ... >fifo
+  # 2>/dev/null &` put bash's own "Permission denied" into the container's output (JSON only).
+  if [ "$(id -u)" -eq 0 ]; then skip "root opens a file of mode 0444 for writing"; fi
+  mkdir -p "${WORK}/settings" "${WORK}/logs" "${WORK}/run" "${WORK}/bin"
+  printf 'l1\n' >"${WORK}/settings/launcher.log"
+  # A stand-in mkfifo that leaves an empty read-only FILE where the pipe should be: the reading
+  # end (rotating-append.sh) opens it and finds it empty, the tail's `>` cannot open it.
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$1" >>"${MKFIFO_CALLS}"' ': >"$1"' 'chmod 0444 "$1"' >"${WORK}/bin/mkfifo"
+  chmod +x "${WORK}/bin/mkfifo"
+  export MKFIFO_CALLS="${WORK}/mkfifo-calls" PATH="${WORK}/bin:${PATH}" RUN_DIR="${WORK}/run"
+  start_mirror "${WORK}/stderr"
+  # The mirror makes a new pipe only after it found the previous tail dead (kill -0), so by
+  # the third call two tails have failed to open theirs.
+  wait_until 15 mkfifo_calls_at_least 3
+  [ ! -s "${WORK}/stderr" ] || {
+    echo "stderr: $(cat "${WORK}/stderr")"
+    false
+  }
+  kill -0 "${MIRROR_PID}"
 }

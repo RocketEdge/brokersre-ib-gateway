@@ -74,9 +74,11 @@ rotate() {
 }
 
 # save_state: write "<id> <bytes>" atomically so a reader never sees a half-written record.
+# The braces put 2>/dev/null in force before the file's redirect: bash reports a file it cannot
+# open on the stderr in force at that moment, and the container's output is JSON only.
 save_state() {
   [ -n "${state_file}" ] || return 0
-  printf '%s %s\n' "${state_id}" "${consumed}" >"${state_file}.tmp" 2>/dev/null \
+  { printf '%s %s\n' "${state_id}" "${consumed}" >"${state_file}.tmp"; } 2>/dev/null \
     && mv -f "${state_file}.tmp" "${state_file}" 2>/dev/null
   last_saved="${SECONDS}"
 }
