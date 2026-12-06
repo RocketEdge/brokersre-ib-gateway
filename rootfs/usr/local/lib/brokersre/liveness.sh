@@ -314,16 +314,28 @@ liveness_trip() {
 # TWS_SETTINGS_PATH, which is what ibcstart.sh's find_auto_restart uses (`find -type f`, no
 # -L, so a symbolic link is neither used there nor removed here). After IBKR expired the session
 # such a file holds the expired tokens, and a start that found it would launch the Gateway into
-# the same dialog. Only when TWS_SETTINGS_PATH is an absolute directory other than / (anything
-# else: one line on stderr, nothing removed). A removal that fails is said on stderr; the caller
-# goes on. Always returns 0.
+# the same dialog. Only when TWS_SETTINGS_PATH is absolute and its canonical form (`realpath -m`:
+# `.`, `..`, repeated slashes and symbolic links resolved) is a directory other than / (anything
+# else: one line on stderr, nothing removed). Why canonical: `/.`, `/./` and `/../` are / too,
+# and `find /. -mindepth 2 -maxdepth 2` would sweep every /*/autorestart (review probe E). The
+# absolute check comes first, on the value as given: realpath would turn a relative path into
+# one below the watchdog's working directory. The find runs on the canonical path and is bounded
+# to 5 s (SIGKILL 1 s later), like the watchdog's looks at the processes: a settings volume that
+# hangs must not keep the trip from stopping the Gateway. A removal that fails or does not
+# finish is said on stderr; the caller goes on. Always returns 0.
 liveness_remove_autorestart() {
-  local settings="${TWS_SETTINGS_PATH:-}"
-  if [[ "${settings}" != /* ]] || [[ "${settings}" =~ ^/+$ ]] || [ ! -d "${settings}" ]; then
+  local settings="${TWS_SETTINGS_PATH:-}" canonical="" rc=0
+  if [[ "${settings}" == /* ]]; then
+    canonical="$(realpath -m -- "${settings}" 2>/dev/null)" || canonical=""
+  fi
+  if [[ "${canonical}" != /* ]] || [[ "${canonical}" =~ ^/+$ ]] || [ ! -d "${canonical}" ]; then
     echo "liveness: TWS_SETTINGS_PATH is not an absolute directory other than / ('${settings}'): no autorestart file removed" >&2
     return 0
   fi
-  if ! find "${settings}" -mindepth 2 -maxdepth 2 -type f -name autorestart -delete 2>/dev/null; then
+  timeout -k 1 5 find "${canonical}" -mindepth 2 -maxdepth 2 -type f -name autorestart -delete 2>/dev/null || rc=$?
+  if [ "${rc}" -eq 124 ] || [ "${rc}" -eq 137 ]; then
+    echo "liveness: removing the autorestart files below ${settings} did not finish within 5 s" >&2
+  elif [ "${rc}" -ne 0 ]; then
     echo "liveness: removing the autorestart files below ${settings} failed" >&2
   fi
   return 0

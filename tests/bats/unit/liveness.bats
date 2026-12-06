@@ -525,11 +525,39 @@ relogin_events() {
 @test "a settings path that is unset, relative, / or not a directory removes nothing and says so" {
   local value
   : >"${WORK}/a-file"
-  for value in "" "relative/settings" "/" "//" "${WORK}/missing" "${WORK}/a-file"; do
+  # /. /./ and /../ are / too (review probe E): find /. -mindepth 2 -maxdepth 2 would sweep
+  # /*/autorestart. So is a path that climbs out of a directory to the root.
+  for value in "" "relative/settings" "/" "//" "/." "/./" "/../" "${WORK}/../../../../../../.." \
+    "${WORK}/missing" "${WORK}/a-file"; do
     TWS_SETTINGS_PATH="${value}" run --separate-stderr liveness_remove_autorestart
     [ "${status}" -eq 0 ]
     [[ "${stderr}" == "liveness: TWS_SETTINGS_PATH is not an absolute directory other than /"* ]] || { echo "${value}: ${stderr}"; false; }
   done
+}
+
+@test "a settings path given with . and .. is removed below its canonical directory only" {
+  local s="${TWS_SETTINGS_PATH}"
+  mkdir -p "${s}/abcdefgh" "${WORK}/other/abcdefgh"
+  : >"${s}/abcdefgh/autorestart"
+  : >"${WORK}/other/abcdefgh/autorestart"
+  TWS_SETTINGS_PATH="${WORK}/other/../settings/." run --separate-stderr liveness_remove_autorestart
+  [ "${status}" -eq 0 ]
+  [ -z "${stderr}" ]
+  [ ! -e "${s}/abcdefgh/autorestart" ]
+  [ -e "${WORK}/other/abcdefgh/autorestart" ]
+}
+
+@test "a removal that does not finish is ended within its bound and said on stderr" {
+  # A find that never returns (a settings path on a volume that hangs): the removal is bounded
+  # like the watchdog's other looks, so the trip goes on to stop the Gateway.
+  printf '%s\n' '#!/usr/bin/env bash' 'exec sleep 120' >"${WORK}/bin/find"
+  chmod +x "${WORK}/bin/find"
+  SECONDS=0
+  PATH="${WORK}/bin:${PATH}" run --separate-stderr timeout 30 bash -c \
+    "source '${BROKERSRE_LIB}/log.sh'; source '${BROKERSRE_LIB}/liveness.sh'; liveness_remove_autorestart"
+  [ "${status}" -eq 0 ]
+  [ "${SECONDS}" -lt 15 ]
+  [[ "${stderr}" == *"liveness: removing the autorestart files below ${TWS_SETTINGS_PATH} did not finish within 5 s"* ]]
 }
 
 @test "a relative settings path is refused even where it names a directory with an autorestart file" {
