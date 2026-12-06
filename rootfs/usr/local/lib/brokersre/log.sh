@@ -148,10 +148,12 @@ phase_write() {
 # later ts; a NUL byte in the last line hides its newline from mapfile, which leaves an
 # empty line in the file. The file is never cut back to its size before a failed append: a
 # tailer that read the cut bytes keeps its offset, and would lose the start of the next line.
-# Rotation: LOG_MAX_BYTES (default 10485760, a decimal of at most 18 digits) and LOG_KEEP
-# (default 3, a decimal of at most 9 digits, leading zeros allowed); other values fall back to
-# the defaults. Unlike the other logs' writers (sampler.sh, rotating-append.sh), a rotation
-# here never overwrites a generation it could not move and moves nothing into a directory.
+# Rotation: LOG_MAX_BYTES (default 10485760, a positive decimal of at most 18 digits without a
+# leading zero) and LOG_KEEP (default 3, a decimal of at most 9 digits, a leading zero read as
+# decimal); other values fall back to the defaults. A rotation here moves nothing into a
+# directory (sampler.sh and rotating-append.sh still do), never overwrites a generation it
+# could not move (rotating-append.sh still does) and never costs the event (sampler.sh drops
+# its sample when a step fails); the other writers are a todo.
 log_event_persist() {
   local dir="$1" boot="$2" body="$3" file="$1/events.jsonl"
   local seq_boot="" seq=0 newest=0 line lead="" max="${LOG_MAX_BYTES:-10485760}" keep="${LOG_KEEP:-3}" size=0 i

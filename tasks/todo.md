@@ -227,13 +227,16 @@
 ## Follow-ups from the review of #73 (2026-12-06)
 
 - [ ] Bring the other writers' rotation to `log.sh`'s rule (`log_event_persist`: move only up to the lowest
-  generation path that holds no regular file, stop at the first failed move, `mv -fT`). `sampler.sh`
-  (`append_sample`, `metrics/metrics.jsonl`) and `rotating-append.sh` (`ibc/ibc.log`, the mirrored Gateway logs)
-  still move with a plain `mv -f`: a directory at a generation path takes a generation in (and the next rotation
-  replaces that copy), a generation that cannot be moved is overwritten, and one stuck low lets the ones above it be
-  dropped one rotation at a time. `rotating-append.sh` also accepts `LOG_KEEP` with a leading zero (`08` fails in
-  bash arithmetic, `010` is 8) and `LOG_MAX_BYTES`/`LOG_KEEP` values longer than bash's arithmetic holds; `doctor`
-  checks neither variable. Found by the review of #73, round 5.
+  generation path that holds no regular file, stop at the first failed move, `mv -fT`, never cost the line). Both
+  still move with a plain `mv -f`. `rotating-append.sh` (`ibc/ibc.log`, the mirrored Gateway logs) goes on after a
+  failed step: a directory at a generation path takes a generation in (and the next rotation replaces that copy), a
+  generation that cannot be moved is overwritten, and one stuck low lets the ones above it be dropped one rotation at
+  a time. `sampler.sh` (`append_sample`, `metrics/metrics.jsonl`) stops at a failed step and drops that sample
+  (return 1): metrics stop flowing while a rotation step fails (a directory at the oldest path stops them for good
+  once the file is past the cap), a directory at a middle path still takes a generation in, and a generation stuck
+  low costs the ones above it one per sample. `rotating-append.sh` also accepts `LOG_KEEP` with a leading zero (`08`
+  and `09` fail on stderr and break its shift, `010` is 8) and `LOG_MAX_BYTES`/`LOG_KEEP` values longer than bash's
+  arithmetic holds; `doctor` checks neither variable. Found by the review of #73, rounds 5 and 6.
 - [ ] A rotation that stops at a generation it cannot move or remove (a directory at a generation path, a generation that
   cannot be moved, the file bind-mounted on its own) and `LOG_KEEP=0` with a counter that cannot be written leave
   `events/events.jsonl` uncapped, and

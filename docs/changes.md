@@ -46,14 +46,16 @@ Next step.
   names the one event whose two copies differ: an append cut just before its own newline is
   completed by the next event's leading newline. The comment in `azure/vm/apply-config.sh` says why its reader still never
   deduplicates by `seq` (images up to `cc6c97a` repeat one, and a VM can run such an image).
-  `LOG_MAX_BYTES` counts only as a decimal of at most 18 digits and `LOG_KEEP` as one of at
-  most 9, read in base 10 (a leading zero was octal: `08` printed an error on every event past
-  the cap and the file never rotated); other values mean the defaults. The log contract says
-  that only the events file rotates this way, `docs/env-vars.md` gives the value rules, the
-  recipes and the architecture diagram name the uncapped corners, and the todo holds the
-  other writers (`sampler.sh`, `rotating-append.sh`), which still move with a plain `mv -f`.
+  `LOG_MAX_BYTES` counts only as a positive decimal of at most 18 digits without a leading
+  zero and `LOG_KEEP` as a decimal of at most 9 digits, read in base 10 (a leading zero was
+  octal: `08` printed an error on every event past the cap and the file never rotated);
+  other values mean the defaults. The log contract says that only the events file rotates
+  this way and what each other writer does instead, `docs/env-vars.md` gives the value
+  rules, the recipes and the architecture diagram name the uncapped corners, and the todo
+  holds the other writers (`rotating-append.sh` goes on after a failed step and overwrites;
+  `sampler.sh` stops and drops the sample), which still move with a plain `mv -f`.
 - **Result:** 50 new tests in `tests/bats/unit/log.bats` (71 in the file, 21 before; the
-  rotation test covers both a missing and an empty `events.jsonl`). 54 of 54 mutants of the writer are
+  rotation test covers both a missing and an empty `events.jsonl`). 57 of 57 mutants of the writer are
   caught, each by the test aimed at it: no newest line, the newest line or the counter always
   winning, no rotated file, a newest line of any boot, a partial line accepted, the last line
   only, the window read oldest first, the window read by command substitution, no newline
@@ -72,8 +74,9 @@ Next step.
   that counts any path as a generation or starts at the top whatever the lowest free path,
   the oldest deleted while a lower path is free, the temporary path's removal skipping a
   dangling symlink, and a counter write that does not check that the temporary path is gone,
-  or that follows a symlink there; `LOG_MAX_BYTES` or `LOG_KEEP` without a length bound, and
-  `LOG_KEEP` read as octal. Before the fix,
+  or that follows a symlink there; `LOG_MAX_BYTES` or `LOG_KEEP` without a length bound or
+  with one a place wider, `LOG_KEEP` read as octal, and a `LOG_KEEP` with a leading zero
+  refused. Before the fix,
   7 of the 11 tests its first review added failed
   on the first version of this change (a cut append, a cut line after a rotation, the
   temporary file, both `LOG_KEEP=0` rotation tests, NUL bytes, the lock file), the rotation
@@ -88,7 +91,9 @@ Next step.
   the FIFO ends with status 124; its other 3 new tests and 3 changed ones guard checks
   `7368b1d` already has and pass there), the 3 tests of the sixth round on the sixth
   version (`53affcc`: `LOG_KEEP=08`, and 20-digit `LOG_MAX_BYTES` and `LOG_KEEP`, each
-  printing on stderr), and 14 of the first 20 new tests fail on `main`'s writer.
+  printing on stderr; the seventh round moved them to the bounds, 19 and 10 digits, and
+  gave the `08` test three generations, so each now kills the mutant aimed at it), and 14
+  of the first 20 new tests fail on `main`'s writer.
 - **What did not work / what was learned:** `main`'s writer appended the line, then wrote the
   counter, and treated a failed counter write as a failed event, so a counter write that kept
   failing made every later event repeat the last `seq` that reached the counter, and a counter
@@ -154,7 +159,13 @@ Next step.
   bash's arithmetic holds, printed on stderr (on `main` too, where the regex already
   accepted them); that the contract's cap paragraph read as if it covered every log file,
   while the metrics and IBC writers still move with a plain `mv -f`; and that a symlink to a
-  regular file at a generation path counts as a generation rather than being replaced.
+  regular file at a generation path counts as a generation rather than being replaced. The
+  seventh review approved and found that the three parsing tests did not pin what
+  they claimed (with one generation planted, `LOG_KEEP=08` read as the default 3 passed too,
+  and either bound could widen by a place), that the new sentences gave the metrics writer
+  the IBC writer's behaviour (`sampler.sh` stops at a failed step and drops the sample, so
+  it overwrites nothing but stops the metrics), and that "a decimal of at most 18 digits"
+  also describes `0` and `0200`, which fall back to the default.
 - **Next step:** ships with the next image build; the monorepo pins the image through
   `image-pin.yml` and the operator-run `regression-paper`. The monorepo's mirror of the log
   contract (`docs/log-contract.md`, "without gaps") is corrected there. The other writers'

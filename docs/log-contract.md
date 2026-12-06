@@ -309,10 +309,13 @@ place, so it grows past `LOG_MAX_BYTES`. A stopped rotation costs at most the ol
 generation, once, as a completed one would. Nothing is moved into a directory or through a
 symlink: at a generation path a symlink to a regular file counts as a generation (moved, and
 at last deleted, as a link; its target is never touched), and any other symlink is replaced.
-Nothing reports a stopped rotation yet. The writers of `metrics/metrics.jsonl`, `ibc/ibc.log`
-and the mirrored Gateway logs still rotate with a plain move: a directory at one of their
-generation paths takes a generation in, and a generation that cannot be moved is overwritten
-(an image todo). Rotation happens between
+Nothing reports a stopped rotation yet. The image's other writers still rotate with a plain
+move (an image todo). The writer of `ibc/ibc.log` and the mirrored Gateway logs moves a
+generation into a directory at a generation path and overwrites a generation it could not
+move. The writer of `metrics/metrics.jsonl` moves a generation into a directory at a middle
+generation path; a step that fails ends its rotation and drops that sample, so a generation
+stuck low costs the generations above it one per sample, and a directory at the oldest path
+stops the metrics once the file is past the cap. Rotation happens between
 two lines, never inside one. A reader follows a file by name, reopens it when the inode changes,
 and tolerates a partial last line. The mirror copies each source line once: a container restart
 continues after the last line already mirrored.
