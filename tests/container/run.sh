@@ -69,20 +69,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# create_container extra-docker-args...: the test container ibgw-test, created but not started,
-# so a test can put files into it first (docker cp works on a created container).
-create_container() {
+# test_container run|create extra-docker-args...: the test container ibgw-test with the suite's
+# secrets and paper mode, started (`docker run -d`) or only created (`docker create`, so that a
+# test can put files into it first: docker cp works on a created container). run_container keeps
+# `docker run -d`: tests/bats/ci/build-image.bats drives the smoke test through a docker stub that
+# records that call.
+test_container() {
+  local -a how=(run -d)
+  if [ "$1" = create ]; then how=(create); fi
+  shift
   docker rm -f ibgw-test >/dev/null 2>&1 || true
-  docker create --name ibgw-test \
+  docker "${how[@]}" --name ibgw-test \
     -v "${secrets_source}:/run/secrets:ro" \
     -e TWS_USERID_FILE=/run/secrets/ib-username \
     -e TWS_PASSWORD_FILE=/run/secrets/ib-password \
     -e TRADING_MODE=paper \
     "$@" "${IMAGE}" >/dev/null
 }
-run_container() { # extra-docker-args...
-  create_container "$@" && docker start ibgw-test >/dev/null
-}
+# run_container / create_container extra-docker-args...: test_container run / create.
+run_container() { test_container run "$@"; }
+create_container() { test_container create "$@"; }
 wait_for() { # seconds command...
   local t="$1"
   shift
