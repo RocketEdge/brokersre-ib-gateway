@@ -309,12 +309,13 @@ ended_starts_every() {
 
 @test "every kind of end is accepted" {
   local kind
-  for kind in requested ibc liveness preflight; do
+  for kind in requested ibc liveness preflight session_expired; do
     RESTART_BUDGET_NOW=1000000 restart_budget_record_end "${kind}"
   done
   run cat "${RECORD}"
-  [ "${#lines[@]}" -eq 4 ]
+  [ "${#lines[@]}" -eq 5 ]
   [ "${lines[3]}" = "v1 end 1000000 0123456789abcdef preflight" ]
+  [ "${lines[4]}" = "v1 end 1000000 0123456789abcdef session_expired" ]
 }
 
 @test "the record keeps its last 100 lines" {
@@ -339,4 +340,130 @@ ended_starts_every() {
   restart_budget_record_start
   read -r _ _ epoch _ <"${RECORD}"
   [ "$((EPOCHSECONDS - epoch))" -le 5 ]
+}
+
+# --- H4: re-logins after IBKR expired the session (ADR 0020) -----------------------------------
+# A session_expired end is an end like any other for the streak, and a second, separate rule caps
+# re-logins that each lived long: RESTART_BUDGET_RELOGINS (default 2; 0 = off) of them recorded
+# after the last requested stop and within the last 24 h make the next start hold.
+
+# relogin_end BOOT START END: one start that the watchdog ended for an expired session.
+relogin_end() {
+  printf 'v1 start %s %s\nv1 end %s %s session_expired\n' "$2" "$1" "$3" "$1" >>"${RECORD}"
+}
+
+@test "an expired session that ends a start quickly is a quick failure like any other unrequested end" {
+  local i
+  for i in 1 2 3 4 5; do
+    relogin_end "b00000000000000${i}" $((1000000 + i * 60)) $((1000001 + i * 60))
+  done
+  export RESTART_BUDGET_NOW=1000400 RESTART_BUDGET_RELOGINS=0
+  run restart_budget_quick_failures
+  [ "${output}" = "5" ]
+}
+
+@test "two re-logins within 24 h hold the next start (default 2), though each lived long" {
+  relogin_end b000000000000001 1000000 1036000
+  relogin_end b000000000000002 1036060 1072000
+  export RESTART_BUDGET_NOW=1072060
+  run restart_budget_quick_failures
+  [ "${output}" = "0" ]
+  run restart_budget_relogins
+  [ "${output}" = "2" ]
+  restart_budget_relogins_exhausted
+  [ "${RESTART_BUDGET_RELOGIN_COUNT}" = "2" ]
+  [ "${RESTART_BUDGET_RELOGIN_LIMIT}" = "2" ]
+}
+
+@test "one re-login does not hold" {
+  relogin_end b000000000000001 1000000 1036000
+  export RESTART_BUDGET_NOW=1036060
+  run restart_budget_relogins_exhausted
+  [ "${status}" -eq 1 ]
+}
+
+@test "a re-login more than 24 h ago does not count; one exactly 24 h ago does" {
+  relogin_end b000000000000001 1000000 1036000
+  relogin_end b000000000000002 1036060 1100000
+  export RESTART_BUDGET_NOW=$((1036000 + 86401))
+  run restart_budget_relogins
+  [ "${output}" = "1" ]
+  export RESTART_BUDGET_NOW=$((1036000 + 86400))
+  run restart_budget_relogins
+  [ "${output}" = "2" ]
+}
+
+@test "a requested stop resets the re-login count" {
+  relogin_end b000000000000001 1000000 1036000
+  printf '%s\n' 'v1 start 1036060 b000000000000002' 'v1 end 1040000 b000000000000002 requested' >>"${RECORD}"
+  relogin_end b000000000000003 1040060 1072000
+  export RESTART_BUDGET_NOW=1072060
+  run restart_budget_relogins
+  [ "${output}" = "1" ]
+  run restart_budget_relogins_exhausted
+  [ "${status}" -eq 1 ]
+}
+
+@test "only session_expired ends are re-logins" {
+  local kind i=1
+  for kind in ibc liveness preflight; do
+    printf 'v1 start %s b00000000000000%s\nv1 end %s b00000000000000%s %s\n' \
+      $((1000000 + i * 40000)) "${i}" $((1030000 + i * 40000)) "${i}" "${kind}" >>"${RECORD}"
+    i=$((i + 1))
+  done
+  export RESTART_BUDGET_NOW=1200000
+  run restart_budget_relogins
+  [ "${output}" = "0" ]
+}
+
+@test "a re-login recorded in the future (the clock was stepped back) does not count" {
+  relogin_end b000000000000001 1000000 1036000
+  relogin_end b000000000000002 1036060 1072000
+  export RESTART_BUDGET_NOW=1050000
+  run restart_budget_relogins
+  [ "${output}" = "1" ]
+}
+
+@test "RESTART_BUDGET_RELOGINS=0 never holds, a larger cap holds later, and it is apart from RESTART_BUDGET" {
+  relogin_end b000000000000001 1000000 1036000
+  relogin_end b000000000000002 1036060 1072000
+  export RESTART_BUDGET_NOW=1072060
+  RESTART_BUDGET_RELOGINS=0 run restart_budget_relogins_exhausted
+  [ "${status}" -eq 1 ]
+  RESTART_BUDGET_RELOGINS=3 run restart_budget_relogins_exhausted
+  [ "${status}" -eq 1 ]
+  relogin_end b000000000000003 1072060 1072100
+  export RESTART_BUDGET_NOW=1072160
+  RESTART_BUDGET_RELOGINS=3 run restart_budget_relogins_exhausted
+  [ "${status}" -eq 0 ]
+  # The quick-failure breaker switched off leaves the re-login cap in force.
+  RESTART_BUDGET=0 run restart_budget_relogins_exhausted
+  [ "${status}" -eq 0 ]
+}
+
+@test "an invalid RESTART_BUDGET_RELOGINS means the default and is named for the preflight" {
+  relogin_end b000000000000001 1000000 1036000
+  relogin_end b000000000000002 1036060 1072000
+  export RESTART_BUDGET_NOW=1072060
+  local value
+  for value in many -1 2.5 " 2" 1234567890; do
+    RESTART_BUDGET_RELOGINS="${value}" run restart_budget_invalid_settings
+    [ "${output}" = "RESTART_BUDGET_RELOGINS" ] || { echo "'${value}': ${output}"; false; }
+    RESTART_BUDGET_RELOGINS="${value}" run restart_budget_relogins_exhausted
+    [ "${status}" -eq 0 ]
+  done
+}
+
+@test "the record keeps two lines per re-login the cap counts" {
+  local t=1000000 i
+  export RESTART_BUDGET_RELOGINS=80
+  for ((i = 0; i < 85; i++)); do
+    BOOT_ID="$(printf 'c%015d' "${i}")"
+    RESTART_BUDGET_NOW="${t}" restart_budget_record_start
+    RESTART_BUDGET_NOW=$((t + 700)) restart_budget_record_end session_expired
+    t=$((t + 800))
+  done
+  export RESTART_BUDGET_NOW="${t}"
+  run restart_budget_relogins
+  [ "${output}" -ge 80 ]
 }
