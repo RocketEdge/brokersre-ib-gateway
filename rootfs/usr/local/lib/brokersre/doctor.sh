@@ -84,7 +84,7 @@ doctor_known_names=(
   RELAY_ALLOW_CIDR RELAY_REFUSED_REPORT_S LOGIN_LATCH LOGIN_CRED_FINGERPRINT
   SCREENSHOTS SCREENSHOT_KEEP SCREENSHOT_MIN_INTERVAL_S SCREENSHOT_NOW VNC_VIEW_ONLY
   MEM_HIGH_PCT MEM_HIGH_FOR_S RELAY_POLL_S IBC_KNOWN_WINDOWS IBC_CMD UNKNOWN_WINDOW_GRACE_S
-  RESTART_BUDGET RESTART_BUDGET_WINDOW_S RESTART_BUDGET_MIN_UPTIME_S RESTART_BUDGET_NOW
+  RESTART_BUDGET RESTART_BUDGET_WINDOW_S RESTART_BUDGET_MIN_UPTIME_S RESTART_BUDGET_RELOGINS RESTART_BUDGET_NOW
   LIVENESS_ACTION LIVENESS_INTERVAL_S LIVENESS_FAILURES LIVENESS_GRACE_S LIVENESS_TIMEOUT_S
   LIVENESS_STOP_GRACE_S LIVENESS_KILL_GRACE_S LIVENESS_NOW LIVENESS_HANDSHAKE LIVENESS_IBC_CMD
   LIVENESS_PGREP LIVENESS_PKILL LIVENESS_IBC_PID
@@ -1011,9 +1011,14 @@ check_disk_space() {
 #         choose. The names are listed; values are not quoted (none is a secret, but the rule
 #         of this file is names only for operator variables that may be mistyped).
 #   WARN  RESTART_BUDGET=0 (no crash-loop breaker: a start that fails every time logs in again
-#         at every restart) and, on its own line, LIVENESS_ACTION none, off or no (a hung
-#         Gateway is reported but never ended). Both are deliberate switches, like
-#         LOGIN_LATCH=off.
+#         at every restart), RESTART_BUDGET_RELOGINS=0 (no cap on re-logins after an expired
+#         session, H4, ADR 0020) and LIVENESS_ACTION none, off or no (a hung Gateway is reported
+#         but never ended, and a Gateway whose session expired waits for a person), one line
+#         each. All are deliberate switches, like LOGIN_LATCH=off.
+#   WARN  TRADING_MODE=live, H4 on (LIVENESS_ACTION not none) and TWOFA_MAX_PROMPTS unset, 0 or
+#         not a whole number (the classifier's reading): the weekly re-login after IBKR expires
+#         the session asks the phone for a second factor, and IBC asks again about every 190 s
+#         without end when nobody answers. Paper accounts are not warned (no second factor).
 #   WARN  a test hook is set (RESTART_BUDGET_NOW, LIVENESS_NOW, LIVENESS_HANDSHAKE,
 #         LIVENESS_IBC_CMD, LIVENESS_PGREP, LIVENESS_PKILL, LIVENESS_IBC_PID): they exist for the
 #         unit tests and change the decisions (a fixed clock makes every start look 0 s long;
@@ -1023,7 +1028,7 @@ check_disk_space() {
 # held) is the entrypoint's to report (needs_human), because the preflight runs after the
 # entrypoint has recorded this start and would count it.
 check_self_healing() {
-  local name=self_healing invalid limit window min_uptime warned=0 hooks="" hook
+  local name=self_healing invalid limit window min_uptime relogins max_prompts warned=0 hooks="" hook
   invalid="$(restart_budget_invalid_settings)"
   invalid+="${invalid:+ }$(liveness_invalid_settings)"
   invalid="${invalid% }"
@@ -1043,19 +1048,32 @@ check_self_healing() {
   limit="$(restart_budget_setting RESTART_BUDGET 5 0)"
   window="$(restart_budget_setting RESTART_BUDGET_WINDOW_S 1800 1)"
   min_uptime="$(restart_budget_setting RESTART_BUDGET_MIN_UPTIME_S 600 1)"
+  relogins="$(restart_budget_setting RESTART_BUDGET_RELOGINS 2 0)"
+  # The classifier reads anything but a whole number as 0 (no cap), so the doctor does too.
+  max_prompts="${TWOFA_MAX_PROMPTS:-0}"
+  [[ "${max_prompts}" =~ ^[0-9]{1,9}$ ]] || max_prompts=0
   liveness_read_settings
   if [ "${limit}" -eq 0 ]; then
     warned=1
     doctor_result WARN "${name}" "RESTART_BUDGET=0: no restart budget; a start that fails every time logs in again at every restart, without end" \
       "remove RESTART_BUDGET unless something else bounds the restarts"
   fi
+  if [ "${relogins}" -eq 0 ]; then
+    warned=1
+    doctor_result WARN "${name}" "RESTART_BUDGET_RELOGINS=0: no cap on re-logins after an expired session; a session that keeps expiring (or a false match) logs in again at every start, and a live account is asked for a second factor each time" \
+      "remove RESTART_BUDGET_RELOGINS unless something else bounds the re-logins"
+  fi
   if [ "${LIVENESS_ACTION_EFFECTIVE}" = "none" ]; then
     warned=1
-    doctor_result WARN "${name}" "LIVENESS_ACTION=none: a Gateway whose API stops answering is never ended, and only HEALTHCHECK_API=handshake reports it (unhealthy)" \
-      "remove LIVENESS_ACTION unless something else acts on an unresponsive API"
+    doctor_result WARN "${name}" "LIVENESS_ACTION=none: a Gateway whose API stops answering is never ended, and only HEALTHCHECK_API=handshake reports it (unhealthy); a Gateway whose session IBKR expired is not ended either and waits at its login dialog for a person" \
+      "remove LIVENESS_ACTION unless something else acts on an unresponsive API and on an expired session"
+  elif [ "${TRADING_MODE:-}" = "live" ] && [ "$((10#${max_prompts}))" -eq 0 ]; then
+    warned=1
+    doctor_result WARN "${name}" "TRADING_MODE=live with TWOFA_MAX_PROMPTS unset or 0: after IBKR expires the session (weekly), the new login asks the account's phone for a second factor, and an unanswered prompt is asked again about every 190 s without end" \
+      "set TWOFA_MAX_PROMPTS (for example 3) so that unanswered prompts stop and hold the gateway for a person, or make sure someone answers the weekly prompt; see docs/env-vars.md"
   fi
   [ "${warned}" -eq 0 ] || return 0
-  doctor_result PASS "${name}" "a start holds after ${limit} quick failures in a row (each lived under ${min_uptime} s, at most ${window} s apart); a logged-in Gateway whose API misses ${LIVENESS_FAILURES_MAX} handshakes ${LIVENESS_INTERVAL} s apart is ended and the container exits 75"
+  doctor_result PASS "${name}" "a start holds after ${limit} quick failures in a row (each lived under ${min_uptime} s, at most ${window} s apart); a logged-in Gateway whose API misses ${LIVENESS_FAILURES_MAX} handshakes ${LIVENESS_INTERVAL} s apart is ended and the container exits 75; a Gateway whose session IBKR expired is ended the same way, for a new login, at most ${relogins} times in 24 h"
 }
 
 # check_ibkr_reachable (--online only): a TCP connection to one of IBKR's login servers

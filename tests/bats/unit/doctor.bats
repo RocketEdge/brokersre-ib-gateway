@@ -26,7 +26,7 @@ setup() {
     STRICT_ENV DOCTOR_STRICT DOCTOR_TCP DOCTOR_RESULT_FILE TZ VNC_SERVER_PASSWORD VNC_SERVER_PASSWORD_FILE \
     LOGIN_LATCH LOGIN_CRED_FINGERPRINT RESTART_BUDGET RESTART_BUDGET_WINDOW_S RESTART_BUDGET_MIN_UPTIME_S \
     LIVENESS_ACTION LIVENESS_INTERVAL_S LIVENESS_FAILURES LIVENESS_GRACE_S LIVENESS_TIMEOUT_S \
-    LIVENESS_STOP_GRACE_S LIVENESS_KILL_GRACE_S
+    LIVENESS_STOP_GRACE_S LIVENESS_KILL_GRACE_S RESTART_BUDGET_RELOGINS TWOFA_MAX_PROMPTS
   RESULT="${RUN_DIR}/doctor.result"
   REAL_PATH="${PATH}"
   stub_df
@@ -1389,9 +1389,68 @@ record_rejection() {
   [ "${#lines[@]}" -eq 2 ]
 }
 
+@test "self_healing: the PASS detail names the re-login after an expired session and its cap (H4)" {
+  run check self_healing
+  one_result PASS self_healing
+  [[ "$(detail)" == *"a Gateway whose session IBKR expired is ended the same way, for a new login"* ]]
+  [[ "$(detail)" == *"at most 2 times in 24 h"* ]]
+  RESTART_BUDGET_RELOGINS=5 run check self_healing
+  one_result PASS self_healing
+  [[ "$(detail)" == *"at most 5 times in 24 h"* ]]
+}
+
+@test "self_healing: WARN naming RESTART_BUDGET_RELOGINS when it is not a whole number" {
+  RESTART_BUDGET_RELOGINS=two run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"not valid, so the default is used: RESTART_BUDGET_RELOGINS"* ]]
+}
+
+@test "self_healing: WARN when RESTART_BUDGET_RELOGINS=0 lifts the cap on re-logins" {
+  RESTART_BUDGET_RELOGINS=0 run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"RESTART_BUDGET_RELOGINS=0"* ]]
+  [[ "$(detail)" == *"second factor"* ]]
+  [[ "$(fix)" == *"remove RESTART_BUDGET_RELOGINS"* ]]
+}
+
+@test "self_healing: a live account without a second-factor cap is warned about the weekly re-login" {
+  TRADING_MODE=live run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"TRADING_MODE=live"* ]]
+  [[ "$(detail)" == *"TWOFA_MAX_PROMPTS"* ]]
+  [[ "$(detail)" == *"about every 190 s"* ]]
+  [[ "$(fix)" == *"TWOFA_MAX_PROMPTS"* ]]
+  TRADING_MODE=live TWOFA_MAX_PROMPTS=0 run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"TWOFA_MAX_PROMPTS"* ]]
+  # The classifier reads a value that is not a whole number as 0 (no cap).
+  TRADING_MODE=live TWOFA_MAX_PROMPTS=three run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"TWOFA_MAX_PROMPTS"* ]]
+}
+
+@test "self_healing: no second-factor warning for paper, for a cap, or when the watchdog is off" {
+  TRADING_MODE=live TWOFA_MAX_PROMPTS=3 run check self_healing
+  one_result PASS self_healing
+  TRADING_MODE=paper run check self_healing
+  one_result PASS self_healing
+  # With LIVENESS_ACTION=none the image never logs in again on its own: only the switch is warned about.
+  TRADING_MODE=live LIVENESS_ACTION=none run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"LIVENESS_ACTION=none"* ]]
+  [[ "$(detail)" != *"TWOFA_MAX_PROMPTS"* ]]
+}
+
+@test "self_healing: the watchdog-off warning names the expired session too (H4 shares the switch)" {
+  LIVENESS_ACTION=none run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"a Gateway whose session IBKR expired is not ended either"* ]]
+  [[ "$(fix)" == *"an expired session"* ]]
+}
+
 @test "self_healing: its variables are known, and a misspelt one gets the closest name" {
   local name
-  for name in RESTART_BUDGET RESTART_BUDGET_WINDOW_S RESTART_BUDGET_MIN_UPTIME_S RESTART_BUDGET_NOW \
+  for name in RESTART_BUDGET RESTART_BUDGET_WINDOW_S RESTART_BUDGET_MIN_UPTIME_S RESTART_BUDGET_RELOGINS RESTART_BUDGET_NOW \
     LIVENESS_ACTION LIVENESS_INTERVAL_S LIVENESS_FAILURES LIVENESS_GRACE_S LIVENESS_TIMEOUT_S \
     LIVENESS_STOP_GRACE_S LIVENESS_KILL_GRACE_S LIVENESS_NOW LIVENESS_HANDSHAKE LIVENESS_IBC_CMD \
     LIVENESS_PGREP LIVENESS_PKILL LIVENESS_IBC_PID; do
