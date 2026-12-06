@@ -8,11 +8,15 @@ setup() {
   export LOG_DIR="$(mktemp -d)"
   export IBC_PATTERNS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/ibc-patterns.tsv"
   export IBC_KNOWN_WINDOWS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/known-windows.txt"
+  # The expired-session marker (ADR 0020) goes here, never into the image's /run/brokersre.
+  export RUN_DIR="$(mktemp -d)"
   FIXTURE="${BATS_TEST_DIRNAME}/../../fixtures/ibc-synthetic.log"
 }
 
 teardown() {
-  rm -rf "${LOG_DIR}"
+  # Tests that make a directory read-only must not leave it undeletable.
+  chmod -R u+rwx "${LOG_DIR}" "${RUN_DIR}" 2>/dev/null || true
+  rm -rf "${LOG_DIR}" "${RUN_DIR}"
 }
 
 @test "fixture is marked synthetic so nobody mistakes it for real evidence" {
@@ -712,7 +716,7 @@ SENTINEL='2026-12-05 10:00:09:000 IBC: version: 3.24.2'
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   run awk -F'\t' '!/^#/ && NF { rows++; if (NF != 4) bad++ } END { print rows + 0, bad + 0 }' "${IBC_PATTERNS}"
-  [ "$output" == "12 0" ]
+  [ "$output" == "13 0" ]
 }
 
 # The review of 2026-12-05 fed this to the title-based row: no event at all, because the title
@@ -1012,4 +1016,183 @@ ANSWERED_AT_ONCE=(
 @test "timestamps are UTC ISO-8601 with milliseconds" {
   run bash -c "printf '%s\n' '2026-11-01 09:03:07:000 IBC: Login has completed' | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .ts"
   [[ "$output" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]]
+}
+
+# --- H4: IBKR's weekly expiry of the session tokens (ADR 0020) ---------------------------------
+# The message of the Gateway's "IBKR Gateway" dialog (seen on a screenshot of the paper soak,
+# 2026-12-06), and the line the IBC fork 3.24.2-rocketedge.2 logs for it (GatewayDialogHandler,
+# right after IBC's label echo). The line is synthetic until the first expiry on the new IBC.
+EXPIRY_TEXT='Connection to server failed: The security tokens associated with your login credentials have expired (routinely) in accordance with our security protocols. Please manually enter your username and password to access IBKR Gateway.'
+EXPIRY_LINE="2026-12-06 07:18:18:745 IBC: Gateway dialog text: ${EXPIRY_TEXT}"
+EXPIRY_FIXTURE="${BATS_TEST_DIRNAME}/../../fixtures/ibc-real-session-expired.log"
+
+# set_phase PHASE: the phase file as the entrypoint or the classifier left it.
+set_phase() {
+  mkdir -p "${LOG_DIR}/state"
+  echo "$1" >"${LOG_DIR}/state/phase"
+}
+
+# marker_is_recent: the expired-session marker exists and holds an epoch of the last minute.
+marker_is_recent() {
+  local epoch now
+  read -r epoch <"${RUN_DIR}/session-expired" || return 1
+  [[ "${epoch}" =~ ^[0-9]+$ ]] || return 1
+  now="$(date +%s)"
+  [ "$((now - epoch))" -ge 0 ] && [ "$((now - epoch))" -le 60 ]
+}
+
+@test "the real expiry fixture is labelled as real; its one non-IBC line is the empty end of IBC's label echo" {
+  run head -1 "${EXPIRY_FIXTURE}"
+  [[ "$output" == "# REAL LOG, scrubbed"* ]]
+  run bash -c "tail -n +2 '${EXPIRY_FIXTURE}' | grep -n -v -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]+ IBC: '"
+  [ "$output" == "8:" ]
+}
+
+@test "REAL weekly expiry under IBC 3.24.2: nothing names the cause, the dialog is only an unknown window" {
+  # Today's IBC echoes the dialog's labels only, so the classifier cannot tell an expired session
+  # from any other dialog: the gap the IBC fork closes.
+  export UNKNOWN_WINDOW_GRACE_S=0
+  set_phase logged-in
+  run bash -c "tail -n +2 '${EXPIRY_FIXTURE}' | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+  [ "$status" -eq 0 ]
+  [ "$output" == "unknown_window" ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
+@test "the real expiry with the fork's dialog-text line: one session_expired, phase login, the marker, no unknown window" {
+  export UNKNOWN_WINDOW_GRACE_S=1
+  set_phase logged-in
+  # The dialog opens and IBC echoes its labels (fixture lines 2 to 9), the fork's line follows,
+  # then IBC's Activated and Focused reports of the same dialog (lines 10 and 11).
+  { sed -n '2,9p' "${EXPIRY_FIXTURE}"; printf '%s\n' "${EXPIRY_LINE}"; sed -n '10,11p' "${EXPIRY_FIXTURE}"; } \
+    >"${LOG_DIR}/expiry.log"
+  # Input stays open past the grace period: the dialog would be reported by then if it still
+  # counted as an unknown window.
+  run bash -c "{ cat '${LOG_DIR}/expiry.log'; sleep 2; } | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r '.event + \" \" + .level'"
+  [ "$status" -eq 0 ]
+  [ "$output" == "session_expired warn" ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "login" ]
+  marker_is_recent
+}
+
+@test "the session_expired event carries fixed text, never IBKR's message" {
+  set_phase logged-in
+  run bash -c "printf '%s\n' '${EXPIRY_LINE}' | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .msg"
+  [ "$output" == "session_expired" ]
+}
+
+@test "the expiry text counts in a label echo, a continuation line, a Login error dump and in lower case" {
+  local line
+  for line in \
+    "2026-12-06 07:18:18:744 IBC: ${EXPIRY_TEXT}" \
+    'The security tokens associated with your login credentials have expired (routinely) in accordance with our security protocols.' \
+    '<html><body>Connection to server failed: The security  tokens	associated with   your login credentials have expired (routinely)' \
+    'security tokens associated with your login credentials have expired'; do
+    set_phase logged-in
+    rm -f "${RUN_DIR}/session-expired"
+    run classify "${line}"
+    [ "$output" == "session_expired" ] || { echo "not matched: ${line}"; false; }
+    [ "$(cat "${LOG_DIR}/state/phase")" == "login" ]
+    [ -e "${RUN_DIR}/session-expired" ]
+  done
+}
+
+@test "text that only resembles IBKR's expiry is no event" {
+  local line
+  set_phase logged-in
+  for line in \
+    '2026-12-06 07:18:18:745 IBC: Gateway dialog text: The security tokens associated with your login credentials will expire on Sunday' \
+    '2026-12-06 07:18:18:745 IBC: Gateway dialog text: security tokens associated with your credentials have expired' \
+    '2026-12-06 07:18:18:745 IBC: Gateway dialog text: security-tokens associated with your login credentials have expired' \
+    '2026-12-06 07:18:18:745 IBC: Gateway dialog text: Connection to server failed: The specified user has multiple Paper Trading users associated with it'; do
+    run classify "${line}"
+    [ -z "$output" ] || { echo "matched: ${line}"; false; }
+  done
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
+@test "an expiry from logged-in, login or restarting sets phase login and leaves the marker" {
+  local phase
+  for phase in logged-in login restarting; do
+    set_phase "${phase}"
+    rm -f "${RUN_DIR}/session-expired"
+    run classify "${EXPIRY_LINE}"
+    [ "$output" == "session_expired" ]
+    [ "$(cat "${LOG_DIR}/state/phase")" == "login" ] || { echo "${phase} became $(cat "${LOG_DIR}/state/phase")"; false; }
+    marker_is_recent || { echo "no marker from ${phase}"; false; }
+  done
+}
+
+@test "an expiry in any other phase changes no phase and leaves no marker (a person or the entrypoint has it)" {
+  local phase
+  for phase in needs-human existing-session 2fa-pending stopping stopped exited test-mode starting; do
+    set_phase "${phase}"
+    run classify "${EXPIRY_LINE}"
+    # The event still tells the operator.
+    [ "$output" == "session_expired" ]
+    [ "$(cat "${LOG_DIR}/state/phase")" == "${phase}" ] || { echo "${phase} became $(cat "${LOG_DIR}/state/phase")"; false; }
+    [ ! -e "${RUN_DIR}/session-expired" ] || { echo "marker from ${phase}"; false; }
+  done
+}
+
+@test "an expiry without a phase file leaves no marker" {
+  run classify "${EXPIRY_LINE}"
+  [ "$output" == "session_expired" ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
+@test "the session_expired row is the table's first row, so no other row can take its lines" {
+  run bash -c "grep -v -E '^(#|$)' '${IBC_PATTERNS}' | head -1 | cut -f1,3,4"
+  [ "$output" == $'session_expired\t\twarn' ]
+}
+
+@test "a completed login after the expiry removes the marker" {
+  set_phase logged-in
+  run classify "${EXPIRY_LINE}" '2026-12-06 07:19:30:000 IBC: Login has completed'
+  [ "$output" == $'session_expired\nlogin_completed' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
+@test "IBC's stop message after the expiry keeps the marker (it is no login)" {
+  set_phase logged-in
+  run classify "${EXPIRY_LINE}" '2026-12-06 07:36:34:043 IBC: Login has completed: exiting via [File, Close] menu'
+  [ "$output" == "session_expired" ]
+  marker_is_recent
+}
+
+@test "a phase file that cannot be written still leaves the marker" {
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  set_phase logged-in
+  chmod 0500 "${LOG_DIR}/state"
+  run classify "${EXPIRY_LINE}"
+  [ "$output" == "session_expired" ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+  marker_is_recent
+}
+
+@test "after the second-factor cap no expiry leaves a marker, even when needs-human could not be written" {
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  export TWOFA_MAX_PROMPTS=1 IBC_CMD=/bin/true
+  set_phase logged-in
+  chmod 0500 "${LOG_DIR}/state"
+  run classify \
+    '2026-12-06 07:00:00:000 IBC: Second Factor Authentication initiated' \
+    '2026-12-06 07:03:10:000 IBC: Second Factor Authentication initiated' \
+    "${EXPIRY_LINE}"
+  [ "$output" == $'twofa_initiated\ntwofa_initiated\nneeds_human\nsession_expired' ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
+@test "a marker that cannot be written is said on stderr and the classifier goes on" {
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  set_phase logged-in
+  chmod 0500 "${RUN_DIR}"
+  run bash -c "printf '%s\n' '${EXPIRY_LINE}' '2026-12-06 07:19:30:000 IBC: Login has completed' \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' 2>'${LOG_DIR}/stderr' | jq -r .event"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'session_expired\nlogin_completed' ]
+  [ "$(cat "${LOG_DIR}/stderr")" == "classify-ibc-log: cannot write ${RUN_DIR}/session-expired: the liveness watchdog will not end the expired session" ]
 }

@@ -52,6 +52,11 @@
 #   - rejected-login latch (login-latch.sh): IBKR's rejection (`login_failed_dialog`) is
 #     recorded on the log volume so that no later start sends the same credentials again
 #     (`login_latch_set`); a completed login removes the record (`login_latch_cleared`).
+#   - expired session (ADR 0020): IBKR's words for the weekly expiry of the session tokens
+#     (`session_expired`) move the phase to login and write ${RUN_DIR}/session-expired (the
+#     epoch), but only from logged-in, login or restarting and not after the prompt cap's
+#     hold; the liveness watchdog consumes the marker and ends the Gateway for a fresh login. A
+#     completed login removes the marker. A marker that cannot be written is said on stderr.
 #   - exit status is 0 at end of input.
 set -u
 # Lines are bytes here. In a UTF-8 locale bash can drop bytes when the time limit of a read
@@ -322,17 +327,46 @@ set_overdue() {
   done
 }
 
+# session_expired_request: IBKR has expired the session (ADR 0020). The windows already open
+# (IBKR's own dialog among them) are no longer waited for: the session is over and the dialog
+# would otherwise be reported as unknown_window every week. Only from logged-in, login or
+# restarting does the phase move to login (the Gateway is logged out: the relay closes and the
+# health check stops claiming a login) and a marker ask the liveness watchdog to end the Gateway
+# for a fresh login. A state that waits for a person (needs-human, existing-session,
+# 2fa-pending, the prompt cap's hold) or belongs to the entrypoint is left alone: invariant 6
+# never turns it into an exit, and a pending second factor is never interrupted. The marker is
+# also written when the phase file could not be written (a full log volume must not cost the
+# trip); it holds the epoch of the event. The classifier itself ends nothing.
+session_expired_request() {
+  local status=0 marker="${RUN_DIR:-/run/brokersre}/session-expired"
+  forget_windows
+  [ "${held}" -eq 0 ] || return 0
+  phase_write login --only-from=logged-in,login,restarting || status=$?
+  [ "${status}" -eq 3 ] && return 0
+  # Braces: the stderr redirect must be in force before bash tries to open the marker.
+  if ! { printf '%s\n' "${EPOCHSECONDS}" >"${marker}"; } 2>/dev/null; then
+    echo "classify-ibc-log: cannot write ${marker}: the liveness watchdog will not end the expired session" >&2
+  fi
+}
+
 # after_event EVENT: bookkeeping that outlives the line (the windows of a Gateway process
-# that was replaced, the second-factor prompt cap, the rejected-login latch).
+# that was replaced, the second-factor prompt cap, the rejected-login latch, an expired
+# session).
 after_event() {
   case "$1" in
     ibc_version)
       forget_windows
       ;;
+    session_expired)
+      session_expired_request
+      ;;
     login_completed)
       prompts=0
       # These credentials work: a rejection recorded earlier no longer applies.
       login_latch_clear ibc "a login completed"
+      # A login that completed after an expiry (a person at the console, IBC's own cold restart
+      # on an older Gateway) cancels the request to end the Gateway.
+      rm -f "${RUN_DIR:-/run/brokersre}/session-expired" 2>/dev/null || true
       ;;
     login_failed_dialog)
       if login_latch_set; then
