@@ -7,6 +7,14 @@
 # the entrypoint, sets phase stopping and ends the Gateway: IBC's STOP first, SIGTERM to the JVM
 # after LIVENESS_STOP_GRACE_S, SIGKILL after LIVENESS_KILL_GRACE_S. Every probe, signal and the
 # clock are hooks, so nothing here talks to a Gateway or waits for real intervals.
+#
+# H4 (ADR 0020): a marker the classifier leaves for a session IBKR expired makes the next tick
+# ask for the relogin trip, with no grace period and no probe; the trip runs only from
+# logged-in, login or restarting, reports session_expired_relogin, marks the trip for the
+# entrypoint, removes the autorestart files that hold the expired tokens and ends the Gateway
+# as H3 does.
+
+bats_require_minimum_version 1.5.0
 
 setup() {
   : "${BROKERSRE_LIB:?set BROKERSRE_LIB to rootfs/usr/local/lib/brokersre}"
@@ -20,6 +28,10 @@ setup() {
   mkdir -p "${LOG_DIR}/state" "${RUN_DIR}" "${WORK}/bin"
   EVENTS="${LOG_DIR}/events/events.jsonl"
   printf 'logged-in\n' >"${LOG_DIR}/state/phase"
+  # The image sets TWS_SETTINGS_PATH; the H4 trip removes autorestart files below it, so the
+  # tests point it at a scratch directory of their own.
+  export TWS_SETTINGS_PATH="${WORK}/settings"
+  mkdir -p "${TWS_SETTINGS_PATH}"
   # Stand-ins. The handshake answers with the status in ${WORK}/handshake (0 or 1) and records
   # its arguments. The JVM is alive while ${WORK}/alive says yes; it dies on exactly the action
   # named in ${WORK}/dies_on (STOP, TERM, KILL or never). The command server and the signals
@@ -372,4 +384,229 @@ handshakes() {
   LOOP_PID=""
   [ "${rc}" -eq 0 ]
   [ ! -e "${EVENTS}" ] || ! grep -q api_unresponsive "${EVENTS}"
+}
+
+# --- H4: a session IBKR expired is ended for a fresh login (ADR 0020) -------------------------
+# The classifier writes ${RUN_DIR}/session-expired when IBC logged IBKR's expiry text while the
+# Gateway was logged in, logging in or restarting; the watchdog consumes it.
+
+# expire_session: the classifier's marker, as it writes it.
+expire_session() {
+  printf '%s\n' 999990 >"${RUN_DIR}/session-expired"
+}
+
+# relogin_events: how many session_expired_relogin events were emitted.
+relogin_events() {
+  if [ -f "${EVENTS}" ]; then grep -c '"event":"session_expired_relogin"' "${EVENTS}" || true; else printf '0'; fi
+}
+
+@test "a marker makes the next tick ask for the relogin trip, without a grace period or a probe" {
+  # The default grace period (180 s) has not begun: H4 does not wait for it.
+  expire_session
+  tick_at 1000000
+  [ "${TICK}" -eq 20 ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+  [ "$(handshakes)" = "0" ]
+}
+
+@test "without a marker the tick is H3's alone" {
+  tick_at 1000000
+  [ "${TICK}" -eq 0 ]
+  [ "$(handshakes)" = "0" ]
+}
+
+@test "the relogin trip from logged-in, login or restarting: stopping, one event, its marker, STOP" {
+  local phase
+  export LIVENESS_STOP_GRACE_S=1
+  liveness_read_settings
+  for phase in logged-in login restarting; do
+    printf '%s\n' "${phase}" >"${LOG_DIR}/state/phase"
+    rm -f "${EVENTS}" "${CALLS}" "${RUN_DIR}/relogin-tripped"
+    printf 'yes\n' >"${WORK}/alive"
+    LIVENESS_NOW=1000000 liveness_relogin_trip
+    [ "$(cat "${LOG_DIR}/state/phase")" = "stopping" ] || { echo "from ${phase}: $(cat "${LOG_DIR}/state/phase")"; false; }
+    [ "$(relogin_events)" = "1" ]
+    jq -e 'select(.event == "session_expired_relogin") | .src == "healthcheck" and .level == "warn"' "${EVENTS}"
+    # The session was useful until the trip: the budget counts the start as living until now.
+    [ "$(cat "${RUN_DIR}/relogin-tripped")" = "1000000" ]
+    grep -qx 'ibc-cmd STOP' "${CALLS}"
+  done
+  # H3's marker and event are not used: the entrypoint and the sidecar tell the two apart.
+  [ ! -e "${RUN_DIR}/liveness-tripped" ]
+  ! grep -q api_unresponsive "${EVENTS}"
+}
+
+@test "in any other phase the relogin trip is abandoned: no event, no marker, nothing stopped" {
+  local phase rc
+  liveness_read_settings
+  for phase in needs-human existing-session 2fa-pending stopping stopped exited test-mode starting; do
+    printf '%s\n' "${phase}" >"${LOG_DIR}/state/phase"
+    expire_session
+    tick_at 1000000
+    [ "${TICK}" -eq 20 ]
+    LIVENESS_STREAK=3
+    rc=0
+    LIVENESS_NOW=1000000 liveness_relogin_trip || rc=$?
+    [ "${rc}" -eq 1 ] || { echo "from ${phase}: ${rc}"; false; }
+    [ "$(cat "${LOG_DIR}/state/phase")" = "${phase}" ]
+    # The marker is gone, so a later phase never trips on an old expiry.
+    [ ! -e "${RUN_DIR}/session-expired" ]
+    [ "${LIVENESS_STREAK}" -eq 0 ]
+  done
+  [ ! -e "${RUN_DIR}/relogin-tripped" ]
+  [ ! -e "${CALLS}" ]
+  [ "$(relogin_events)" = "0" ]
+}
+
+@test "after an abandoned relogin trip H3 still watches" {
+  export LIVENESS_GRACE_S=0 LIVENESS_FAILURES=1
+  printf 'needs-human\n' >"${LOG_DIR}/state/phase"
+  expire_session
+  tick_at 1000000
+  [ "${TICK}" -eq 20 ]
+  ! LIVENESS_NOW=1000000 liveness_relogin_trip
+  printf 'logged-in\n' >"${LOG_DIR}/state/phase"
+  tick_at 1000030
+  [ "${TICK}" -eq 10 ]
+}
+
+@test "the relogin trip ends IBC's start script first, so no new Gateway starts from the old tokens" {
+  local rc=0
+  export LIVENESS_STOP_GRACE_S=5
+  sleep 300 &
+  IBC_STANDIN=$!
+  export LIVENESS_IBC_PID="${IBC_STANDIN}"
+  liveness_read_settings
+  LIVENESS_NOW=1000000 liveness_relogin_trip
+  run cat "${CALLS}"
+  [ "${lines[0]}" = "ibc-script ended" ]
+  [ "${lines[1]}" = "ibc-cmd STOP" ]
+  wait "${IBC_STANDIN}" || rc=$?
+  IBC_STANDIN=""
+  [ "${rc}" -eq 137 ]
+}
+
+@test "the relogin trip removes the autorestart files ibcstart.sh would use, before and after the stop" {
+  # ibcstart.sh (find_auto_restart) starts the Gateway without a login from a regular file named
+  # autorestart exactly one directory below TWS_SETTINGS_PATH; such a file holds the expired
+  # tokens. The command server stand-in says whether one is still there at STOP, and leaves a
+  # new one behind (as a Gateway could while it stops).
+  local s="${TWS_SETTINGS_PATH}"
+  export LIVENESS_STOP_GRACE_S=1
+  mkdir -p "${s}/abcdefgh" "${s}/ijklmnop/deeper" "${s}/qrstuvwx" "${WORK}/elsewhere"
+  : >"${s}/abcdefgh/autorestart"
+  # Kept: a file of another name, one deeper, one at the top (none starts a Gateway without a
+  # login), and a symbolic link (find -type f, as IBC's, does not follow it).
+  : >"${s}/abcdefgh/autorestart.bak"
+  : >"${s}/ijklmnop/deeper/autorestart"
+  : >"${s}/autorestart"
+  : >"${WORK}/elsewhere/target"
+  ln -s "${WORK}/elsewhere/target" "${s}/qrstuvwx/autorestart"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'if [ -e "${TWS_SETTINGS_PATH}/abcdefgh/autorestart" ]; then printf "autorestart present\n" >>"${CALLS}"; fi' \
+    'printf "ibc-cmd %s\n" "$*" >>"${CALLS}"' \
+    'mkdir -p "${TWS_SETTINGS_PATH}/yzabcdef" && : >"${TWS_SETTINGS_PATH}/yzabcdef/autorestart"' \
+    'printf "no\n" >"${WORK}/alive"' >"${WORK}/bin/ibc-cmd-autorestart"
+  chmod +x "${WORK}/bin/ibc-cmd-autorestart"
+  LIVENESS_IBC_CMD="${WORK}/bin/ibc-cmd-autorestart"
+  liveness_read_settings
+  LIVENESS_NOW=1000000 liveness_relogin_trip
+  run cat "${CALLS}"
+  [ "${output}" = "ibc-cmd STOP" ]
+  [ ! -e "${s}/abcdefgh/autorestart" ]
+  [ ! -e "${s}/yzabcdef/autorestart" ]
+  [ -e "${s}/abcdefgh/autorestart.bak" ]
+  [ -e "${s}/ijklmnop/deeper/autorestart" ]
+  [ -e "${s}/autorestart" ]
+  [ -L "${s}/qrstuvwx/autorestart" ]
+  [ -e "${WORK}/elsewhere/target" ]
+}
+
+@test "a settings path that is unset, relative, / or not a directory removes nothing and says so" {
+  local value
+  : >"${WORK}/a-file"
+  for value in "" "relative/settings" "/" "//" "${WORK}/missing" "${WORK}/a-file"; do
+    TWS_SETTINGS_PATH="${value}" run --separate-stderr liveness_remove_autorestart
+    [ "${status}" -eq 0 ]
+    [[ "${stderr}" == "liveness: TWS_SETTINGS_PATH is not an absolute directory other than /"* ]] || { echo "${value}: ${stderr}"; false; }
+  done
+}
+
+@test "a removal that fails is said on stderr and the relogin trip still stops the Gateway" {
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  export LIVENESS_STOP_GRACE_S=1
+  mkdir -p "${TWS_SETTINGS_PATH}/abcdefgh"
+  : >"${TWS_SETTINGS_PATH}/abcdefgh/autorestart"
+  chmod 0500 "${TWS_SETTINGS_PATH}/abcdefgh"
+  liveness_read_settings
+  run --separate-stderr bash -c "source '${BROKERSRE_LIB}/log.sh'; source '${BROKERSRE_LIB}/liveness.sh'; liveness_init_state; LIVENESS_NOW=1000000 liveness_relogin_trip"
+  chmod 0700 "${TWS_SETTINGS_PATH}/abcdefgh"
+  [ "${status}" -eq 0 ]
+  [[ "${stderr}" == *"liveness: removing the autorestart files below ${TWS_SETTINGS_PATH} failed"* ]]
+  grep -qx 'ibc-cmd STOP' "${CALLS}"
+}
+
+@test "a marker that cannot be removed trips once: the phase guard holds the second" {
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  local rc=0
+  export LIVENESS_STOP_GRACE_S=1
+  liveness_read_settings
+  expire_session
+  : >"${RUN_DIR}/relogin-tripped"
+  chmod 0500 "${RUN_DIR}"
+  tick_at 1000000
+  [ "${TICK}" -eq 20 ]
+  LIVENESS_NOW=1000000 liveness_relogin_trip
+  tick_at 1000030
+  [ "${TICK}" -eq 20 ]
+  LIVENESS_NOW=1000030 liveness_relogin_trip || rc=$?
+  chmod 0700 "${RUN_DIR}"
+  [ "${rc}" -eq 1 ]
+  [ "$(relogin_events)" = "1" ]
+}
+
+@test "the loop consumes a marker, trips without a failed probe and ends by itself" {
+  export LIVENESS_INTERVAL_S=1 LIVENESS_STOP_GRACE_S=1
+  expire_session
+  run timeout 20 bash "${BROKERSRE_LIB}/liveness.sh"
+  [ "${status}" -eq 0 ]
+  [ "$(relogin_events)" = "1" ]
+  [ "$(handshakes)" = "0" ]
+  grep -qx 'ibc-cmd STOP' "${CALLS}"
+  [ "$(cat "${LOG_DIR}/state/phase")" = "stopping" ]
+}
+
+@test "the loop goes on watching after an abandoned relogin trip" {
+  # The phase stays needs-human throughout, so nothing races the abandon; that H3 still trips
+  # afterwards is the tick test above.
+  local rc=0 waited=0
+  export LIVENESS_INTERVAL_S=1
+  printf 'needs-human\n' >"${LOG_DIR}/state/phase"
+  expire_session
+  bash "${BROKERSRE_LIB}/liveness.sh" 3>&- >/dev/null 2>&1 &
+  LOOP_PID=$!
+  while [ -e "${RUN_DIR}/session-expired" ] && [ "${waited}" -lt 100 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  [ ! -e "${RUN_DIR}/session-expired" ]
+  # Two more intervals: a loop that ended on the abandoned trip would be gone by now.
+  sleep 2.5
+  kill -0 "${LOOP_PID}"
+  kill -TERM "${LOOP_PID}"
+  wait "${LOOP_PID}" || rc=$?
+  LOOP_PID=""
+  [ "${rc}" -eq 0 ]
+  [ "$(relogin_events)" = "0" ]
+  [ "$(cat "${LOG_DIR}/state/phase")" = "needs-human" ]
+  [ ! -e "${CALLS}" ]
+}
+
+@test "LIVENESS_ACTION=none switches H4 off with H3: a marker stays and nothing is stopped" {
+  export LIVENESS_ACTION=none
+  expire_session
+  run timeout 5 bash "${BROKERSRE_LIB}/liveness.sh"
+  [ "${status}" -eq 0 ]
+  [ -e "${RUN_DIR}/session-expired" ]
+  [ ! -e "${CALLS}" ]
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Liveness watchdog: end a logged-in Gateway whose API has stopped answering (ADR 0019, H3).
+# Liveness watchdog: end a logged-in Gateway whose API has stopped answering (ADR 0019, H3), and
+# a Gateway whose session IBKR has expired (ADR 0020, H4).
 #
 # Why: a Gateway JVM can stay alive with its API port open and yet never answer again (a dead
 # API thread, a deadlock, a garbage-collection spiral). The health check reports that, but
@@ -9,13 +10,29 @@
 # that end, so a Gateway that hangs at every start ends in a hold for a person, not in a loop.
 #
 # This is the one place where the image ends a Gateway on its own (invariant 6 as amended by
-# ADR 0019). It never answers, types or bypasses anything, never acts outside phase logged-in
-# (so a login, a second factor, a daily restart or a stop is never disturbed), and makes no API
+# ADR 0019 and ADR 0020). It never answers, types or bypasses anything, and makes no API
 # request: the probe is the TWS API handshake only (api-handshake.sh: no client id, no request).
+# H3 acts only in phase logged-in, so a login, a second factor, a daily restart or a stop is never
+# disturbed. H4 acts in logged-in, login or restarting, and only on the classifier's word that
+# IBC logged IBKR's expiry text and no login completed since; a state that waits for a person
+# (needs-human, existing-session, 2fa-pending) or a stop is never disturbed.
+#
+# H4 (ADR 0020): IBKR invalidates a Gateway's restart tokens every Sunday at 01:00 US/Eastern;
+# the next authentication fails into a modal dialog that waits for a manual login, while the
+# phase still says logged-in and the handshake still answers. The IBC fork logs the dialog's
+# text, the classifier turns IBKR's words into session_expired and leaves
+# ${RUN_DIR}/session-expired. At the next tick, before H3 and without its grace period, the
+# watchdog removes that marker and runs the relogin trip (liveness_relogin_trip): phase
+# stopping only from logged-in, login or restarting (else nothing more), session_expired_relogin
+# (warn), ${RUN_DIR}/relogin-tripped (the epoch of the trip, for the entrypoint and the budget),
+# IBC's start script ended, the autorestart files that hold the expired tokens removed before
+# and after the stop, the Gateway stopped as in step 5 below. The entrypoint exits 75 with the
+# end cause session_expired; the restart budget caps such ends per day (RESTART_BUDGET_RELOGINS).
 #
 # Usage:
-#   liveness.sh          run until SIGTERM/SIGINT (exit 0), or until it has ended a hung
-#                        Gateway (exit 0); with LIVENESS_ACTION=none it exits 0 at once
+#   liveness.sh          run until SIGTERM/SIGINT (exit 0), or until it has ended a hung Gateway
+#                        or one whose session expired (exit 0); with LIVENESS_ACTION=none it
+#                        exits 0 at once (H3 and H4 off)
 #   source liveness.sh   define the functions only (the unit tests do this)
 #
 # Rule: every LIVENESS_INTERVAL_S, while the phase is logged-in and has been for at least
@@ -50,7 +67,8 @@
 #   LIVENESS_STOP_GRACE_S  seconds the JVM has to end after STOP (default 60)
 #   LIVENESS_KILL_GRACE_S  seconds it has to end after SIGTERM (default 30)
 # Reads: LOG_DIR, RUN_DIR, BOOT_ID, TRADING_MODE, API_PORT (optional), IBC_COMMAND_SERVER_PORT,
-# LIVENESS_IBC_PID (the process id of IBC's start script; the entrypoint sets it).
+# TWS_SETTINGS_PATH (H4: where the autorestart files are), LIVENESS_IBC_PID (the process id of
+# IBC's start script; the entrypoint sets it).
 # Test hooks: LIVENESS_NOW (epoch seconds), LIVENESS_HANDSHAKE (command taking host, port and
 # timeout), LIVENESS_IBC_CMD (command taking STOP), LIVENESS_PGREP and LIVENESS_PKILL (commands
 # taking pgrep/pkill arguments).
@@ -165,11 +183,18 @@ liveness_probe() {
   "${LIVENESS_HANDSHAKE:-${BROKERSRE_LIB}/api-handshake.sh}" 127.0.0.1 "$(liveness_port)" "${LIVENESS_TIMEOUT}" >/dev/null 2>&1
 }
 
-# liveness_tick: one evaluation step (see the rule in the header). Returns 10 when the failures
-# in a row have reached LIVENESS_FAILURES (the caller then trips), 0 otherwise.
+# liveness_tick: one evaluation step (see the rule in the header). Returns 20 when the
+# classifier's expired-session marker was there (H4; it is removed here, and the caller runs the
+# relogin trip, which decides by the phase), 10 when the failures in a row have reached
+# LIVENESS_FAILURES (the caller then trips), 0 otherwise. The marker is looked at first and
+# without the grace period: IBKR's dialog is its own statement that the session is over.
 liveness_tick() {
-  local phase now
+  local phase now marker="${RUN_DIR:-/run/brokersre}/session-expired"
   liveness_read_settings
+  if [ -e "${marker}" ]; then
+    rm -f "${marker}" 2>/dev/null || true
+    return 20
+  fi
   phase="$(liveness_phase)"
   now="$(liveness_now)"
   if [ "${phase}" != "logged-in" ]; then
@@ -279,8 +304,59 @@ liveness_trip() {
     "$(json_object failures "${LIVENESS_FAILURES_MAX}" interval_s "${LIVENESS_INTERVAL}" port "${port}")" \
     "the Gateway's API did not answer ${LIVENESS_FAILURES_MAX} handshakes in a row, ${LIVENESS_INTERVAL} s apart, while logged in: ending the Gateway so that the container's restart policy starts a new login (LIVENESS_ACTION=none switches this off)"
   mkdir -p "${RUN_DIR:-/run/brokersre}" 2>/dev/null || true
-  printf '%s\n' "${LIVENESS_LAST_OK:-never}" >"${RUN_DIR:-/run/brokersre}/liveness-tripped" 2>/dev/null || true
+  { printf '%s\n' "${LIVENESS_LAST_OK:-never}" >"${RUN_DIR:-/run/brokersre}/liveness-tripped"; } 2>/dev/null || true
   liveness_stop_gateway
+  return 0
+}
+
+# liveness_remove_autorestart: delete the autorestart files IBC's start script would start a
+# Gateway from without a login: regular files named autorestart exactly one directory below
+# TWS_SETTINGS_PATH, which is what ibcstart.sh's find_auto_restart uses (`find -type f`, no
+# -L, so a symbolic link is neither used there nor removed here). After IBKR expired the session
+# such a file holds the expired tokens, and a start that found it would launch the Gateway into
+# the same dialog. Only when TWS_SETTINGS_PATH is an absolute directory other than / (anything
+# else: one line on stderr, nothing removed). A removal that fails is said on stderr; the caller
+# goes on. Always returns 0.
+liveness_remove_autorestart() {
+  local settings="${TWS_SETTINGS_PATH:-}"
+  if [[ "${settings}" != /* ]] || [[ "${settings}" =~ ^/+$ ]] || [ ! -d "${settings}" ]; then
+    echo "liveness: TWS_SETTINGS_PATH is not an absolute directory other than / ('${settings}'): no autorestart file removed" >&2
+    return 0
+  fi
+  if ! find "${settings}" -mindepth 2 -maxdepth 2 -type f -name autorestart -delete 2>/dev/null; then
+    echo "liveness: removing the autorestart files below ${settings} failed" >&2
+  fi
+  return 0
+}
+
+# liveness_relogin_trip: end a Gateway whose session IBKR expired (H4, ADR 0020), when the
+# classifier's marker was there at the last tick. Returns 1 without doing anything else when
+# the phase is none of logged-in, login and restarting (the move to stopping happens in one
+# step under the phase lock; a phase that waits for a person, the prompt cap's hold or one of
+# the entrypoint's is never turned into an exit; H3's count starts over), 0 after the Gateway
+# was ended. Steps: phase stopping; session_expired_relogin (warn); ${RUN_DIR}/relogin-tripped
+# with the current epoch (the session was useful until now, for the restart budget), written
+# before IBC's script ends so the entrypoint knows why; IBC's start script ended; the
+# autorestart files removed; the Gateway stopped as for H3 (STOP, TERM, KILL; behind IBKR's
+# modal dialog STOP may never complete, so TERM is the expected path); the autorestart files
+# removed again (the removal before the stop covers a watchdog killed during it, the one after
+# it a file the Gateway wrote while it stopped).
+liveness_relogin_trip() {
+  local rc=0
+  phase_write stopping --only-from=logged-in,login,restarting || rc=$?
+  if [ "${rc}" -eq 3 ]; then
+    LIVENESS_STREAK=0
+    LIVENESS_SINCE=""
+    return 1
+  fi
+  log_event healthcheck warn session_expired_relogin \
+    "IBKR expired the Gateway's session (IBC logged IBKR's expiry text): ending the Gateway so that the container's restart policy starts a new login with full authentication, which asks a live account for its second factor (LIVENESS_ACTION=none switches this off)"
+  mkdir -p "${RUN_DIR:-/run/brokersre}" 2>/dev/null || true
+  { printf '%s\n' "$(liveness_now)" >"${RUN_DIR:-/run/brokersre}/relogin-tripped"; } 2>/dev/null || true
+  liveness_end_ibc_script
+  liveness_remove_autorestart
+  liveness_stop_gateway
+  liveness_remove_autorestart
   return 0
 }
 
@@ -307,11 +383,17 @@ liveness_main() {
   liveness_init_state
   if [ "${LIVENESS_ACTION_EFFECTIVE}" = "none" ]; then return 0; fi
   trap liveness_request_stop TERM INT
+  local tick
   while [ "${LIVENESS_STOP_REQUESTED}" -eq 0 ]; do
-    if ! liveness_tick; then
+    tick=0
+    liveness_tick || tick=$?
+    if [ "${tick}" -ne 0 ]; then
       [ "${LIVENESS_STOP_REQUESTED}" -eq 0 ] || break
       # An abandoned trip (the phase moved on) goes back to watching.
-      if liveness_trip; then return 0; fi
+      case "${tick}" in
+        20) if liveness_relogin_trip; then return 0; fi ;;
+        *) if liveness_trip; then return 0; fi ;;
+      esac
     fi
     liveness_pause "${LIVENESS_INTERVAL}"
   done
