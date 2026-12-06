@@ -532,6 +532,18 @@ relogin_events() {
   done
 }
 
+@test "a relative settings path is refused even where it names a directory with an autorestart file" {
+  # Only the absolute-path check can refuse this one: the directory exists (relative to the
+  # working directory), is not /, and holds a file the removal would take.
+  cd "${WORK}"
+  mkdir -p relative/settings/abcdefgh
+  : >relative/settings/abcdefgh/autorestart
+  TWS_SETTINGS_PATH="relative/settings" run --separate-stderr liveness_remove_autorestart
+  [ "${status}" -eq 0 ]
+  [[ "${stderr}" == "liveness: TWS_SETTINGS_PATH is not an absolute directory other than /"* ]]
+  [ -e relative/settings/abcdefgh/autorestart ]
+}
+
 @test "a removal that fails is said on stderr and the relogin trip still stops the Gateway" {
   if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
   export LIVENESS_STOP_GRACE_S=1
