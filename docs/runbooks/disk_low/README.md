@@ -14,7 +14,9 @@ the logs, and can damage the Gateway's settings.
 - What uses the disk on the host: `docker system df`, and the host's own tools.
 
 The gateway's own files are bounded: every log is capped at `LOG_MAX_BYTES` with `LOG_KEEP`
-older generations, and at most `SCREENSHOT_KEEP` screenshots are kept. So the space is
+older generations, and at most `SCREENSHOT_KEEP` screenshots are kept. One exception: with
+`LOG_KEEP=0`, `events/events.jsonl` is not capped while its counter cannot be written, which a
+full volume causes ([log contract](../../log-contract.md)). So the space is
 usually taken by something else on the same disk: images, the logs of other containers,
 other data.
 

@@ -124,13 +124,17 @@ phase_write() {
 # events.jsonl.1 (after a rotation whose append failed or was cut short), so a counter that
 # could not be written, or that was lost, emptied or garbled while the container runs, never
 # restarts or repeats the count (a repeated seq made a reader replay an older line over a newer
-# one, brokersre-ib-gateway PR #72). A seq is not given twice in one boot unless, at once, the
-# counter cannot be written and none of those lines is a complete line of this boot (eight
-# appends in a row cut short or damaged, or both files removed). The counter is written
-# before the line, by rename (a write cut short keeps the old counter; one in place would
-# empty it first), and a failure to write it is not an error: the line is still appended and
-# printed, the identical line in both places. With LOG_KEEP=0 a rotation deletes the file, the
-# only other record of the newest seq, so it waits until the counter is written.
+# one, brokersre-ib-gateway PR #72). events.jsonl, when it holds such a line, wins over
+# events.jsonl.1, whose lines are older. A seq is not given twice in one boot unless the
+# counter is behind the file (its writes failed since the newest seq it holds) and none of
+# those lines is a complete line of this boot: appends cut short or damaged lines in a row,
+# eight with lines far below LOG_MAX_BYTES, as few as two when every event rotates the file,
+# or both files removed. The counter is written before the line, by rename (a write cut short
+# keeps the old counter; one in place would empty it first), and a failure to write it is not
+# an error: the line is still appended and printed, the identical line in both places. With
+# LOG_KEEP=0 a rotation deletes the file, the only other record of the newest seq, so it waits
+# until the counter is written: while the counter cannot be written the file is neither deleted
+# nor capped, also on a full volume.
 # Gaps: a gap in the file means an event that did not reach it as a line of its own, printed
 # on stdout without `seq` (its append failed or was cut short), or not at all (the writer was
 # killed between the counter and the append). The reverse does not hold: while the counter
@@ -138,6 +142,11 @@ phase_write() {
 # leaves no gap; a reader cannot prove from seq alone that it lost nothing.
 # A last line without its newline (an append cut short, a damaged file) never swallows the next
 # event: the next append starts with a newline, so a line-based reader loses only the cut line.
+# Two corners of that newline: an append cut just before its own newline is completed by it,
+# so that event is in the file with its seq while stdout printed it without one, and with a
+# later ts; a NUL byte in the last line hides its newline from mapfile, which leaves an
+# empty line in the file. The file is never cut back to its size before a failed append: a
+# tailer that read the cut bytes keeps its offset, and would lose the start of the next line.
 # Rotation: LOG_MAX_BYTES (default 10485760) and LOG_KEEP (default 3), as for the other logs.
 log_event_persist() {
   local dir="$1" boot="$2" body="$3" file="$1/events.jsonl"
@@ -193,13 +202,15 @@ log_event_persist() {
       if [ "${keep}" -eq 0 ]; then
         # The file is then the only other record of the newest seq: delete it only once the
         # counter holds it.
-        if [ "${counter_written}" -eq 1 ]; then rm -f "${file}"; fi
+        if [ "${counter_written}" -eq 1 ]; then rm -f "${file}" 2>/dev/null; fi
       else
-        rm -f "${file}.${keep}"
+        # A generation path that cannot be removed or replaced (a directory left there) costs
+        # the rotation, never the event, and never a line on stderr.
+        rm -f "${file}.${keep}" 2>/dev/null
         for ((i = keep - 1; i >= 1; i--)); do
-          if [ -f "${file}.${i}" ]; then mv -f "${file}.${i}" "${file}.$((i + 1))"; fi
+          if [ -f "${file}.${i}" ]; then mv -f "${file}.${i}" "${file}.$((i + 1))" 2>/dev/null; fi
         done
-        mv -f "${file}" "${file}.1"
+        mv -f "${file}" "${file}.1" 2>/dev/null
       fi
       if ! [ -s "${file}" ]; then lead=""; fi
     fi

@@ -10,23 +10,29 @@ Next step.
 - **What changed:** `log_event_persist` (`log.sh`) takes the next `seq` from the larger of the
   counter file (`events/.seq`) and the newest complete line of this boot among the last 8
   lines of `events.jsonl`, else of `events.jsonl.1` (after a rotation whose append failed or
-  was cut short), then adds one. The counter is written before the line, through a temporary
+  was cut short), then adds one; `events.jsonl`, when it holds such a line, wins over the
+  older `events.jsonl.1`. The counter is written before the line, through a temporary
   file and a rename (`mv -T`), and a failure to write it is no longer an error: the line is
   still appended and printed, the same line in both places; a temporary file that could not
   be written or renamed is removed. With `LOG_KEEP=0` a rotation deletes the file, the only
-  other record of the newest `seq`, so it waits until the counter is written. A last line
+  other record of the newest `seq`, so it waits until the counter is written; while the
+  counter cannot be written that file is therefore not size-capped (the log contract,
+  `docs/env-vars.md`, the `disk_low` runbook and the README say so). A last line
   without its newline (an append cut short, a damaged file) gets one before the next line, so
   a line-based reader loses only the cut line, never the event after it. The writer prints
   nothing on stderr any more: the append's stderr is redirected before `>>`, the lock file is
-  opened silently once before the locked block, and the newest lines are read with `mapfile`,
-  which cuts at a NUL byte silently where a command substitution warned. The log contract's
+  opened silently once before the locked block, the rotation's `rm` and `mv` are silenced,
+  and the newest lines are read with `mapfile`, which cuts at a NUL byte silently where a
+  command substitution warned. The log contract's
   `seq` row, the schema, the README, ADR 0013 (amendment) and `docs/evidence.md` say what
-  `seq` promises now: not given twice in a boot unless the counter cannot be written and none
-  of those lines is a complete line of the boot; a gap means a lost event, but a lost event
-  can leave no gap. The comment in `azure/vm/apply-config.sh` says why its reader still never
+  `seq` promises now: not given twice in a boot unless the counter is behind the file (its
+  writes failed since the newest `seq` it holds) and none of those lines is a complete line
+  of the boot; a gap means a lost event, but a lost event can leave no gap. The contract also
+  names the one event whose two copies differ: an append cut just before its own newline is
+  completed by the next event's leading newline. The comment in `azure/vm/apply-config.sh` says why its reader still never
   deduplicates by `seq` (images up to `cc6c97a` repeat one, and a VM can run such an image).
-- **Result:** 20 new tests in `tests/bats/unit/log.bats` (41 in the file, 21 before; the
-  rotation test covers both a missing and an empty `events.jsonl`). 25 of 25 mutants of the writer are
+- **Result:** 24 new tests in `tests/bats/unit/log.bats` (45 in the file, 21 before; the
+  rotation test covers both a missing and an empty `events.jsonl`). 32 of 33 mutants of the writer are
   caught, each by the test aimed at it: no newest line, the newest line or the counter always
   winning, no rotated file, a newest line of any boot, a partial line accepted, the last line
   only, the window read oldest first, the window read by command substitution, no newline
@@ -35,10 +41,17 @@ Next step.
   counter written in place, `mv` without `-T`, the temporary file left behind, `LOG_KEEP=0`
   rotating without the counter, the append's stderr redirected after `>>`, no silent lock
   check, the counter read's stderr not redirected, a counter or line `seq` with a leading
-  zero or without a length bound. Before the fix, 7 of the 11 tests its review added failed
+  zero or without a length bound; the rotated file's newest line winning over the current
+  file's, a window of 2, 7 or 9 lines, the stderr of the rotation's `rm` or of either `mv`
+  not redirected. The survivor, the `LOG_KEEP=0` delete's stderr not redirected, has no
+  failure a test can show: that delete runs only after a rename in the same directory
+  succeeded, and removing a file there then fails only where an unprivileged test cannot
+  build it (an immutable file, another owner's file in a sticky directory); the redirect
+  stays for those. Before the fix, 7 of the 11 tests its first review added failed
   on the first version of this change (a cut append, a cut line after a rotation, the
-  temporary file, both `LOG_KEEP=0` rotation tests, NUL bytes, the lock file), and 14 of the
-  20 new tests fail on `main`'s writer.
+  temporary file, both `LOG_KEEP=0` rotation tests, NUL bytes, the lock file), the rotation
+  test of its second review on the second version, and 14 of the first 20 new tests fail on
+  `main`'s writer.
 - **What did not work / what was learned:** `main`'s writer appended the line, then wrote the
   counter, and treated a failed counter write as a failed event, so a counter write that kept
   failing made every later event repeat the last `seq` that reached the counter, and a counter
@@ -55,7 +68,16 @@ Next step.
   limit (`ulimit -f`, SIGXFSZ ignored). A last-line-only reader also let the next event glue
   onto the cut line, which made it invalid JSON for every line-based reader. The first
   version's claim that the rename could not be unit-tested was wrong: a counter write under
-  `ulimit -f 0` empties a counter written in place and keeps one written by rename.
+  `ulimit -f 0` empties a counter written in place and keeps one written by rename. The
+  second review found no new way to repeat a `seq`, but no test held `events.jsonl` over the
+  rotated file (with `break` for `break 2`, events 2 to 12 behind a stale counter got
+  `seq` 2 3 3 3 4 4 5 5 6 6 7 once a rotated file existed), none held the window to 8 lines, the rotation's `rm` and `mv` still wrote on
+  stderr (a directory at a generation path), the stated condition for a repeat was too
+  narrow (a counter that can be written again but is behind repeats too, and two cut appends
+  suffice when every event rotates the file), and the lifted size cap with `LOG_KEEP=0` was
+  documented only in the code. Its other option for the cut-before-newline corner, cutting
+  the file back to its size before a failed append, was not taken: a tailer that read the cut
+  bytes keeps its offset past the new end and would lose the start of the next line.
 - **Next step:** ships with the next image build; the monorepo pins the image through
   `image-pin.yml` and the operator-run `regression-paper`. The monorepo's mirror of the log
   contract (`docs/log-contract.md`, "without gaps") is corrected there.

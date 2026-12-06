@@ -112,6 +112,20 @@ file_seqs() { jq -R -r 'fromjson? | .seq // empty' "${LOG_DIR}/events/events.jso
   cat $(ls -r "${LOG_DIR}"/events/events.jsonl.[0-9]) "${LOG_DIR}/events/events.jsonl" | jq -e . >/dev/null
 }
 
+# events.jsonl holds the newer lines: once a rotated file exists, its newest line must never
+# replace the one found in events.jsonl (review of PR #73, round 2, finding 1).
+@test "while the counter cannot be written the newest line of events.jsonl wins over the rotated file's" {
+  export LOG_MAX_BYTES=400 LOG_KEEP=2
+  local printed
+  printed="$(emit entrypoint info event_1 "padding-padding-padding" | jq -r .seq) "
+  mkdir "${LOG_DIR}/events/.seq.tmp"
+  for i in $(seq 2 12); do
+    printed+="$(emit entrypoint info "event_${i}" "padding-padding-padding" | jq -r .seq) "
+  done
+  [ -f "${LOG_DIR}/events/events.jsonl.1" ]
+  [ "${printed}" == "$(seq 1 12 | tr '\n' ' ')" ]
+}
+
 # The counter file is a cache of the newest line: when it cannot be written, or is lost or
 # torn while the container runs, a seq is still never given twice in one boot (a repeated seq
 # made brokersre-ib-gateway PR #72's events reader replay an older line over a newer one).
@@ -345,6 +359,19 @@ keep0_rotation() {
   echo "$output" | jq -e '.event == "event_3" and (has("seq") | not)' >/dev/null
 }
 
+# Directories at the generation paths make the rotation's rm and both of its mv commands fail
+# (review of PR #73, round 2, finding 2): rm of a directory, and mv onto a non-empty directory
+# inside the destination.
+@test "a rotation that cannot remove or move a generation prints nothing on stderr and keeps the event" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=3
+  local events="${LOG_DIR}/events/events.jsonl"
+  emit entrypoint info event_1 "x" >/dev/null
+  mkdir -p "${events}.3/events.jsonl.2/kept" "${events}.1/events.jsonl/kept"
+  printf 'old\n' >"${events}.2"
+  [ -z "$(emit_stderr entrypoint info event_2 "x")" ]
+  [ "$(file_seqs)" == "1 2 " ]
+}
+
 @test "an event that could not be appended leaves a gap: a gap means a lost event" {
   emit entrypoint info first "one" >/dev/null
   mv "${LOG_DIR}/events/events.jsonl" "${LOG_DIR}/events/saved"
@@ -368,6 +395,27 @@ keep0_rotation() {
   printf '{"ts":"2026-12-06T00:00:00.000Z","src":"x","level":"info","event":"y","msg":"z","boot_id":"0123456789abcdef","seq":9\n' >>"${LOG_DIR}/events/events.jsonl"
   run emit entrypoint info after_partial "x"
   echo "$output" | jq -e '.seq == 2' >/dev/null
+}
+
+# The writer reads the last 8 lines of events.jsonl, as the log contract says (review of PR #73,
+# round 2, finding 5). damaged_window N: a counter one behind the file, then N damaged lines
+# after the newest complete line (seq 2); print the next event's seq.
+damaged_window() {
+  emit entrypoint info event_1 "x" >/dev/null
+  mkdir "${LOG_DIR}/events/.seq.tmp"
+  emit entrypoint info event_2 "x" >/dev/null
+  for i in $(seq 1 "$1"); do printf 'damaged line %s\n' "${i}" >>"${LOG_DIR}/events/events.jsonl"; done
+  emit entrypoint info event_3 "x" | jq -r .seq
+}
+
+@test "the newest line is found behind seven damaged lines" {
+  [ "$(damaged_window 7)" == "3" ]
+}
+
+# The documented corner, pinned so that the docs and the window change together: behind eight
+# damaged lines the counter, one behind, decides.
+@test "behind eight damaged lines the counter decides, as the log contract says" {
+  [ "$(damaged_window 8)" == "2" ]
 }
 
 @test "quotes, backslashes and control characters in a message stay valid JSON" {
