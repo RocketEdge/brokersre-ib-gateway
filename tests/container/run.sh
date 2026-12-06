@@ -372,6 +372,7 @@ self_healing() {
     && events_match '(map(select(.event == "needs_human" and .data.reason == "relogin_budget_exhausted")) | .[0]) as $h
         | $h.level == "error" and $h.data.relogins == "3" and $h.data.budget == "2"
           and ($h.msg | startswith("re-login budget exhausted: IBKR expired the session 3 times within 24 h, more than the 2 re-logins RESTART_BUDGET_RELOGINS allows"))
+          and ($h.msg | contains("screens/*-session_expired.xwd")) and ($h.msg | contains("at the Gateway'"'"'s dialog") | not)
           and (map(select(.event == "session_expired_relogin")) | length) == 3
           and (map(select(.event == "ibc_starting" and .boot_id == $h.boot_id)) | length) == 0'; then
     pass "H4: RESTART_BUDGET_RELOGINS=2 allows two re-logins within 24 h and holds the start after the third expiry (needs_human, reason relogin_budget_exhausted)"

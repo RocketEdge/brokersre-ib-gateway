@@ -246,7 +246,8 @@ def test_a_start_the_relogin_cap_holds_names_the_expired_sessions() -> None:
     assert details(gateway=gateway)[AlertClass.NEEDS_HUMAN] == (
         "gateway phase is needs-human: IBKR expired the session again after the image's re-login "
         "(3 expiries within 24 h, 2 re-logins allowed), so this start does not log in; "
-        "look at the Gateway's dialog and the session_expired events, "
+        "look at the session_expired events and, with SCREENSHOTS=yes, the screenshot taken "
+        "when the session expired (the watchdog has ended that Gateway), "
         "then a docker restart releases it with a fresh budget"
     )
 
@@ -261,7 +262,8 @@ def test_a_relogin_hold_without_its_counts_still_names_the_expired_sessions() ->
     assert details(gateway=gateway)[AlertClass.NEEDS_HUMAN] == (
         "gateway phase is needs-human: IBKR expired the session again after the image's re-login, "
         "so this start does not log in; "
-        "look at the Gateway's dialog and the session_expired events, "
+        "look at the session_expired events and, with SCREENSHOTS=yes, the screenshot taken "
+        "when the session expired (the watchdog has ended that Gateway), "
         "then a docker restart releases it with a fresh budget"
     )
 

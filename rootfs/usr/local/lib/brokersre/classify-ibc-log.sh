@@ -343,8 +343,14 @@ set_overdue() {
 # never turns it into an exit, and a pending second factor is never interrupted. The marker is
 # also written when the phase file could not be written (a full log volume must not cost the
 # trip); it holds the epoch of the event. The classifier itself ends nothing.
+# First of all, in every phase, a picture of the screen (only with SCREENSHOTS=yes; beside this
+# loop, like report_unknown_window's, so IBC's output pipe never waits): the watchdog ends the
+# Gateway and its dialog soon after the marker, and a person who looks later (a held start, an
+# alert) has the events and this picture of what IBKR said (review Y4). The copy runs in the
+# background, so a watchdog tick right after the marker can still end the windows first.
 session_expired_request() {
   local status=0 marker="${RUN_DIR:-/run/brokersre}/session-expired"
+  (screenshot_save session_expired) &
   forget_windows
   [ "${held}" -eq 0 ] || return 0
   phase_write login --only-from=logged-in,login,restarting || status=$?

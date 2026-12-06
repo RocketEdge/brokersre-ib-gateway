@@ -80,7 +80,7 @@ hold_restart_budget() {
   if [ "${BUDGET_HOLD_REASON}" = "relogin_budget_exhausted" ]; then
     log_event_data entrypoint error needs_human \
       "$(json_object reason relogin_budget_exhausted relogins "${RESTART_BUDGET_RELOGIN_COUNT}" budget "${RESTART_BUDGET_RELOGIN_LIMIT}" window_s 86400)" \
-      "re-login budget exhausted: IBKR expired the session ${RESTART_BUDGET_RELOGIN_COUNT} times within 24 h, more than the ${RESTART_BUDGET_RELOGIN_LIMIT} re-logins RESTART_BUDGET_RELOGINS allows, so no login is attempted. IBKR expires a session once a week: look at the events of those starts (session_expired, session_expired_relogin) and at the Gateway's dialog, then restart the container (docker restart): a requested stop gives the next start a fresh budget. RESTART_BUDGET_RELOGINS=0 switches this cap off"
+      "re-login budget exhausted: IBKR expired the session ${RESTART_BUDGET_RELOGIN_COUNT} times within 24 h, more than the ${RESTART_BUDGET_RELOGIN_LIMIT} re-logins RESTART_BUDGET_RELOGINS allows, so no login is attempted. IBKR expires a session once a week: look at the events of those starts (session_expired, session_expired_relogin) and, with SCREENSHOTS=yes, at the screenshots taken when each session expired (screens/*-session_expired.xwd on the log volume; the watchdog ended those Gateways, so their dialogs are gone), then restart the container (docker restart): a requested stop gives the next start a fresh budget. RESTART_BUDGET_RELOGINS=0 switches this cap off"
   else
     log_event_data entrypoint error needs_human \
       "$(json_object reason restart_budget_exhausted quick_failures "${RESTART_BUDGET_COUNT}" budget "${RESTART_BUDGET_LIMIT}" window_s "${window}" min_uptime_s "${min_uptime}")" \

@@ -74,8 +74,10 @@ with `LOGIN_LATCH=clear`, then remove that setting again.
 expires a session once a week, so more expiries within a day than the re-logins allowed mean
 something else.
 
-1. Look at the Gateway's dialog (the break-glass console, or a screenshot with
-   `SCREENSHOTS=yes`) and at the `session_expired` events and the IBC log lines around them:
+1. The watchdog ended each of those Gateways, so their dialogs are gone, and the held start
+   never opened one: look at the screenshot taken when each session expired (only with
+   `SCREENSHOTS=yes`: `screens/<time>-session_expired.xwd` on the log volume) and at the
+   `session_expired` events and the IBC log lines around them:
    `docker compose ... exec ib-gateway grep -e session_expired -e login_completed //var/log/ibgateway/events/events.jsonl`.
    IBKR's weekend maintenance can expire a fresh session again; a line that merely quoted
    IBKR's text is a false match to report.

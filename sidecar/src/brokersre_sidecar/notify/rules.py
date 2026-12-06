@@ -167,7 +167,9 @@ def _relogin_cause(event: GatewayEvent) -> str:
         image's re-login (the gateway holds only after more expiries than re-logins allowed,
         so at least one re-login came before; the two counts when the event carries both),
         that no login is attempted, what to look at (each of those starts lived long, so the
-        restart budget's crash-loop advice would mislead), and the way out (a requested stop).
+        restart budget's crash-loop advice would mislead; the watchdog ended each of those
+        Gateways, so their dialogs are gone and the screenshot taken at the expiry is what is
+        left), and the way out (a requested stop).
     """
     relogins = event.data.get("relogins")
     budget = event.data.get("budget")
@@ -179,7 +181,8 @@ def _relogin_cause(event: GatewayEvent) -> str:
     return (
         f"IBKR expired the session again after the image's re-login{counts}, "
         "so this start does not log in; "
-        "look at the Gateway's dialog and the session_expired events, "
+        "look at the session_expired events and, with SCREENSHOTS=yes, the screenshot taken "
+        "when the session expired (the watchdog has ended that Gateway), "
         "then a docker restart releases it with a fresh budget"
     )
 

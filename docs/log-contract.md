@@ -156,7 +156,8 @@ minimal one), `xvfb_started`, `xvfb_failed`, `vnc_disabled`, `vnc_enabled`,
 
 Screenshots (opt-in, `SCREENSHOTS=yes`; source `xvfb`): `screenshot_saved` (info; data:
 `file` relative to the log volume, `reason`, `bytes`) for every picture of the Gateway's
-screen saved to `screens/`, taken after `unknown_window`, after `login_stalled` and on
+screen saved to `screens/`, taken after `unknown_window`, after `login_stalled`, at
+`session_expired` (reason `session_expired`, before the watchdog ends the Gateway) and on
 request; `screenshot_failed` (warn) when the copy could not be written;
 `screenshots_unavailable` (warn) when the framebuffer file could not be set up at start. No
 event ever carries the picture or a window title.
