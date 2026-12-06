@@ -337,7 +337,7 @@ expect "a read that hangs is cut after IBGW_READ_TIMEOUT_S and the restart refus
 started=${SECONDS}
 FAKE_EXEC_HANGS=1 FAKE_EXEC_IGNORES_TERM=1 IBGW_READ_TIMEOUT_S=1 apply --restart-gateway
 expect "a read that ignores SIGTERM is killed 5 s later and the restart refused" \
-  '${status} -eq 4 && $((SECONDS - started)) -ge 5 && $((SECONDS - started)) -lt 11 &&"$(grep -c "${gateway_two}" "${overlay}")" == 1'
+  '${status} -eq 4 && $((SECONDS - started)) -ge 5 && $((SECONDS - started)) -lt 11 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
 
 # From a terminal (sudo in an SSH session): docker compose exec reads its standard input, which
 # stopped the background process group of timeout with SIGTTIN, and the uutils timeout of
