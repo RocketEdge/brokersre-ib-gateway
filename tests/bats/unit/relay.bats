@@ -14,10 +14,16 @@ setup() {
   # A stand-in for socat: records that it was started with which arguments, then stays alive
   # under its own name (no exec), so the tests can find it by its path. It waits in a builtin
   # (read on a FIFO opened read-write, which never blocks on open and never gets data), so it
-  # has no child: a `sleep 600 &` child outlived the suite (review of #49).
+  # has no child: a `sleep 600 &` child outlived the suite (review of #49). It records its start
+  # 0.3 s after its process appears, on purpose, waiting in the same builtin (no child either).
+  # A test that stopped the stand-in before the record and then counted on its start failed
+  # once, in a full run on a loaded host. With the delay and without their waits for the record,
+  # "a relay that dies" failed 20 of 20 runs in the image and "the relay closes" 18 of 20 (19 of
+  # 20 in the review's runs; it passes when the record lands before the relay's next 0.2 s poll
+  # stops the stand-in).
   export HOLD="${STUB_DIR}/hold"
   mkfifo "${HOLD}"
-  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"${STARTS}"' 'read -r -t 600 _ <>"${HOLD}"' >"${STUB_DIR}/socat"
+  printf '%s\n' '#!/usr/bin/env bash' 'read -r -t 0.3 _ <>"${HOLD}"' 'printf "%s\n" "$*" >>"${STARTS}"' 'read -r -t 600 _ <>"${HOLD}"' >"${STUB_DIR}/socat"
   chmod +x "${STUB_DIR}/socat"
   export PATH="${STUB_DIR}:${PATH}"
   export SOCAT_PORT=4004 API_PORT=4002 TRADING_MODE=paper RELAY_POLL_S=0.2 SOCAT_RESTART_DELAY=0
@@ -81,6 +87,8 @@ relay_stopped() { ! pgrep -f "${STUB_DIR}/socat" >/dev/null; }
   start_relay
   sleep 0.6
   [ "$(starts)" == "0" ]
+  # The process too: the stand-in records its start only 0.3 s after it appears.
+  ! relay_running || false
   echo logged-in >"${LOG_DIR}/state/phase"
   wait_until 20 relay_running
   wait_until 20 starts_are 1
@@ -93,6 +101,9 @@ relay_stopped() { ! pgrep -f "${STUB_DIR}/socat" >/dev/null; }
   echo logged-in >"${LOG_DIR}/state/phase"
   start_relay
   wait_until 20 relay_running
+  # The stand-in records its start 0.3 s after its process appears (see setup): stopped before
+  # that, it would never count, and the start count below would stay 1.
+  wait_until 20 starts_are 1
   echo restarting >"${LOG_DIR}/state/phase"
   wait_until 20 relay_stopped
   wait_until 20 grep -q '"event":"relay_closed"' "${STUB_DIR}/events"
@@ -121,6 +132,8 @@ relay_stopped() { ! pgrep -f "${STUB_DIR}/socat" >/dev/null; }
   echo logged-in >"${LOG_DIR}/state/phase"
   start_relay
   wait_until 20 relay_running
+  # Killed before it records its start, the stand-in would never count (see the test above).
+  wait_until 20 starts_are 1
   pkill -f "${STUB_DIR}/socat"
   wait_until 20 bash -c "[ \"\$(wc -l <'${STARTS}')\" -ge 2 ]"
   wait_until 20 relay_running
@@ -207,6 +220,11 @@ refusal() {
     >"${STUB_DIR}/out" 2>&1 3>&- || status=$?
   [ "$status" -ne 0 ]
   tail -n 1 "${STUB_DIR}/out" | jq -e '.event == "config_invalid" and .level == "error" and (.msg | contains("RELAY_ALLOW_CIDR"))' >/dev/null
+  # A supervisor started anyway would start the stand-in at once (RELAY_MODE=always), and the
+  # stand-in records its start only 0.3 s later: wait past that, then look for the process
+  # first and for the record second.
+  sleep 1
+  ! relay_running || false
   [ "$(starts)" == "0" ]
 }
 
@@ -317,15 +335,20 @@ stop_real_relay() {
   # (review of #49).
   "${STUB_DIR}/socat" TCP-LISTEN:1 >/dev/null 2>&1 3>&- &
   stub=$!
-  wait_until 5 test -s "${STARTS}"
+  # Looked at from the launch on, every 0.05 s: through the 0.3 s before the start record (a
+  # `sleep 0.3` there would be a child as well) and ten more times once the record is there.
   children=""
-  for _ in $(seq 1 10); do
-    children="$(pgrep -P "${stub}" || true)"
-    if [ -n "${children}" ]; then break; fi
-    sleep 0.1
+  looks_after_record=0
+  deadline=$((SECONDS + 10))
+  while ((looks_after_record < 10 && SECONDS < deadline)); do
+    if children="$(pgrep -P "${stub}")"; then break; fi
+    if [ -s "${STARTS}" ]; then looks_after_record=$((looks_after_record + 1)); fi
+    sleep 0.05
   done
-  # The stand-in was alive (not a zombie, whose command line is empty) when it was looked at.
+  [ -z "${children}" ]
+  # The stand-in got past its delay, and was alive (not a zombie, whose command line is empty)
+  # when it was looked at.
+  [ -s "${STARTS}" ]
   pgrep -f "${STUB_DIR}/socat" | grep -qx "${stub}"
   kill "${stub}"
-  [ -z "${children}" ]
 }
