@@ -21,8 +21,10 @@
 # the next authentication fails into a modal dialog that waits for a manual login, while the
 # phase still says logged-in and the handshake still answers. The IBC fork logs the dialog's
 # text, the classifier turns IBKR's words into session_expired and leaves
-# ${RUN_DIR}/session-expired. At the next tick, before H3 and without its grace period, the
-# watchdog removes that marker and runs the relogin trip (liveness_relogin_trip): phase
+# ${RUN_DIR}/session-expired (its content is the epoch of the event). At the next tick, before H3
+# and without its grace period, the watchdog removes that marker and runs the relogin trip
+# (liveness_relogin_trip); a marker it cannot remove is acted on once (the watchdog remembers its
+# content) and said once on stderr, and H3 goes on from the next tick. The trip: phase
 # stopping only from logged-in, login or restarting (else nothing more), session_expired_relogin
 # (warn), ${RUN_DIR}/relogin-tripped (the epoch of the trip, for the entrypoint and the budget),
 # IBC's start script ended, the autorestart files that hold the expired tokens removed before
@@ -145,6 +147,7 @@ liveness_init_state() {
   LIVENESS_LAST_OK=""
   LIVENESS_STOP_REQUESTED=0
   LIVENESS_SLEEP_PID=""
+  LIVENESS_MARKER_SEEN=""
   liveness_read_settings
 }
 
@@ -188,12 +191,34 @@ liveness_probe() {
 # relogin trip, which decides by the phase), 10 when the failures in a row have reached
 # LIVENESS_FAILURES (the caller then trips), 0 otherwise. The marker is looked at first and
 # without the grace period: IBKR's dialog is its own statement that the session is over.
+# LIVENESS_MARKER_SEEN holds `seen:<content>` of a marker that was acted on but could not be
+# removed, and is empty otherwise: such a marker (a read-only RUN_DIR, review probe G) returned
+# 20 at every tick, so H3 never ran again and a later fresh login was ended. It is now acted on
+# once and said once on stderr. A marker that was removed is forgotten at once: a file at that
+# path afterwards is a new write. The classifier writes the epoch of each event, so a new expiry
+# behind a stuck marker is a new content (one in the same second as the last is not seen).
 liveness_tick() {
-  local phase now marker="${RUN_DIR:-/run/brokersre}/session-expired"
+  local phase now content again marker="${RUN_DIR:-/run/brokersre}/session-expired"
   liveness_read_settings
   if [ -e "${marker}" ]; then
-    rm -f "${marker}" 2>/dev/null || true
-    return 20
+    content=""
+    { read -r content <"${marker}"; } 2>/dev/null || true
+    if [ "${LIVENESS_MARKER_SEEN:-}" != "seen:${content}" ]; then
+      LIVENESS_MARKER_SEEN=""
+      rm -f "${marker}" 2>/dev/null || true
+      if [ -e "${marker}" ]; then
+        again=""
+        { read -r again <"${marker}"; } 2>/dev/null || true
+        # A different content is a new write that raced the removal: the next tick acts on it.
+        if [ "${again}" = "${content}" ]; then
+          LIVENESS_MARKER_SEEN="seen:${content}"
+          echo "liveness: cannot remove ${marker}: acting on it once; a new expiry is acted on when the classifier writes another epoch" >&2
+        fi
+      fi
+      return 20
+    fi
+  else
+    LIVENESS_MARKER_SEEN=""
   fi
   phase="$(liveness_phase)"
   now="$(liveness_now)"

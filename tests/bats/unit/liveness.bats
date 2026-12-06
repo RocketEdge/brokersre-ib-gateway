@@ -70,6 +70,8 @@ teardown() {
   if [ -n "${IBC_STANDIN:-}" ]; then kill -KILL "${IBC_STANDIN}" 2>/dev/null || true; fi
   # Stand-in JVMs a stand-in script started (they outlive a script that was killed).
   if [ -f "${WORK}/jvm.pids" ]; then xargs -r kill -KILL <"${WORK}/jvm.pids" 2>/dev/null || true; fi
+  # A test that failed while a directory was read-only must not leave it undeletable.
+  chmod -R u+rwx "${WORK}" 2>/dev/null || true
   rm -rf "${WORK}"
 }
 
@@ -625,23 +627,48 @@ relogin_events() {
   grep -qx 'ibc-cmd STOP' "${CALLS}"
 }
 
-@test "a marker that cannot be removed trips once: the phase guard holds the second" {
+@test "a marker that cannot be removed is acted on once and said once; H3 goes on watching" {
+  # Review probe G: with RUN_DIR read-only every tick answered 20, so H3 never ran again, and a
+  # later fresh login (phase logged-in) would have been ended by the stale marker.
   if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
-  local rc=0
-  export LIVENESS_STOP_GRACE_S=1
+  export LIVENESS_GRACE_S=0 LIVENESS_FAILURES=1
   liveness_read_settings
   expire_session
-  : >"${RUN_DIR}/relogin-tripped"
   chmod 0500 "${RUN_DIR}"
+  tick_at 1000000 2>"${WORK}/stderr1"
+  [ "${TICK}" -eq 20 ]
+  [ "$(cat "${WORK}/stderr1")" = "liveness: cannot remove ${RUN_DIR}/session-expired: acting on it once; a new expiry is acted on when the classifier writes another epoch" ]
+  # The trip was abandoned (a person's phase), then a fresh login: the same marker is not
+  # acted on again, the tick is H3's (no answer: it trips), and nothing more is said.
+  tick_at 1000030 2>"${WORK}/stderr2"
+  [ "${TICK}" -eq 10 ]
+  [ "$(handshakes)" = "1" ]
+  tick_at 1000060 2>"${WORK}/stderr3"
+  [ "${TICK}" -eq 10 ]
+  [ ! -s "${WORK}/stderr2" ]
+  [ ! -s "${WORK}/stderr3" ]
+  # A new expiry (another epoch in the same file) is acted on.
+  chmod 0700 "${RUN_DIR}"
+  printf '%s\n' 999999 >"${RUN_DIR}/session-expired"
+  chmod 0500 "${RUN_DIR}"
+  tick_at 1000090 2>/dev/null
+  chmod 0700 "${RUN_DIR}"
+  [ "${TICK}" -eq 20 ]
+}
+
+@test "a marker removed and written again with the same epoch is a new request" {
+  expire_session
   tick_at 1000000
   [ "${TICK}" -eq 20 ]
-  LIVENESS_NOW=1000000 liveness_relogin_trip
+  # Written again before any tick saw the path empty: the removal succeeded, so it is new.
+  expire_session
   tick_at 1000030
   [ "${TICK}" -eq 20 ]
-  LIVENESS_NOW=1000030 liveness_relogin_trip || rc=$?
-  chmod 0700 "${RUN_DIR}"
-  [ "${rc}" -eq 1 ]
-  [ "$(relogin_events)" = "1" ]
+  tick_at 1000060
+  [ "${TICK}" -eq 0 ]
+  expire_session
+  tick_at 1000090
+  [ "${TICK}" -eq 20 ]
 }
 
 @test "the loop consumes a marker, trips without a failed probe and ends by itself" {
