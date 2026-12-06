@@ -41,8 +41,14 @@ text pane), and the image had no rule for it.
    requested stop; the start after one more expiry holds: IBKR expires a session weekly, so
    repeated expiries in a day need a person,
    and every re-login of a live account pushes a second factor to a phone. The record keeps
-   max(100, 2 × `RESTART_BUDGET` + 10, 2 × `RESTART_BUDGET_RELOGINS` + 10) lines, so a large
-   cap is never cut short by the record (this extends ADR 0019's record).
+   max(100, 2 × `RESTART_BUDGET` + 10, 2 × `RESTART_BUDGET_RELOGINS` + 10) lines (this extends
+   ADR 0019's record). That holds the cap's own starts and ends, not the others between them:
+   every other end of a start that lived past the quick-failure window adds two lines, and
+   enough of them push the day's earliest expiries out of the record, so the cap counts fewer
+   expiries and allows more re-logins. With the defaults (100 lines, cap 2) that takes 48 such
+   ends between the first and the third expiry of a day (at least 8 h of starts that each lived
+   600 s or more), measured with the record's own append (re-review N2). The cost is a re-login
+   more, whose prompts the implicit cap still bounds; no longer record is kept for it.
 5. `LIVENESS_ACTION=none` switches it off with H3.
 
 Invariant 6 now reads: nothing in this image restarts the Gateway on its own, except that the

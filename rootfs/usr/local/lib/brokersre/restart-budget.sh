@@ -265,8 +265,14 @@ restart_budget_prompt_cap() {
 
 # restart_budget_keep_lines: print how many lines the record keeps: 100, or more when the budget
 # or the re-login cap needs it (two lines per counted start, plus room: RESTART_BUDGET starts and
-# RESTART_BUDGET_RELOGINS + 1 ends need at most 2 x N + 2 lines), so that any RESTART_BUDGET and
-# RESTART_BUDGET_RELOGINS can be reached.
+# RESTART_BUDGET_RELOGINS + 1 ends need at most 2 x N + 2 lines). Any RESTART_BUDGET can be
+# reached: its streak is unbroken, so no other line sits between its starts. The re-login cap's
+# ends are not: every other end of a start that lived past the quick-failure window adds two
+# lines between them, and enough of them push the day's earliest expiries out, so the cap then
+# counts fewer (with the defaults, 48 such ends between the first and the third expiry of a day
+# let the third one log in; re-review N2). Not worth a longer record: that is 48 failures of
+# long-lived starts in a day, and the cost is a re-login more, whose prompts the implicit cap
+# still bounds.
 restart_budget_keep_lines() {
   local limit relogins keep=100
   limit="$(restart_budget_setting RESTART_BUDGET 5 0)"
