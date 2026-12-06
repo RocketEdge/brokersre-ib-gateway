@@ -295,14 +295,14 @@ if [ -e "${RUN_DIR}/liveness-tripped" ]; then
   wait_for_watchdog
   # The marker holds the last answered handshake, or `never`: the start was useful until then
   # (for the restart budget; a start that never answered lived 0 s).
-  read -r useful_until <"${RUN_DIR}/liveness-tripped" 2>/dev/null || true
+  useful_until="$(liveness_marker_value "${RUN_DIR}/liveness-tripped")"
   if [ "${useful_until}" = "never" ]; then useful_until="${RESTART_BUDGET_STARTED_AT:-}"; fi
 elif [ -e "${RUN_DIR}/relogin-tripped" ]; then
   # H4 (ADR 0020): IBKR expired the session and the watchdog ended the Gateway for a new login.
   # The marker holds the moment of the trip, until which the session was useful.
   end_cause="session_expired"
   wait_for_watchdog
-  read -r useful_until <"${RUN_DIR}/relogin-tripped" 2>/dev/null || true
+  useful_until="$(liveness_marker_value "${RUN_DIR}/relogin-tripped")"
 fi
 stop_liveness
 if [ "${ended_phase}" = "needs-human" ]; then

@@ -169,6 +169,18 @@ liveness_phase() {
   printf '%s' "${phase:-unknown}"
 }
 
+# liveness_marker_value FILE: print the first line of a trip marker this watchdog wrote
+# (liveness-tripped: the last answered handshake or `never`; relogin-tripped: the moment of the
+# trip), or nothing when the marker has gone or cannot be read; always returns 0 and never
+# writes to stderr. The entrypoint reads the markers through it after IBC has ended. Why the
+# braces: bash opens a redirect's file before it applies a later 2>/dev/null, so
+# `read <file 2>/dev/null` put bash's own error into the container's output (review nit).
+liveness_marker_value() {
+  local value=""
+  { read -r value <"$1"; } 2>/dev/null || true
+  printf '%s' "${value}"
+}
+
 # liveness_port: the Gateway's API port: API_PORT when it is a number, else 4001 for
 # TRADING_MODE=live and 4002 otherwise.
 liveness_port() {

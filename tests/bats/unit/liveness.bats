@@ -656,6 +656,27 @@ relogin_events() {
   [ "${TICK}" -eq 20 ]
 }
 
+@test "a trip marker's line is read quietly: nothing, and no error, when it is gone or unreadable" {
+  # Review nit: the entrypoint read the markers with `read <file 2>/dev/null`; bash opens the
+  # file before it applies the later 2>/dev/null, so a marker that had gone or could not be read
+  # put bash's own error into the container's output.
+  printf '%s\n' 1000000 >"${RUN_DIR}/relogin-tripped"
+  run --separate-stderr liveness_marker_value "${RUN_DIR}/relogin-tripped"
+  [ "$status" -eq 0 ]
+  [ "$output" = "1000000" ]
+  [ -z "$stderr" ]
+  run --separate-stderr liveness_marker_value "${RUN_DIR}/liveness-tripped"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ -z "$stderr" ] || { echo "stderr: ${stderr}"; false; }
+  if [ "$(id -u)" -eq 0 ]; then skip "root reads a file of mode 0000"; fi
+  chmod 0000 "${RUN_DIR}/relogin-tripped"
+  run --separate-stderr liveness_marker_value "${RUN_DIR}/relogin-tripped"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ -z "$stderr" ] || { echo "stderr: ${stderr}"; false; }
+}
+
 @test "a marker removed and written again with the same epoch is a new request" {
   expire_session
   tick_at 1000000

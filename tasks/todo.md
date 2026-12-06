@@ -277,8 +277,12 @@
 - [ ] Lint, full unit + CI bats, container suite, Linux CI; independent review; merge
 - [ ] Soak image rebuilt from merged main with `SCREENSHOTS=yes` before 2026-12-13 01:00 US/Eastern
   (= 06:00 UTC = 14:00 SGT, UTC+8); watch the first real expiry on it and record the real `Gateway dialog text` line
-- [ ] Other writes whose failed open reaches stderr despite `2>/dev/null` (bash opens left to right; group the
-  redirect in braces first, as `log.sh` does now): `login-latch.sh:80`, `restart-budget.sh:248` (the record),
-  `rotating-append.sh:79`, `screenshot.sh:84`, `start-socat.sh:75` and `:106`, `tail-gateway-logs.sh:73`
+- [ ] Other opens whose failure reaches stderr despite `2>/dev/null` (bash opens left to right; group the
+  redirect in braces first, as `log.sh` and `liveness_marker_value` do now). Writes: `login-latch.sh:80`,
+  `restart-budget.sh:290` (the record), `rotating-append.sh:79`, `screenshot.sh:86`, `start-socat.sh:75` and
+  `:106`, `tail-gateway-logs.sh:73`. Reads: `login-latch.sh:120` (guarded by `[ -e ]` only, so an
+  unreadable latch file prints bash's error), `restart-budget.sh:157` and `:217` (the `done <file 2>/dev/null`
+  of both loops; the `[ -r ]` guard before each leaves only a race). The entrypoint's
+  marker reads were fixed in the H4 review round (2026-12-06)
 - [ ] A scheduled weekly login (the design review's primary fix, H4 its safety net) and a runbook for the weekly
   re-authentication of a live account: owner decision
