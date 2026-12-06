@@ -69,14 +69,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
-run_container() { # extra-docker-args...
+# create_container extra-docker-args...: the test container ibgw-test, created but not started,
+# so a test can put files into it first (docker cp works on a created container).
+create_container() {
   docker rm -f ibgw-test >/dev/null 2>&1 || true
-  docker run -d --name ibgw-test \
+  docker create --name ibgw-test \
     -v "${secrets_source}:/run/secrets:ro" \
     -e TWS_USERID_FILE=/run/secrets/ib-username \
     -e TWS_PASSWORD_FILE=/run/secrets/ib-password \
     -e TRADING_MODE=paper \
     "$@" "${IMAGE}" >/dev/null
+}
+run_container() { # extra-docker-args...
+  create_container "$@" && docker start ibgw-test >/dev/null
 }
 wait_for() { # seconds command...
   local t="$1"
@@ -399,6 +404,37 @@ self_healing() {
     pass "H4: LIVENESS_ACTION=none leaves the expired Gateway running, in phase login"
   else
     fail "H4 none" "running=$(docker inspect -f '{{.State.Running}}' ibgw-test 2>/dev/null) phase=$(in_container 'cat /var/log/ibgateway/state/phase' 2>/dev/null)"
+  fi
+
+  # Review Y5: markers an earlier start left in /run/brokersre (no tmpfs there, so they survive
+  # `docker restart`) neither end this start's Gateway nor explain its end. A stale
+  # expired-session marker and a stale relogin trip are put into the created container; then it
+  # starts, IBC logs in, and ends on its own two seconds later: an end of cause ibc (H1), not
+  # session_expired, and no re-login trip.
+  local stale_dir
+  docker volume rm ibgw-test-logs >/dev/null 2>&1 || true
+  create_container "${stub[@]}" -e STUB_MODE=exit-after-login "${fast[@]}"
+  stale_dir="$(mktemp -d)"
+  printf '1000000\n' >"${stale_dir}/session-expired"
+  printf '1000000\n' >"${stale_dir}/relogin-tripped"
+  tar -C "${stale_dir}" -cf - session-expired relogin-tripped | docker cp - ibgw-test:/run/brokersre
+  rm -rf "${stale_dir}"
+  if docker cp ibgw-test:/run/brokersre - 2>/dev/null | tar -tf - 2>/dev/null | grep -c -E '^brokersre/(session-expired|relogin-tripped)$' | quiet_grep -x 2; then
+    docker start ibgw-test >/dev/null
+    if wait_for 90 container_ended && [ "$(exit_code)" = "75" ] \
+      && events_match '(map(.event == "login_completed") | index(true)) as $l
+          | (map(.event == "ibc_exited") | index(true)) as $x
+          | $l != null and $x != null and $l < $x
+            and .[$x].data.cause == "ibc" and .[$x].data.phase == "logged-in"
+            and (map(select(.event == "session_expired_relogin" or .event == "api_unresponsive")) | length) == 0' \
+      && [ "$(logs_volume_cat state/restart-budget | grep -Ec '^v1 end [0-9]+ [0-9a-f]{16} ibc$')" = "1" ] \
+      && ! logs_volume_cat state/restart-budget | quiet_grep -E ' session_expired$'; then
+      pass "Y5: stale markers of an earlier start neither end the new login nor explain its end (cause ibc, no re-login trip)"
+    else
+      fail "Y5 stale markers" "exit=$(exit_code) ibc_exited: $(event_lines ibc_exited) session_expired_relogin: $(event_lines session_expired_relogin) record: $(logs_volume_cat state/restart-budget | tr '\n' '|')"
+    fi
+  else
+    fail "Y5 setup" "the stale markers are not in the created container"
   fi
 
   # L33: a preflight that fails at every start counts against the budget and, once it is
