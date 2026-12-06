@@ -308,11 +308,16 @@
   mutants F1a to F1d killed), the `session_expired` screenshot waits 1 s for the dialog, the README's
   `SCREENSHOTS` row, the record-length claim corrected by experiment (48 other ends), the doctor names the
   values read as no cap (`docs/changes.md`, the H4 entry's re-review round)
-- [ ] Linux CI on the pushed fix rounds; a re-review of the F1/F2 round; merge (the local gates passed on
+- [x] Linux CI on the pushed fix rounds; a re-review of the F1/F2 round; merge (the local gates passed on
   2026-12-07 for both rounds: lint, full unit suite in the image, CI bats, the self-healing container group;
-  sidecar in the first round, untouched by the second)
+  sidecar in the first round, untouched by the second). Done: PR #75 merged 2026-12-06 19:25 UTC as `8e1cc5c`
+  after a narrow verification round; CI 17/17 on `2d3ab9e`; post-merge CI, Publish, Sidecar publish, Sidecar,
+  Windows kit and CodeQL all green
 - [ ] Soak image rebuilt from merged main with `SCREENSHOTS=yes` before 2026-12-13 01:00 America/New_York
-  (EST, UTC-5; = 06:00 UTC = 14:00 SGT, UTC+8); watch the first real expiry on it and record the real `Gateway dialog text` line
+  (EST, UTC-5; = 06:00 UTC = 14:00 SGT, UTC+8): done, the operator's paper soak runs an image built with
+  `scripts/build-image.sh --channel stable --strict` from a clean checkout of `8e1cc5c` since 2026-12-06 19:29 UTC
+  (IBC `3.24.2-rocketedge.2`, `SCREENSHOTS=yes`, paper login in 6 s). Open: watch the first real expiry on it and
+  record the real `Gateway dialog text` line
 - [ ] Other opens whose failure reaches stderr despite `2>/dev/null` (bash opens left to right; group the
   redirect in braces first, as `log.sh` and `liveness_marker_value` do now). Writes: `login-latch.sh:80`,
   `restart-budget.sh:300` (the record), `rotating-append.sh:79`, `screenshot.sh:86`, `start-socat.sh:75` and
