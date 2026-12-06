@@ -1244,6 +1244,46 @@ WRAP
   [ ! -e "${RUN_DIR}/session-expired" ]
 }
 
+@test "an expiry that asks for no trip keeps following IBKR's dialog, which is then reported" {
+  # Only a requested trip ends the dialog. In 2fa-pending (or a stop, or the prompt cap's hold)
+  # the dialog stays open, and nothing but unknown_window would point a person at it (review
+  # nit: forget_windows ran before the phase checks).
+  export UNKNOWN_WINDOW_GRACE_S=1
+  local phase
+  for phase in 2fa-pending stopping; do
+    set_phase "${phase}"
+    run bash -c "{ sed -n '7p' '${EXPIRY_FIXTURE}'; printf '%s\n' '${EXPIRY_LINE}'; sleep 2.5; } \
+      | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    [ "$output" == $'session_expired\nunknown_window' ] || { echo "${phase}: ${output}"; false; }
+  done
+  # From logged-in the trip is asked for and the dialog is no longer waited for.
+  set_phase logged-in
+  run bash -c "{ sed -n '7p' '${EXPIRY_FIXTURE}'; printf '%s\n' '${EXPIRY_LINE}'; sleep 2.5; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+  [ "$output" == "session_expired" ]
+}
+
+@test "an expiry after the prompt cap's hold removes a marker an earlier expiry left" {
+  # The hold may have failed to write needs-human (a full log volume), so the phase can still
+  # read logged-in, where the watchdog would trip on a marker left from before the hold.
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  export TWOFA_MAX_PROMPTS=1 IBC_CMD=/bin/true
+  set_phase logged-in
+  chmod 0500 "${LOG_DIR}/state"
+  run classify \
+    "${EXPIRY_LINE}" \
+    '2026-12-06 07:20:00:000 IBC: Second Factor Authentication initiated' \
+    '2026-12-06 07:23:10:000 IBC: Second Factor Authentication initiated'
+  [ "$output" == $'session_expired\ntwofa_initiated\ntwofa_initiated\nneeds_human' ]
+  marker_is_recent
+  run classify \
+    '2026-12-06 07:30:00:000 IBC: Second Factor Authentication initiated' \
+    '2026-12-06 07:33:10:000 IBC: Second Factor Authentication initiated' \
+    "${EXPIRY_LINE}"
+  [ "$output" == $'twofa_initiated\ntwofa_initiated\nneeds_human\nsession_expired' ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
 @test "a marker that cannot be written is said on stderr and the classifier goes on" {
   if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
   set_phase logged-in

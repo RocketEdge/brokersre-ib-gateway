@@ -333,16 +333,20 @@ set_overdue() {
   done
 }
 
-# session_expired_request: IBKR has expired the session (ADR 0020). The windows already open
-# (IBKR's own dialog among them) are no longer waited for: the session is over and the dialog
-# would otherwise be reported as unknown_window every week. Only from logged-in, login or
-# restarting does the phase move to login (the Gateway is logged out: the relay closes and the
-# health check stops claiming a login) and a marker ask the liveness watchdog to end the Gateway
-# for a fresh login. A state that waits for a person (needs-human, existing-session,
+# session_expired_request: IBKR has expired the session (ADR 0020). Only from logged-in, login
+# or restarting does the phase move to login (the Gateway is logged out: the relay closes and
+# the health check stops claiming a login) and a marker ask the liveness watchdog to end the
+# Gateway for a fresh login. A state that waits for a person (needs-human, existing-session,
 # 2fa-pending, the prompt cap's hold) or belongs to the entrypoint is left alone: invariant 6
 # never turns it into an exit, and a pending second factor is never interrupted. The marker is
 # also written when the phase file could not be written (a full log volume must not cost the
 # trip); it holds the epoch of the event. The classifier itself ends nothing.
+# Only when the trip is asked for are the windows already open (IBKR's own dialog among them)
+# no longer waited for: the watchdog ends them, and the dialog would otherwise be reported as
+# unknown_window every week. When no trip is asked for, the dialog stays open and unknown_window
+# is what points a person at it (review nit).
+# Under the prompt cap's hold a marker an earlier expiry left is removed: the hold may have
+# failed to write needs-human, and the watchdog would trip from a logged-in phase on it.
 # First of all, in every phase, a picture of the screen (only with SCREENSHOTS=yes; beside this
 # loop, like report_unknown_window's, so IBC's output pipe never waits): the watchdog ends the
 # Gateway and its dialog soon after the marker, and a person who looks later (a held start, an
@@ -351,10 +355,13 @@ set_overdue() {
 session_expired_request() {
   local status=0 marker="${RUN_DIR:-/run/brokersre}/session-expired"
   (screenshot_save session_expired) &
-  forget_windows
-  [ "${held}" -eq 0 ] || return 0
+  if [ "${held}" -ne 0 ]; then
+    rm -f "${marker}" 2>/dev/null || true
+    return 0
+  fi
   phase_write login --only-from=logged-in,login,restarting || status=$?
   [ "${status}" -eq 3 ] && return 0
+  forget_windows
   # Braces: the stderr redirect must be in force before bash tries to open the marker.
   if ! { printf '%s\n' "${EPOCHSECONDS}" >"${marker}"; } 2>/dev/null; then
     echo "classify-ibc-log: cannot write ${marker}: the liveness watchdog will not end the expired session" >&2
