@@ -94,14 +94,16 @@ volume() {
   mkdir -p "${FAKE_VOLUME}/state" "${FAKE_VOLUME}/events"
   printf '%s\n' "$1" >"${FAKE_VOLUME}/state/boot_id"
 }
-# events <file under events/> <boot id> <event...>: append one event line per name.
+# events <file under events/> <boot id> <event...>: append one event line per name, stamped
+# EVENT_TS (default: now, in the contract's format).
 events() {
-  local file="${FAKE_VOLUME}/events/$1" boot="$2" name
+  local file="${FAKE_VOLUME}/events/$1" boot="$2" name ts
   shift 2
+  ts="${EVENT_TS:-$(date -u +%Y-%m-%dT%H:%M:%S.000Z)}"
   for name in "$@"; do
     event_seq=$((event_seq + 1))
-    printf '{"ts":"2026-12-06T01:02:03.456Z","src":"ibc","level":"warn","event":"%s","msg":"%s","boot_id":"%s","seq":%d}\n' \
-      "${name}" "${name}" "${boot}" "${event_seq}" >>"${file}"
+    printf '{"ts":"%s","src":"ibc","level":"warn","event":"%s","msg":"%s","boot_id":"%s","seq":%d}\n' \
+      "${ts}" "${name}" "${name}" "${boot}" "${event_seq}" >>"${file}"
   done
 }
 
@@ -209,10 +211,81 @@ events events.jsonl "not-a-boot-id" twofa_initiated
 apply --restart-gateway
 expect "a boot id that is not 16 hex characters: the phase alone decides" '${status} -eq 0 && "${output}" == *"phase alone"*'
 
+# A prompt nobody can approve any more: the newest is older than 15 minutes, nothing after it
+# (IBKR unreachable on the re-login, for example). Refusing would block every restart.
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true | .gatewayImage = "'"${gateway_two}"'"'
+volume "${boot_now}"
+EVENT_TS="$(date -u -d '-20 minutes' +%Y-%m-%dT%H:%M:%S.000Z)" events events.jsonl "${boot_now}" twofa_initiated twofa_timeout
+apply --restart-gateway
+expect "a prompt older than 15 minutes with nothing after it does not block, and it says so" \
+  '${status} -eq 0 && "$(grep -c "${gateway_two}" "${overlay}")" == 1 && "${output}" == *"older than 15 minutes"*'
+
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true'
+volume "${boot_now}"
+events events.jsonl "${boot_now}" twofa_initiated twofa_timeout login_failed_dialog login_latch_set
+apply --restart-gateway
+expect "IBKR rejecting the login after a prompt closes it (IBC does not retry)" '${status} -eq 0 && "$(grep -c "${gateway_one}" "${overlay}")" == 1'
+
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true | .gatewayImage = "'"${gateway_two}"'"'
+volume "${boot_now}"
+events events.jsonl "${boot_now}" twofa_initiated shutdown_requested
+apply --restart-gateway
+expect "a stop requested after a prompt closes it" '${status} -eq 0 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true'
+volume "${boot_now}"
+events events.jsonl "${boot_now}" twofa_initiated
+printf '"x"\n1\n[]\n' >>"${FAKE_VOLUME}/events/events.jsonl"
+apply --restart-gateway
+expect "JSON lines that are not objects after a prompt are skipped" '${status} -eq 4 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+volume "${boot_now}"
+EVENT_TS="not a time" events events.jsonl "${boot_now}" twofa_initiated
+apply --restart-gateway
+expect "a prompt whose time cannot be read counts as fresh" '${status} -eq 4'
+
+export FAKE_EXEC_FAILS=1
+apply --restart-gateway
+expect "a running gateway whose phase cannot be read is not restarted, and the way out is named" \
+  '${status} -eq 4 && "${output}" == *"could not be read"* && "${output}" == *"stop the gateway container"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+export FAKE_EXEC_FAILS=0
+
+started=${SECONDS}
+FAKE_EXEC_HANGS=1 IBGW_READ_TIMEOUT_S=1 apply --restart-gateway
+expect "a read that hangs is cut after IBGW_READ_TIMEOUT_S and the restart refused" \
+  '${status} -eq 4 && $((SECONDS - started)) -lt 30 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+started=${SECONDS}
+FAKE_EXEC_HANGS=1 FAKE_EXEC_IGNORES_TERM=1 IBGW_READ_TIMEOUT_S=1 apply --restart-gateway
+expect "a read that ignores SIGTERM is killed 5 s later and the restart refused" \
+  '${status} -eq 4 && $((SECONDS - started)) -lt 30 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+volume "${boot_now}"
+events events.jsonl "${boot_now}" twofa_initiated login_completed
+FAKE_EXEC_HANGS=/var/log/ibgateway/events/events.jsonl.1 IBGW_READ_TIMEOUT_S=1 apply --restart-gateway
+expect "a read of the events that hangs refuses the restart (the rotated generation may hold a prompt)" \
+  '${status} -eq 4 && "${output}" == *"its events could not be read"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+FAKE_EXEC_HANGS=/var/log/ibgateway/events/events.jsonl.1 FAKE_EXEC_IGNORES_TERM=1 IBGW_READ_TIMEOUT_S=1 apply --restart-gateway
+expect "and so does one that had to be killed (status 137)" \
+  '${status} -eq 4 && "${output}" == *"its events could not be read"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+volume "${boot_now}"
+events events.jsonl "${boot_now}" twofa_initiated login_completed
+FAKE_PULL_FAILS=1 apply --restart-gateway
+expect "a gateway image that cannot be pulled fails before any check and changes nothing" \
+  '${status} -eq 5 && "${output}" == *"could not be pulled"* && "$(grep -c " exec " "${FAKE_DOCKER_LOG}")" == 0 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+FAKE_EXEC_FAILS=1 FAKE_GATEWAY_RUNNING=0 apply --restart-gateway
+expect "a gateway container that is not running is re-created, and it says why" \
+  '${status} -eq 0 && "$(grep -c "${gateway_one}" "${overlay}")" == 1 && "${output}" == *"not running"*'
+
 user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true | .gatewayImage = "'"${gateway_two}"'"'
 volume "${boot_now}"
 events events.jsonl "${boot_now}" twofa_initiated login_completed
 apply --restart-gateway
+expect "the new gateway image is pulled before the gateway is read, so up only re-creates" \
+  '"$(grep -n " pull " "${FAKE_DOCKER_LOG}" | head -n 1 | cut -d: -f1)" -lt "$(grep -n " exec " "${FAKE_DOCKER_LOG}" | head -n 1 | cut -d: -f1)"'
 expect "with --restart-gateway and no pending second factor the gateway change is applied" \
   '${status} -eq 0 && "$(grep -c "${gateway_two}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 1 && "${output}" == *"new IBKR login"*'
 

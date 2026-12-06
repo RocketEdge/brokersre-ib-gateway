@@ -7,34 +7,47 @@ Next step.
 
 ### 2026-12-06 — `apply-config.sh --restart-gateway` reads an open second-factor prompt from the events
 
-- **What changed:** before it re-creates the gateway container, `azure/vm/apply-config.sh`
-  still refuses (exit 4) while the phase is `2fa-pending`, and now also when the gateway's
-  events show an open prompt (`outstanding_prompt`). That is a `twofa_initiated` or
-  `twofa_dialog` of the current container start (`state/boot_id`) after its newest
-  `login_completed`, `shutdown_requested` and `ibc_exited`, read from `events/events.jsonl.1`
-  and `events/events.jsonl` in that order, which is the rule of
-  `azure/kql/alert-human-needed.kql`. When the events cannot tell (no container to exec into,
-  no valid boot id, no event of the current start), the phase decides alone, as before, and
-  the script prints a line saying so. jq reads the events as a stream, so a file at its size
-  cap costs no more memory. `fake-docker.sh` now serves `cat` of any file on a fake log
-  volume.
-- **Result:** 12 new tests in `azure/tests/apply-config.test.sh`. With the phase at `login`
-  between two prompts the old script applied the restart, and the first new test failed
-  with status 0 instead of 4. All tests pass after the change (`azure/tests/run.sh secrets`).
-  The lint group passes too: shellcheck, shfmt and line endings. Each of eight mutants of
-  the guard fails at least one test: the rotated generation not read, the generations read
-  newest first, every boot counted, the session ends not clearing a prompt, `twofa_dialog`
-  not a prompt, "cannot tell" read as "no prompt", the refusal removed, the boot-id check
-  removed.
+- **What changed:** `azure/vm/apply-config.sh --restart-gateway` now pulls the new gateway
+  image first (exit 5, nothing changed, when that fails), so `docker compose up` only
+  re-creates the container seconds after the checks. It still refuses (exit 4) while the
+  phase is `2fa-pending`, and now also in two more cases:
+  - the gateway's events show an open prompt (`outstanding_prompt`): a `twofa_initiated` or
+    `twofa_dialog` of the current container start (`state/boot_id`) that is younger than
+    15 minutes and has no `login_completed`, `login_failed_dialog`, `shutdown_requested` or
+    `ibc_exited` after it. That is the rule of `azure/kql/alert-human-needed.kql`, plus
+    `login_failed_dialog` (IBC does not retry a rejected login). The script reads
+    `events/events.jsonl` first, then `events/events.jsonl.1`, and processes them oldest
+    first: a rotation between the two reads then repeats lines instead of losing them;
+  - the container is running but does not answer: its phase cannot be read, or any read
+    inside it exceeds `IBGW_READ_TIMEOUT_S` (default 30 s, then SIGKILL 5 s later).
+  A prompt older than 15 minutes with nothing after it no longer blocks, and the script says
+  so. When the events cannot tell (no valid boot id or events file, no event of the current
+  start), the phase decides alone, as before, and the script says so. A container that is
+  not running is re-created. jq reads the events as a stream, so a file at its size cap costs
+  no more memory. `fake-docker.sh` serves `cat` on a fake log volume and fakes a failed pull,
+  a failed exec, a hung exec (also one that ignores SIGTERM) and a stopped container.
+- **Result:** 23 new tests in `azure/tests/apply-config.test.sh`. With the phase at `login`
+  between two prompts the old script applied the restart: the first new test failed with
+  status 0 instead of 4. All tests pass after the change (`azure/tests/run.sh secrets`), and
+  so does the lint group (shellcheck, shfmt, line endings). Each of 22 mutants of the guard
+  fails at least one test, among them: the rotated generation not read or read last, every
+  boot counted, a session end or a rejected login not closing a prompt, the 15-minute window
+  ignored or applied to every prompt, the pull skipped or its failure ignored, no timeout or
+  no SIGKILL after it, a timed-out events read treated as "cannot tell", a running container
+  that does not answer restarted anyway.
 - **What did NOT work / root cause:** the phase is a snapshot. An unanswered prompt times out
   after about three minutes, and IBC logs in again (phase `login` for a few seconds) and
   prompts again, so the old check could pass at the wrong second and restart the Gateway
-  under a person who was approving (docs/log-contract.md, "The phase is a snapshot"). The
-  monorepo's own `apply-config.sh` had the same gap and closed it through its agent (L48). A
-  VM of this pack runs no agent, so the script reads the image's events itself.
-- **Next step:** none planned. A rotation between the two reads of `cat` could skip the
-  lines in between. With a 10 MiB cap that happens about once in weeks of events, and an
-  open prompt is asked again within three minutes.
+  under a person who was approving (docs/log-contract.md, "The phase is a snapshot"). A VM
+  of this pack runs no agent, so the script reads the image's events itself. The first
+  version of this change (independent review) had two gaps. An open prompt blocked every
+  restart until the container started again, even one nobody could approve any more
+  (IBKR unreachable on the re-login): hence the 15-minute window and `login_failed_dialog`.
+  And `docker compose up` pulled the new image after the checks, minutes on a slow
+  registry, in which a prompt could start: hence the pull first.
+- **Next step:** none planned. The 15-minute window assumes the image's fixed 180 s prompt
+  timeout and the default `TWOFA_EXIT_INTERVAL` (60 s); raising either one needs a longer
+  window here.
 
 ### 2026-12-05 — jts.ini's TimeZone follows `TIME_ZONE` on every start
 
