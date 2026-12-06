@@ -256,6 +256,16 @@
   cannot be moved, the file bind-mounted on its own) and `LOG_KEEP=0` with a counter that cannot be written leave
   `events/events.jsonl` uncapped, and
   nothing reports it. Design a sign: a `doctor` or sampler check that a log file is larger than `LOG_MAX_BYTES`
+- [ ] `rotating-append.sh` `rotate()` ignores a failed last step: when `mv -f "${file}" "${file}.1"` fails (or
+  `rm -f "${file}"` with `LOG_KEEP=0`), it still sets `size=0` and keeps appending to the same file, so `ibc/ibc.log`
+  and the mirrored Gateway logs grow by one more `LOG_MAX_BYTES` per missed rotation, without bound while the cause
+  lasts. Trigger: the file bind-mounted on its own (neither `mv` nor `rm` can replace a mount point). Seen in the image
+  (`soak-f344a15`, 2026-12-06, as root, `LOG_MAX_BYTES=100`, 800 bytes in): with the file bind-mounted it ended at
+  800 bytes with no generation, after seven `mv: cannot move ... Device or resource busy` (`LOG_KEEP=3`) or seven
+  `rm: cannot remove ...` (`LOG_KEEP=0`) on the writer's stderr and exit 0; a plain file stayed at 100 bytes. No event
+  reports it. `docs/log-contract.md` (the size-cap paragraph under "Shared log volume") says every `*.log` file is
+  size-capped and names the bind-mount case for `events/events.jsonl` only: state this there once it is fixed or
+  documented. Found by the review of a related BrokerSRE monorepo pull request
 - [ ] The boot id from `BOOT_ID` or `state/boot_id` goes into the event line unescaped and unchecked; a value that is
   not 16 hex digits would make the line invalid JSON (both are written by the entrypoint today)
 
