@@ -232,15 +232,19 @@ may be outstanding:
   unanswered prompt is asked again about every three minutes, and between two prompts the
   phase reads `login`);
 - or the container is not known to be stopped (running, paused, restarting, being removed, or
-  `docker ps` failed) and its phase or events cannot be read: a read fails, takes longer than
-  30 s (`IBGW_READ_TIMEOUT_S`, a whole number of seconds from 1; anything else is refused
-  with code 64) or meets the image rotating its events file, or jq fails on them.
+  `docker ps` failed) and its phase or events cannot be read: the phase file is missing, a
+  read fails, takes longer than 30 s (`IBGW_READ_TIMEOUT_S`, a whole number of seconds from
+  1; anything else is refused with code 64) or meets the image rotating its events file, or
+  jq fails on them. The limit holds from a terminal too (`sudo` in an SSH session): the
+  reads take no input.
 
-Every refusal names the way out when nobody will approve: stop the gateway container
-(`docker stop` on the `ibgw` `ib-gateway` container) and run the script again. Waiting does
-not always help: IB Gateway asks again until someone approves, unless `TWOFA_MAX_PROMPTS`
-caps the prompts (off by default, [env-vars](../docs/env-vars.md)). A stopped container stays
-stopped (`restart: unless-stopped`) until the script re-creates it.
+Every refusal names the way out when nobody will approve: stop the gateway container with
+`/usr/local/sbin/ibgw-compose.sh stop ib-gateway` (one line, so it also works as a run-command
+script) and run the script again. Waiting does not always help: IB Gateway asks again until
+someone approves, unless `TWOFA_MAX_PROMPTS` caps the prompts (off by default,
+[env-vars](../docs/env-vars.md)). A stopped container stays stopped (`restart:
+unless-stopped`) until the script re-creates it or the VM boots (`ibgw-stack.service` runs
+`up --force-recreate`).
 
 A prompt older than 15 minutes with nothing after it no longer blocks (nobody can approve
 it), and the script says so. When the events cannot tell (an image without them, no boot id,

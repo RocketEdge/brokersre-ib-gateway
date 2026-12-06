@@ -106,12 +106,16 @@ compose_at() {
 # 125 to 127); 124, or 137 when the exec also ignored SIGTERM for 5 s and was killed, the read
 # took longer than IBGW_READ_TIMEOUT_S; anything else the read failed (the container cannot be
 # reached, the file vanished between the check and cat). The limit keeps a hung exec from
-# holding the script until az vm run-command gives up.
+# holding the script until az vm run-command gives up. Standard input is /dev/null: timeout
+# runs the exec in a background process group and docker compose exec reads standard input even
+# with -T, so from a terminal (sudo in an SSH session) that read stopped the group with SIGTTIN,
+# and the uutils timeout of Ubuntu 26.04 stopped with it: the limit never fired (review 3 of
+# brokersre-ib-gateway PR #72).
 read_gateway() {
   compose_command "${root}"
   # shellcheck disable=SC2016 # $1 belongs to the shell in the container
   timeout --kill-after=5 "${read_timeout_s}" "${compose_cmd[@]}" exec -T ib-gateway \
-    sh -c '[ -e "$1" ] || exit 3; exec cat "$1"' sh "/var/log/ibgateway/$1" 2>/dev/null
+    sh -c '[ -e "$1" ] || exit 3; exec cat "$1"' sh "/var/log/ibgateway/$1" </dev/null 2>/dev/null
 }
 
 # gateway_active: fails only when docker reports no gateway container of the running
@@ -149,10 +153,12 @@ gateway_active() {
 # Rotation: the image moves events.jsonl to events.jsonl.1 under its own lock and the next line
 # creates events.jsonl again (log.sh, log_event_persist). This reader takes no lock (holding it
 # would block the writers), so it reads events.jsonl first: a rotation between the two reads
-# then repeats lines instead of losing them; and events.jsonl missing beside an events.jsonl.1
-# is that moment of a rotation, not "no events". A prompt whose `ts` cannot be read counts as
-# fresh. Lines that are not JSON objects (a partial last line) are skipped; jq reads the files as
-# a stream, so a file at its size cap (10 MiB) costs no more memory.
+# then repeats lines instead of losing them, and a line whose `seq` is not above the highest
+# one already taken is a repeat and skipped (`seq` counts 1, 2, 3 ... per boot_id, in file
+# order), so an older copy can never close a newer prompt; and events.jsonl missing beside an
+# events.jsonl.1 is that moment of a rotation, not "no events". A prompt whose `ts` cannot be
+# read counts as fresh. Lines that are not JSON objects (a partial last line) are skipped; jq
+# reads the files as a stream, so a file at its size cap (10 MiB) costs no more memory.
 outstanding_prompt() {
   local boot verdict boot_status=0 current_status=0 rotated_status=0
   boot="$(read_gateway state/boot_id)" || boot_status=$?
@@ -185,11 +191,15 @@ outstanding_prompt() {
   fi
   if ! verdict="$(jq --null-input --raw-input --raw-output --arg boot "${boot}" --argjson fresh "${prompt_fresh_s}" '
     reduce (inputs | (try fromjson catch null) | objects | select(.boot_id == $boot)) as $line
-      ({seen: false, open: false, at: null};
-        .seen = true
-        | if ($line.event | IN("login_completed", "login_failed_dialog", "shutdown_requested", "ibc_exited")) then .open = false
-          elif ($line.event | IN("twofa_initiated", "twofa_dialog")) then .open = true | .at = $line.ts
-          else . end)
+      ({seen: false, open: false, at: null, last: 0};
+        if ($line.seq | type) == "number" and $line.seq <= .last then .
+        else
+          .last = (if ($line.seq | type) == "number" then $line.seq else .last end)
+          | .seen = true
+          | if ($line.event | IN("login_completed", "login_failed_dialog", "shutdown_requested", "ibc_exited")) then .open = false
+            elif ($line.event | IN("twofa_initiated", "twofa_dialog")) then .open = true | .at = $line.ts
+            else . end
+        end)
     | if .open then
         ((.at | tostring | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch null) as $epoch
           | if $epoch == null or now - $epoch < $fresh then "yes" else "stale" end)
@@ -206,22 +216,22 @@ outstanding_prompt() {
 
 # The way out of a prompt nobody will answer, for every refusal (exit 4): IBC asks again until
 # someone approves (TWOFA_MAX_PROMPTS, off by default, caps it), so "run this again later" alone
-# could wait forever. A stopped container stays stopped (restart: unless-stopped) and is then
-# re-created by this script.
+# could wait forever. A stopped container stays stopped (restart: unless-stopped) until this
+# script re-creates it or the VM boots (ibgw-stack.service runs up --force-recreate). The command
+# is one line without quotes, so it also works as an az vm run-command script.
 say_way_out() {
-  say "If nobody will approve it, stop the gateway container (docker stop on the ibgw"
-  say "ib-gateway container), then run this again."
+  say "If nobody will approve it, stop the gateway container, then run this again:"
+  say "  /usr/local/sbin/ibgw-compose.sh stop ib-gateway"
 }
 
-# refuse_unreadable <what could not be read>: the refusal (exit 4) for a gateway container that
-# is not known to be stopped and did not answer: an exec that hangs may be one stuck behind a
-# busy gateway mid-login, and a paused container may hold a prompt.
+# refuse_unreadable <what could not be read> <why, a phrase>: the refusal (exit 4) for a gateway
+# container that is not known to be stopped and did not answer: an exec that hangs may be one
+# stuck behind a busy gateway mid-login, and a paused container may hold a prompt.
 refuse_unreadable() {
   rm -rf "${staging}"
-  say "NOT applied. The gateway container is not known to be stopped, but"
-  say "$1 could not be read: the read failed, took longer than ${read_timeout_s} s or met a"
-  say "rotation, so a second-factor approval may be in progress. Nothing was changed."
-  say "Run this again."
+  say "NOT applied. The gateway container is not known to be stopped, and"
+  say "$1 could not be read: $2."
+  say "A second-factor approval may be in progress. Nothing was changed. Run this again."
   say_way_out
   exit 4
 }
@@ -378,8 +388,16 @@ if [[ "${gateway_restarts}" == yes ]]; then
     exit 5
   fi
   gateway_readable=yes
-  if ! phase="$(read_gateway state/phase)"; then
-    if gateway_active; then refuse_unreadable "its phase"; fi
+  phase_status=0
+  phase="$(read_gateway state/phase)" || phase_status=$?
+  if [[ ${phase_status} -ne 0 ]]; then
+    if gateway_active; then
+      # state/phase has existed since the image's first version: missing, it is unknown.
+      if [[ ${phase_status} -eq 3 ]]; then
+        refuse_unreadable "its phase" "the file state/phase is missing"
+      fi
+      refuse_unreadable "its phase" "the read failed or took longer than ${read_timeout_s} s"
+    fi
     phase=""
     gateway_readable=no
     say "the gateway container is not running (stopped, or never started): no second-factor"
@@ -394,6 +412,8 @@ if [[ "${gateway_restarts}" == yes ]]; then
   fi
   if [[ "${gateway_readable}" == yes ]]; then
     prompt="$(outstanding_prompt)"
+    events_failure="a read failed or took longer than ${read_timeout_s} s, met the image rotating"
+    events_failure+=" the file, or jq failed on them"
     case "${prompt}" in
       yes)
         rm -rf "${staging}"
@@ -404,7 +424,7 @@ if [[ "${gateway_restarts}" == yes ]]; then
         say_way_out
         exit 4
         ;;
-      unreadable) refuse_unreadable "its events" ;;
+      unreadable) refuse_unreadable "its events" "${events_failure}" ;;
       stale)
         say "the newest second-factor prompt is older than $((prompt_fresh_s / 60)) minutes and nothing"
         say "followed it: nobody can still approve it"
@@ -414,7 +434,7 @@ if [[ "${gateway_restarts}" == yes ]]; then
         say "the gateway's events could not tell whether a second-factor prompt is open:"
         say "the phase alone decided (it is not 2fa-pending)"
         ;;
-      *) refuse_unreadable "its events" ;;
+      *) refuse_unreadable "its events" "${events_failure}" ;;
     esac
   fi
 fi

@@ -143,7 +143,7 @@ expect "and changes nothing" '"$(grep -c "${gateway_one}" "${overlay}")" == 1 &&
 export FAKE_PHASE=2fa-pending
 apply --restart-gateway
 expect "even with --restart-gateway it refuses while a second factor is pending, and names the way out" \
-  '${status} -eq 4 && "${output}" == *"2fa-pending"* && "${output}" == *"nobody will approve"* && "${output}" == *"stop the gateway container"*'
+  '${status} -eq 4 && "${output}" == *"2fa-pending"* && "${output}" == *"nobody will approve"* && "${output}" == *"stop the gateway container"* && "${output}" == *"  /usr/local/sbin/ibgw-compose.sh stop ib-gateway"*'
 expect "and changes nothing then either" '"$(grep -c "${gateway_one}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 0'
 
 # Between two prompts of an unanswered second factor the phase reads `login` for a few seconds
@@ -155,7 +155,7 @@ apply --restart-gateway
 expect "it refuses while the events show a prompt with no completed login after it, whatever the phase" \
   '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_one}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 0'
 expect "and it names the way out of a prompt that repeats (IBC asks again until someone approves)" \
-  '"${output}" == *"nobody will approve"* && "${output}" == *"stop the gateway container"*'
+  '"${output}" == *"nobody will approve"* && "${output}" == *"  /usr/local/sbin/ibgw-compose.sh stop ib-gateway"*'
 
 volume "${boot_now}"
 events events.jsonl "${boot_now}" twofa_initiated login_completed twofa_initiated twofa_timeout
@@ -273,18 +273,43 @@ expect "a prompt whose time cannot be read counts as fresh (an open prompt, not 
 export FAKE_EXEC_FAILS=1
 apply --restart-gateway
 expect "a running gateway whose phase cannot be read is not restarted, and the way out is named" \
-  '${status} -eq 4 && "${output}" == *"could not be read"* && "${output}" == *"stop the gateway container"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+  '${status} -eq 4 && "${output}" == *"its phase could not be read: the read failed or took longer than 30 s"* && "${output}" == *"  /usr/local/sbin/ibgw-compose.sh stop ib-gateway"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
 export FAKE_EXEC_FAILS=0
 
+FAKE_PHASE=absent apply --restart-gateway
+expect "a running gateway without a phase file is not restarted, and the message says the file is missing" \
+  '${status} -eq 4 && "${output}" == *"its phase could not be read: the file state/phase is missing"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+# The bounds pin both limits: the read's (IBGW_READ_TIMEOUT_S, 1 s here) and the 5 s to SIGKILL.
 started=${SECONDS}
 FAKE_EXEC_HANGS=1 IBGW_READ_TIMEOUT_S=1 apply --restart-gateway
 expect "a read that hangs is cut after IBGW_READ_TIMEOUT_S and the restart refused" \
-  '${status} -eq 4 && $((SECONDS - started)) -lt 30 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+  '${status} -eq 4 && $((SECONDS - started)) -lt 4 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
 
 started=${SECONDS}
 FAKE_EXEC_HANGS=1 FAKE_EXEC_IGNORES_TERM=1 IBGW_READ_TIMEOUT_S=1 apply --restart-gateway
 expect "a read that ignores SIGTERM is killed 5 s later and the restart refused" \
-  '${status} -eq 4 && $((SECONDS - started)) -lt 30 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+  '${status} -eq 4 && $((SECONDS - started)) -ge 5 && $((SECONDS - started)) -lt 9 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+# From a terminal (sudo in an SSH session): docker compose exec reads its standard input, which
+# stopped the background process group of timeout with SIGTTIN, and the uutils timeout of
+# Ubuntu 26.04 with it, for good (review 3). script gives the run a terminal; the outer timeout
+# only ends the test if that ever comes back.
+pty_apply() {
+  : >"${FAKE_DOCKER_LOG}"
+  output="$(timeout --signal=KILL 30 script --quiet --return --command "bash ${vm_dir}/apply-config.sh $*" /dev/null 2>&1)"
+  status=$?
+}
+volume "${boot_now}"
+events events.jsonl "${boot_now}" twofa_initiated
+started=${SECONDS}
+pty_apply --restart-gateway
+expect "from a terminal the reads still answer: an open prompt is found and the restart refused" \
+  '${status} -eq 4 && $((SECONDS - started)) -lt 10 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+started=${SECONDS}
+FAKE_EXEC_HANGS=1 IBGW_READ_TIMEOUT_S=1 pty_apply --restart-gateway
+expect "from a terminal a read that hangs is still cut after IBGW_READ_TIMEOUT_S" \
+  '${status} -eq 4 && $((SECONDS - started)) -lt 4 && "${output}" == *"could not be read"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
 
 volume "${boot_now}"
 events events.jsonl "${boot_now}" twofa_initiated login_completed
@@ -323,6 +348,15 @@ events events.jsonl.1 "${boot_now}" ibc_starting
 events events.jsonl "${boot_now}" twofa_initiated
 FAKE_ROTATE_AFTER_FIRST_READ=1 apply --restart-gateway
 expect "a rotation between the two reads loses no prompt (events.jsonl is read before events.jsonl.1)" \
+  '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+# A prompt written after the first read and rotated before the second: the rotated copy holds
+# it, and the older copy of events.jsonl read first replays the completed login before it.
+volume "${boot_now}"
+events events.jsonl "${boot_now}" twofa_initiated login_completed
+events .append "${boot_now}" twofa_initiated
+FAKE_ROTATE_AFTER_FIRST_READ=1 apply --restart-gateway
+expect "a repeated line (seq not above the newest taken) never closes a newer prompt" \
   '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
 
 # jq that fails for the events verdict only (the call with --argjson fresh).

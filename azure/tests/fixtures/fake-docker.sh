@@ -12,8 +12,12 @@
 #                                          gateway service: its image line of the VM overlay,
 #                                          the gateway's variables of the env file and the
 #                                          reference compose file of the pack next to them
-#   docker compose ... exec -T S CMD...    runs CMD against the gateway's log volume: the
-#                                          phase file holds FAKE_PHASE (default logged-in), any
+#   docker compose ... exec -T S CMD...    first reads a line of standard input when that is a
+#                                          terminal, as docker compose exec reads its input even
+#                                          with -T (from a background process group that stops
+#                                          the process with SIGTTIN); then runs CMD against the
+#                                          gateway's log volume: the phase file holds FAKE_PHASE
+#                                          (default logged-in; `absent`: there is none), any
 #                                          other /var/log/ibgateway/<x> is FAKE_VOLUME/<x>. CMD
 #                                          is `sh -c SCRIPT NAME PATH` (SCRIPT runs here, in sh,
 #                                          so its own status comes back) or `cat PATH...` (every
@@ -26,8 +30,11 @@
 #                                          FAKE_EXEC_FAILS is 1 or the last argument, or when
 #                                          FAKE_GATEWAY_STATUS is not running. With
 #                                          FAKE_ROTATE_AFTER_FIRST_READ=1 the first read under
-#                                          events/ is followed by a rotation: events.jsonl
-#                                          becomes events.jsonl.1, and events.jsonl is empty
+#                                          events/ is followed by a rotation: the lines of
+#                                          FAKE_VOLUME/events/.append, if any, are added to
+#                                          events.jsonl (a line written between the read and the
+#                                          rotation), events.jsonl becomes events.jsonl.1, and
+#                                          events.jsonl is empty
 #   docker compose ... up / down           succeeds
 set -euo pipefail
 
@@ -89,6 +96,9 @@ case "${1:-}" in
         ;;
       exec)
         last="${*: -1}"
+        # docker compose exec reads its standard input even with -T: from a terminal, in the
+        # background process group timeout makes, that read stops the process (SIGTTIN).
+        if [[ -t 0 ]]; then read -r _ || true; fi
         if [[ "${FAKE_EXEC_HANGS:-0}" == 1 || "${last}" == "${FAKE_EXEC_HANGS:-}" ]]; then
           # exec: the process that timeout signals is the sleep itself (an ignored signal stays
           # ignored across exec), as the docker CLI would be.
@@ -108,7 +118,13 @@ case "${1:-}" in
         # volume_path <path in the container>: the file that stands for it here.
         volume_path() {
           case "$1" in
-            /var/log/ibgateway/state/phase) printf '%s' "${phase_file}" ;;
+            /var/log/ibgateway/state/phase)
+              if [[ "${FAKE_PHASE:-}" == absent ]]; then
+                printf '%s' /nonexistent/state/phase
+              else
+                printf '%s' "${phase_file}"
+              fi
+              ;;
             /var/log/ibgateway/*) printf '%s' "${FAKE_VOLUME:-/nonexistent}/${1#/var/log/ibgateway/}" ;;
             *) printf '%s' "$1" ;;
           esac
@@ -134,6 +150,9 @@ case "${1:-}" in
         fi
         if [[ "${FAKE_ROTATE_AFTER_FIRST_READ:-0}" == 1 && "${last}" == /var/log/ibgateway/events/* &&
           ! -e "${FAKE_VOLUME}/.rotated" ]]; then
+          if [[ -f "${FAKE_VOLUME}/events/.append" ]]; then
+            cat "${FAKE_VOLUME}/events/.append" >>"${FAKE_VOLUME}/events/events.jsonl"
+          fi
           mv -f "${FAKE_VOLUME}/events/events.jsonl" "${FAKE_VOLUME}/events/events.jsonl.1"
           : >"${FAKE_VOLUME}/events/events.jsonl"
           : >"${FAKE_VOLUME}/.rotated"

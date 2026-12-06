@@ -26,8 +26,12 @@ Next step.
     number from 1 exits 64) or meets a rotation (`events.jsonl` missing beside
     `events.jsonl.1`), or jq failing on them. Each read runs
     `sh -c '[ -e "$1" ] || exit 3; exec cat "$1"'` in the container, so a missing file
-    (exit 3) is told apart from a failed read.
-  Every refusal names the way out when nobody will approve: stop the gateway container.
+    (exit 3) is told apart from a failed read; a missing phase file refuses and says so.
+    Each read takes its standard input from `/dev/null`. Lines repeated across a rotation are
+    skipped by their `seq` (one not above the highest already taken), so an older copy of
+    `events.jsonl` can never close a newer prompt.
+  Every refusal names the way out when nobody will approve: stop the gateway container with
+  `/usr/local/sbin/ibgw-compose.sh stop ib-gateway` (one line, also a run-command script).
   IB Gateway asks again until someone approves (`TWOFA_MAX_PROMPTS` is off by default), so
   waiting alone may never help. A prompt older than 15 minutes with nothing after it no
   longer blocks, and the script says so. When the events cannot tell (no boot id or one that
@@ -38,11 +42,11 @@ Next step.
   keeps `cat` semantics for a plain `cat`), and fakes a failed pull, a failed or hung exec
   per path (also one that ignores SIGTERM), each container state, a failing `docker ps` and
   a rotation between two reads.
-- **Result:** 45 new tests in `azure/tests/apply-config.test.sh` (33 before, 78 now). With
+- **Result:** 49 new tests in `azure/tests/apply-config.test.sh` (33 before, 82 now). With
   the phase at `login` between two prompts the old script applied the restart: the first new
   test failed with status 0 instead of 4. All tests pass after the change
-  (`azure/tests/run.sh secrets`: 98 checks), and so does the lint group (21 checks:
-  shellcheck, shfmt, line endings). Each of 42 mutants of the guard fails at least one test,
+  (`azure/tests/run.sh secrets`: 102 checks), and so does the lint group (21 checks:
+  shellcheck, shfmt, line endings). Each of 50 mutants of the guard fails at least one test,
   among them: the rotated generation not read, read first or processed last; every boot
   counted; a session end or a rejected login not closing a prompt; the earliest prompt
   deciding instead of the newest; the window 5 s, 60 s or an hour; the pull skipped, its
@@ -51,7 +55,10 @@ Next step.
   a failed boot-id, events or rotated read, a missing current file beside a rotated one, or a
   jq failure treated as "cannot tell"; a paused, restarting or removing container, or a
   failing `docker ps`, treated as stopped; the read limit unchecked or allowed to be 0; the
-  way out missing from a refusal. Docker behaviour the fake stands in for was checked on
+  way out missing from a refusal or without its command; the read taking standard input (both
+  terminal tests then fail in an ubuntu:26.04 container); the read limit fixed
+  at 10 s or the SIGKILL delay at 20 s; a missing phase file read as an empty phase; the
+  `seq` de-duplication dropped. Docker behaviour the fake stands in for was checked on
   Compose v5.8.1 with a throwaway project: the wrapper's exit 3 comes back through
   `docker compose exec`; exec into a paused or stopped service fails with 1; `docker ps`
   ORs `status` filters and ANDs `label` filters; `pull --policy missing` skips a present
@@ -73,7 +80,16 @@ Next step.
   refusal said how to get out of a prompt that repeats. A plain `cat` could not tell a
   missing file from a failed read, which is why the read now checks existence first; and the
   image's rotation (`mv` to `.1`, then the next line creates the file) leaves a moment with
-  no current file, which must not read as "no events".
+  no current file, which must not read as "no events". The third review found that from a
+  terminal (`sudo` in an SSH session) the guard hung for good. `timeout` runs the exec in a
+  background process group, and `docker compose exec` reads standard input even with `-T`,
+  so a read from a terminal stopped the group with SIGTTIN. Unlike GNU `timeout`, the uutils
+  `timeout` of Ubuntu 26.04 is stopped with its child, so the limit never fired (observed
+  with the real Compose under a pseudo-terminal; GNU coreutils 9.4 returns 124). The fix is
+  standard input from `/dev/null`. The same review found the read limit and the SIGKILL delay
+  unpinned by the tests (a hard-coded 10 s and a 20 s delay both passed), a missing phase
+  file untested, and a rotation between the two reads able to replay an older
+  `login_completed` over a newer prompt.
 - **Next step:** none planned. The 15-minute window assumes the image's fixed 180 s prompt
   timeout and the default `TWOFA_EXIT_INTERVAL` (60 s); raising either one needs a longer
   window here.
