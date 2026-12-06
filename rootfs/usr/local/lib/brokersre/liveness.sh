@@ -348,7 +348,11 @@ liveness_remove_autorestart() {
 # the entrypoint's is never turned into an exit; H3's count starts over), 0 after the Gateway
 # was ended. Steps: phase stopping; session_expired_relogin (warn); ${RUN_DIR}/relogin-tripped
 # with the current epoch (the session was useful until now, for the restart budget), written
-# before IBC's script ends so the entrypoint knows why; IBC's start script ended; the
+# before IBC's script ends so the entrypoint knows why; IBC's start script ended, before the
+# first removal (ibcstart.sh decides on a new start whenever its JVM ends, from an autorestart
+# file or cold after a login-dialog or second-factor timeout or a COLDRESTART file: a Gateway
+# that ended by itself while the removal ran would be started again until the stop below ends
+# the script; liveness_stop_gateway sends the same SIGKILL again to a script that is gone); the
 # autorestart files removed; the Gateway stopped as for H3 (STOP, TERM, KILL; behind IBKR's
 # modal dialog STOP may never complete, so TERM is the expected path); the autorestart files
 # removed again (the removal before the stop covers a watchdog killed during it, the one after

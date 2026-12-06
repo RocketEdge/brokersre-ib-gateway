@@ -68,6 +68,8 @@ setup() {
 teardown() {
   if [ -n "${LOOP_PID:-}" ]; then kill -KILL "${LOOP_PID}" 2>/dev/null || true; fi
   if [ -n "${IBC_STANDIN:-}" ]; then kill -KILL "${IBC_STANDIN}" 2>/dev/null || true; fi
+  # Stand-in JVMs a stand-in script started (they outlive a script that was killed).
+  if [ -f "${WORK}/jvm.pids" ]; then xargs -r kill -KILL <"${WORK}/jvm.pids" 2>/dev/null || true; fi
   rm -rf "${WORK}"
 }
 
@@ -484,6 +486,43 @@ relogin_events() {
   wait "${IBC_STANDIN}" || rc=$?
   IBC_STANDIN=""
   [ "${rc}" -eq 137 ]
+}
+
+@test "a Gateway that ends on its own during the relogin trip is not started again by IBC's script" {
+  # IBC's ibcstart.sh decides on a new start whenever its JVM ends: from an autorestart file (the
+  # expired tokens, before the trip removed them) or cold (a COLDRESTART file, a login-dialog or
+  # second-factor timeout), which pushes a second factor. The stand-in script below starts a new
+  # stand-in JVM (`sleep`) whenever the last one ends and records it. The find stand-in ends the
+  # JVM at the trip's first removal, as a Gateway closing by itself would, and waits until the
+  # script has either relaunched or is gone: only a script ended before the removal starts none.
+  export LIVENESS_STOP_GRACE_S=1
+  bash -c 'while :; do sleep 300 & jvm=$!; printf "%s\n" "${jvm}" >>"${WORK}/jvm.pids"; printf "%s\n" "${jvm}" >"${WORK}/jvm.pid"; wait "${jvm}"; printf "ibc-script relaunched the Gateway\n" >>"${CALLS}"; done' \
+    >/dev/null 2>&1 3>&- &
+  IBC_STANDIN=$!
+  export LIVENESS_IBC_PID="${IBC_STANDIN}"
+  local waited=0
+  while [ ! -s "${WORK}/jvm.pid" ] && [ "${waited}" -lt 50 ]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  mkdir -p "${WORK}/fakebin"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'if [ ! -e "${WORK}/find-called" ]; then' \
+    '  : >"${WORK}/find-called"' \
+    '  kill "$(cat "${WORK}/jvm.pid")" 2>/dev/null' \
+    '  for _ in $(seq 1 30); do' \
+    '    if grep -q relaunched "${CALLS}" 2>/dev/null; then break; fi' \
+    '    case "$(ps -o stat= -p "${LIVENESS_IBC_PID}" 2>/dev/null)" in "" | Z*) break ;; esac' \
+    '    sleep 0.1' \
+    '  done' \
+    'fi' \
+    'exec /usr/bin/find "$@"' >"${WORK}/fakebin/find"
+  chmod +x "${WORK}/fakebin/find"
+  liveness_read_settings
+  PATH="${WORK}/fakebin:${PATH}" LIVENESS_NOW=1000000 liveness_relogin_trip
+  [ -e "${WORK}/find-called" ]
+  run cat "${CALLS}"
+  [ "${output}" = $'ibc-script ended\nibc-cmd STOP' ] || { echo "calls: ${output}"; false; }
 }
 
 @test "the relogin trip removes the autorestart files ibcstart.sh would use, before and after the stop" {
