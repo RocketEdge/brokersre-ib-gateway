@@ -96,14 +96,18 @@ Schema: [`schemas/log-event.v2.schema.json`](../schemas/log-event.v2.schema.json
 | `event` | snake_case name (tables below) |
 | `msg` | text for a person. Never a raw IBC or Gateway line, never a credential |
 | `boot_id` | 16 hex characters: one container start. Also in `state/boot_id` |
-| `seq` | 1, 2, 3 … per `boot_id`, across every process of the container. Not given twice in one boot unless the counter file is behind the file (its writes failed since the newest `seq` it holds) and none of the last 8 lines of `events.jsonl` (else `events.jsonl.1`) is a complete line of the boot: appends cut short or damaged lines in a row, eight with lines far below `LOG_MAX_BYTES`, as few as two when every event rotates the file. A gap means an event that did not reach `events.jsonl` as a line of its own: printed on stdout without `seq`, or not at all when the writer was killed between counter and append. An event can also miss the file without a gap (while the counter cannot be written, the next event takes its `seq`), so `seq` cannot prove that nothing was lost. Images built from brokersre-ib-gateway `main` up to `cc6c97a` repeat a `seq` when the counter write fails and restart at 1 when the counter is lost or emptied: never deduplicate by `seq` |
+| `seq` | 1, 2, 3 … per `boot_id`, across every process of the container. Not given twice in one boot unless the counter file is behind the file (its writes failed since the newest `seq` it holds, or it was lost, emptied or damaged) and none of the last 8 lines of `events.jsonl` (else `events.jsonl.1`) is a complete line of the boot: appends cut short or damaged lines in a row, eight with lines far below `LOG_MAX_BYTES`, as few as two when every event rotates the file. A gap means an event that did not reach `events.jsonl` as a line of its own: printed on stdout without `seq`, or not at all when the writer was killed between counter and append. An event can also miss the file without a gap (while the counter cannot be written, the next event takes its `seq`), so `seq` cannot prove that nothing was lost. Images built from brokersre-ib-gateway `main` up to `cc6c97a` repeat a `seq` when the counter write fails and restart at 1 when the counter is lost or emptied: never deduplicate by `seq` |
 | `data` | optional flat object of strings (see the schema); never a credential, username or full account id |
 
 The two copies are the identical line, with one exception: an append cut short just before its
 own newline is completed by the newline the next event writes first, so that event is in the
 file with `seq` while stdout printed it without, and with a later `ts`. The stdout line is never lost: when the volume cannot be
 written, the event is printed without `seq` (and without `boot_id` when none is known yet). A
-reader must ignore keys and events it does not know.
+path on the writer's way that is not a regular file (a FIFO, for one) counts as not writable and
+is never opened, so it never blocks an event: at `events/.lock` or `state/boot_id` the event is
+printed without `seq`; at `events/events.jsonl` it is printed without `seq` and leaves a gap, as
+a failed append does; one at the counter's temporary path is removed. A reader must ignore keys
+and events it does not know.
 
 ### Events of the entrypoint and its helpers
 
@@ -294,9 +298,11 @@ Every `*.jsonl` and `*.log` file above is size-capped: before a line would take 
 `LOG_KEEP=0` the rotation deletes `events/events.jsonl`, the only record of the newest `seq`
 besides the counter file, so it waits until the counter is written; while the counter cannot be
 written (on a full volume, for one) that file is neither capped nor deleted. Likewise, a rotation
-that cannot move or delete `events/events.jsonl` (a directory left at `events.jsonl.1`, the file
-bind-mounted on its own) leaves it in place, so it grows past `LOG_MAX_BYTES`; nothing reports
-that yet. Rotation happens between
+never deletes or overwrites a generation it could not move: it stops at the first one that stays
+and leaves `events/events.jsonl` in place, so it grows past `LOG_MAX_BYTES`. A directory left at
+`events.jsonl.1` stops it before any step, so no older generation is dropped either; a
+generation that cannot be moved, or the file bind-mounted on its own, stop it later. Nothing
+reports that yet. Rotation happens between
 two lines, never inside one. A reader follows a file by name, reopens it when the inode changes,
 and tolerates a partial last line. The mirror copies each source line once: a container restart
 continues after the last line already mirrored.

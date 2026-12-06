@@ -126,9 +126,10 @@ phase_write() {
 # restarts or repeats the count (a repeated seq made a reader replay an older line over a newer
 # one, brokersre-ib-gateway PR #72). events.jsonl, when it holds such a line, wins over
 # events.jsonl.1, whose lines are older. A seq is not given twice in one boot unless the
-# counter is behind the file (its writes failed since the newest seq it holds) and none of
-# those lines is a complete line of this boot: appends cut short or damaged lines in a row,
-# eight with lines far below LOG_MAX_BYTES, as few as two when every event rotates the file,
+# counter is behind the file (its writes failed since the newest seq it holds, or it was lost,
+# emptied or damaged) and none of those lines is a complete line of this boot: appends cut
+# short or damaged lines in a row, eight with lines far below LOG_MAX_BYTES, as few as two
+# when every event rotates the file,
 # or both files removed. The counter is written before the line, by rename (a write cut short
 # keeps the old counter; one in place would empty it first), and a failure to write it is not
 # an error: the line is still appended and printed, the identical line in both places. With
@@ -162,7 +163,9 @@ log_event_persist() {
   [[ "${max}" =~ ^[1-9][0-9]*$ ]] || max=10485760
   [[ "${keep}" =~ ^[0-9]+$ ]] || keep=3
   # A lock file that cannot be opened (a directory, no permission) makes bash report the failed
-  # redirection on stderr, which is not JSON: try it silently first.
+  # redirection on stderr, which is not JSON: try it silently first. A FIFO there would block
+  # the open until something reads it: anything but a regular file is refused before the open.
+  if [ -e "${dir}/.lock" ] && ! [ -f "${dir}/.lock" ]; then return 1; fi
   { : 9>>"${dir}/.lock"; } 2>/dev/null || return 1
   {
     flock -w 5 9 || return 1
@@ -190,6 +193,10 @@ log_event_persist() {
     done
     if ((newest > seq)); then seq="${newest}"; fi
     seq=$((seq + 1))
+    # Whatever a killed writer or anyone else left at the temporary path goes first: a FIFO
+    # there would block the write until something reads it. Under the lock, so no other writer
+    # is between the removal and the rename.
+    rm -f "${dir}/.seq.tmp" 2>/dev/null
     if printf '%s %s\n' "${boot}" "${seq}" 2>/dev/null >"${dir}/.seq.tmp" \
       && mv -fT "${dir}/.seq.tmp" "${dir}/.seq" 2>/dev/null; then
       counter_written=1
@@ -203,23 +210,33 @@ log_event_persist() {
         # The file is then the only other record of the newest seq: delete it only once the
         # counter holds it.
         if [ "${counter_written}" -eq 1 ]; then rm -f "${file}" 2>/dev/null; fi
+      elif [ -d "${file}.1" ] && ! [ -L "${file}.1" ]; then
+        # A directory at events.jsonl.1 would refuse the last move on every event, and the
+        # steps before it would drop the older generations one event at a time: no step runs,
+        # and the file stays in place, past the cap, until the directory is gone.
+        :
       else
-        # A generation path that cannot be removed or replaced (a directory left there) costs
-        # the rotation, never the event, and never a line on stderr. The last move takes -T:
-        # without it a directory at events.jsonl.1 swallows the file, and with it the newest
-        # seq, which neither name then shows; with it the file stays and grows. The shift has
-        # no -T: a generation it cannot move would be overwritten by that last move, while a
-        # plain move keeps it, inside the directory.
+        # A generation path that cannot be removed or replaced costs the rotation, never the
+        # event, never a generation and never a line on stderr. A step moves a generation only
+        # onto a path that no longer holds a file (it moved up, or a directory takes it in), so a
+        # generation that stays stops the steps below it instead of being overwritten; the last
+        # move runs only once events.jsonl.1 is gone, and takes -T, so that a directory that
+        # appears there meanwhile never swallows the file and its newest seq.
         rm -f "${file}.${keep}" 2>/dev/null
         for ((i = keep - 1; i >= 1; i--)); do
-          if [ -f "${file}.${i}" ]; then mv -f "${file}.${i}" "${file}.$((i + 1))" 2>/dev/null; fi
+          if [ -f "${file}.${i}" ] && ! [ -f "${file}.$((i + 1))" ]; then
+            mv -f "${file}.${i}" "${file}.$((i + 1))" 2>/dev/null
+          fi
         done
-        mv -fT "${file}" "${file}.1" 2>/dev/null
+        if ! [ -f "${file}.1" ]; then mv -fT "${file}" "${file}.1" 2>/dev/null; fi
       fi
       if ! [ -s "${file}" ]; then lead=""; fi
     fi
     # stderr first: redirections apply left to right, and a failing `>>` reports its error
     # before a later 2>/dev/null, which put a line that is not JSON on the container's output.
+    # A FIFO at events.jsonl would block the append until something reads it: anything but a
+    # regular file there fails like an append, after the counter, so the event leaves a gap.
+    if [ -e "${file}" ] && ! [ -f "${file}" ]; then return 1; fi
     printf '%s%s\n' "${lead}" "${line}" 2>/dev/null >>"${file}" || return 1
     printf '%s\n' "${line}"
   } 9>>"${dir}/.lock"
@@ -263,8 +280,9 @@ log_event_data() {
   if [[ "${data}" == \{*\} ]]; then body+=",\"data\":${data}"; fi
   if [ -n "${LOG_DIR:-}" ]; then
     dir="${LOG_DIR}/events"
-    if [ -z "${boot}" ] && [ -r "${LOG_DIR}/state/boot_id" ]; then
-      # Silent: a boot_id path that is a directory made read report on stderr.
+    if [ -z "${boot}" ] && [ -f "${LOG_DIR}/state/boot_id" ]; then
+      # A regular file only: -r is true for a FIFO, whose read blocks until something writes.
+      # Silent: a read error (no permission) is not JSON.
       { read -r boot <"${LOG_DIR}/state/boot_id"; } 2>/dev/null || true
     fi
     if [ -n "${boot}" ] && mkdir -p "${dir}" 2>/dev/null && [ -w "${dir}" ]; then

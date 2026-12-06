@@ -19,8 +19,15 @@ Next step.
   counter cannot be written that file is therefore not size-capped (the log contract,
   `docs/env-vars.md`, the `disk_low` runbook and the README say so). A rotation's last move
   takes `-T`, so a directory left at `events.jsonl.1` can no longer swallow the file and its
-  newest `seq`; a rotation that cannot move or delete the file leaves it in place,
-  uncapped, which the same documents now say too. A last line
+  newest `seq`. A rotation never deletes or overwrites a generation it could not move: a step
+  moves a generation only onto a path that no longer holds a file, the last move runs only
+  once `events.jsonl.1` is gone, and a directory at `events.jsonl.1` holds the whole rotation
+  back, so no older generation is dropped one event at a time; the file then stays in place,
+  uncapped, which the same documents now say too. The writer never opens a path on its way
+  that is not a regular file (a FIFO blocks its opener until something reads it): at the lock
+  or `state/boot_id` the event is printed without `seq`, at `events.jsonl` it fails like an
+  append and leaves a gap, and one at the counter's temporary path is removed before the
+  counter is written. A last line
   without its newline (an append cut short, a damaged file) gets one before the next line, so
   a line-based reader loses only the cut line, never the event after it. The writer prints
   nothing on stderr any more: the append's stderr is redirected before `>>`, the lock file is
@@ -29,13 +36,14 @@ Next step.
   command substitution warned; `log_event_data` reads `state/boot_id` silently too. The log contract's
   `seq` row, the schema, the README, ADR 0013 (amendment) and `docs/evidence.md` say what
   `seq` promises now: not given twice in a boot unless the counter is behind the file (its
-  writes failed since the newest `seq` it holds) and none of those lines is a complete line
+  writes failed since the newest `seq` it holds, or it was lost, emptied or damaged) and none
+  of those lines is a complete line
   of the boot; a gap means a lost event, but a lost event can leave no gap. The contract also
   names the one event whose two copies differ: an append cut just before its own newline is
   completed by the next event's leading newline. The comment in `azure/vm/apply-config.sh` says why its reader still never
   deduplicates by `seq` (images up to `cc6c97a` repeat one, and a VM can run such an image).
-- **Result:** 27 new tests in `tests/bats/unit/log.bats` (48 in the file, 21 before; the
-  rotation test covers both a missing and an empty `events.jsonl`). 35 of 35 mutants of the writer are
+- **Result:** 39 new tests in `tests/bats/unit/log.bats` (60 in the file, 21 before; the
+  rotation test covers both a missing and an empty `events.jsonl`). 45 of 45 mutants of the writer are
   caught, each by the test aimed at it: no newest line, the newest line or the counter always
   winning, no rotated file, a newest line of any boot, a partial line accepted, the last line
   only, the window read oldest first, the window read by command substitution, no newline
@@ -47,12 +55,20 @@ Next step.
   zero or without a length bound; the rotated file's newest line winning over the current
   file's, a window of 2, 7 or 9 lines, the stderr of the rotation's `rm` or of either `mv`
   not redirected; the last move of a rotation without `-T`, the `boot_id` read's stderr not
-  redirected. Before the fix, 7 of the 11 tests its first review added failed
+  redirected; `state/boot_id` checked with `-r`, no check for a non-regular file at the lock
+  or at `events.jsonl`, that check moved before the counter (no gap), the counter's
+  temporary path not removed first or removed with its stderr, no directory check at
+  `events.jsonl.1` or one that follows a symlink, a shift or a last move that overwrites a
+  generation. Before the fix, 7 of the 11 tests its first review added failed
   on the first version of this change (a cut append, a cut line after a rotation, the
   temporary file, both `LOG_KEEP=0` rotation tests, NUL bytes, the lock file), the rotation
   test of its second review on the second version, two tests of its third review on the
-  third version (the directory at `events.jsonl.1`, the `boot_id` read), and 14 of the
-  first 20 new tests fail on `main`'s writer.
+  third version (the directory at `events.jsonl.1`, the `boot_id` read), 7 tests of its
+  fourth review on the fourth version (`29fdcdb`: the three rotation tests that overwrite or
+  drop a generation, and the four FIFO tests, which end with status 124; the other 6 new
+  tests guard the new code's redirects, the mode-000 lock, `boot_id` and events file, and a
+  symlink at `events.jsonl.1`, and pass there), and 14 of the first 20 new tests fail on
+  `main`'s writer.
 - **What did not work / what was learned:** `main`'s writer appended the line, then wrote the
   counter, and treated a failed counter write as a failed event, so a counter write that kept
   failing made every later event repeat the last `seq` that reached the counter, and a counter
@@ -85,8 +101,18 @@ Next step.
   `events.jsonl.1` made one failed append enough for a repeat; that a failed rotation now
   lifts the size cap silently (the growth was there before, the stderr line was its only
   sign); and that `log_event_data` printed a read error when `state/boot_id` was a
-  directory. `-T` on the rotation's shift as well was not taken: a generation the shift
-  cannot move would then be overwritten by the last move.
+  directory. The fourth review approved, with three notes on corners that were there before:
+  the last move overwrote a `.1` the shift could not move (a directory at `.2` that already
+  holds a non-empty `events.jsonl.1`), a directory at `events.jsonl.1` let every later
+  event's rotation drop the older generations one at a time (the file stays over the cap, so
+  each event rotates again), and a FIFO at `state/boot_id` hung every process started
+  without `BOOT_ID` (`-r` is true for a FIFO). The same overwrite happened inside the shift
+  (`.1` moved onto a `.2` that could not move up), and a FIFO at the lock, at `events.jsonl`
+  or at the counter's temporary path hung the writer as well. `-T` on the shift was not
+  taken: into a directory a plain move keeps the generation, and a check of the destination,
+  not `-T`, is what stops an overwrite. Removing a FIFO found at the lock path was not taken
+  either: a writer that removes the lock path while another holds the lock on it lets both
+  into the locked block.
 - **Next step:** ships with the next image build; the monorepo pins the image through
   `image-pin.yml` and the operator-run `regression-paper`. The monorepo's mirror of the log
   contract (`docs/log-contract.md`, "without gaps") is corrected there.

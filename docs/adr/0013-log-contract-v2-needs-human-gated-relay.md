@@ -113,10 +113,12 @@ never kept that promise when the volume misbehaves, and the change of 2026-12-06
 - while the counter file cannot be written, the next event takes that `seq`, so a lost
   event leaves no gap;
 - a `seq` is not given twice in one boot unless the counter is behind the file (its writes
-  failed since the newest `seq` it holds) and none of the last 8 lines of `events.jsonl`
-  (else `events.jsonl.1`) is a complete line of the boot;
+  failed since the newest `seq` it holds, or it was lost, emptied or damaged) and none of the
+  last 8 lines of `events.jsonl` (else `events.jsonl.1`) is a complete line of the boot;
 - with `LOG_KEEP=0` the events file is deleted only once the counter is written, so it is not
-  size-capped while the counter cannot be written.
+  size-capped while the counter cannot be written;
+- a rotation stops at the first generation it cannot move rather than overwrite or drop one,
+  and the events file then grows past `LOG_MAX_BYTES`.
 
 A reader therefore treats a gap as a sign of loss, never its absence as proof of none, and
 never deduplicates by `seq` (images before the change could repeat one: brokersre-ib-gateway

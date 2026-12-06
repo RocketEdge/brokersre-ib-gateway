@@ -31,6 +31,10 @@ emit_limited() {
 # shellcheck disable=SC2069 # stderr to the caller, stdout discarded: the order is intended
 emit_stderr() { bash -c "source '${BROKERSRE_LIB}/log.sh'; log_event \"\$@\"" _ "$@" 2>&1 >/dev/null; }
 
+# emit_bounded ARGS...: emit, ended after 10 s: a writer that blocks (opening a FIFO that has no
+# reader) fails with status 124 instead of hanging the suite.
+emit_bounded() { timeout 10 bash -c "source '${BROKERSRE_LIB}/log.sh'; log_event \"\$@\"" _ "$@"; }
+
 # file_seqs: the seq of every line of events.jsonl that is a JSON object, in file order.
 file_seqs() { jq -R -r 'fromjson? | .seq // empty' "${LOG_DIR}/events/events.jsonl" | tr '\n' ' '; }
 
@@ -359,17 +363,91 @@ keep0_rotation() {
   echo "$output" | jq -e '.event == "event_3" and (has("seq") | not)' >/dev/null
 }
 
+# A regular lock file the writer may not open passes the check for a regular file; the silent
+# trial open refuses it (round 4: a directory there is refused before that open).
+@test "a lock file of mode 000 prints nothing on stderr and costs no seq" {
+  [ "$(id -u)" -ne 0 ] || skip "root opens a file of mode 000"
+  emit entrypoint info event_1 "x" >/dev/null
+  chmod 000 "${LOG_DIR}/events/.lock"
+  [ -z "$(emit_stderr entrypoint info event_2 "x")" ]
+  chmod 644 "${LOG_DIR}/events/.lock"
+  emit entrypoint info event_3 "x" >/dev/null
+  [ "$(file_seqs)" == "1 2 " ]
+}
+
+@test "a state/boot_id of mode 000 prints nothing on stderr and the event is still printed" {
+  [ "$(id -u)" -ne 0 ] || skip "root reads a file of mode 000"
+  unset BOOT_ID
+  mkdir -p "${LOG_DIR}/state"
+  printf '0123456789abcdef\n' >"${LOG_DIR}/state/boot_id"
+  chmod 000 "${LOG_DIR}/state/boot_id"
+  [ -z "$(emit_stderr entrypoint info event_1 "x")" ]
+  run emit entrypoint info event_2 "x"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.event == "event_2" and (has("seq") | not)' >/dev/null
+}
+
+# Only a real directory at events.jsonl.1 holds the rotation back: a symlink there (to a
+# directory, even outside events/) is replaced by the last move, and the cap holds.
+@test "a symlink at events.jsonl.1 to a directory is replaced and the cap holds" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=2
+  local events="${LOG_DIR}/events/events.jsonl"
+  mkdir "${LOG_DIR}/elsewhere"
+  emit entrypoint info event_1 "x" >/dev/null
+  ln -s "${LOG_DIR}/elsewhere" "${events}.1"
+  emit entrypoint info event_2 "x" >/dev/null
+  [ -f "${events}.1" ] && ! [ -L "${events}.1" ]
+  [ "$(jq -r .seq "${events}.1")" == "1" ]
+  [ -z "$(ls -A "${LOG_DIR}/elsewhere")" ]
+  [ "$(file_seqs)" == "2 " ]
+}
+
 # Directories at the generation paths make the rotation's rm and both of its mv commands fail
 # (review of PR #73, round 2, finding 2): rm of a directory, and mv onto a non-empty directory
 # inside the destination.
-@test "a rotation that cannot remove or move a generation prints nothing on stderr and keeps the event" {
+# A generation that a step cannot move stops the steps below it: moving .1 onto a .2 that stayed
+# would overwrite it (review of PR #73, round 4).
+@test "a rotation that cannot remove or move a generation prints nothing on stderr, keeps the event and overwrites no generation" {
   export LOG_MAX_BYTES=200 LOG_KEEP=3
   local events="${LOG_DIR}/events/events.jsonl"
   emit entrypoint info event_1 "x" >/dev/null
-  mkdir -p "${events}.3/events.jsonl.2/kept" "${events}.1/events.jsonl/kept"
-  printf 'old\n' >"${events}.2"
+  mkdir -p "${events}.3/events.jsonl.2/kept"
+  printf 'two\n' >"${events}.2"
+  printf 'one\n' >"${events}.1"
   [ -z "$(emit_stderr entrypoint info event_2 "x")" ]
+  [ "$(cat "${events}.2")" == "two" ]
+  [ "$(cat "${events}.1")" == "one" ]
   [ "$(file_seqs)" == "1 2 " ]
+}
+
+# The shift moves .1 into a directory at .2, and that move fails when the directory already
+# holds a non-empty events.jsonl.1: the last move must not overwrite the .1 that stayed (review
+# of PR #73, round 4, finding 1).
+@test "a generation the shift could not move is never overwritten by the last move" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=3
+  local events="${LOG_DIR}/events/events.jsonl"
+  emit entrypoint info event_1 "x" >/dev/null
+  printf 'one\n' >"${events}.1"
+  mkdir -p "${events}.2/events.jsonl.1/kept"
+  [ -z "$(emit_stderr entrypoint info event_2 "x")" ]
+  [ "$(cat "${events}.1")" == "one" ]
+  [ "$(file_seqs)" == "1 2 " ]
+}
+
+# A directory at events.jsonl.1 makes every last move fail, so the file stays over the cap and
+# each event rotates again: the steps before the last move must not drop the older generations
+# one event at a time (review of PR #73, round 4, finding 2).
+@test "a directory at events.jsonl.1 costs no older generation" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=3
+  local events="${LOG_DIR}/events/events.jsonl" e
+  emit entrypoint info event_1 "x" >/dev/null
+  mkdir "${events}.1"
+  printf 'two\n' >"${events}.2"
+  printf 'three\n' >"${events}.3"
+  for e in event_2 event_3 event_4; do emit entrypoint info "${e}" "x" >/dev/null; done
+  [ "$(cat "${events}.2")" == "two" ]
+  [ "$(cat "${events}.3")" == "three" ]
+  [ "$(file_seqs)" == "1 2 3 4 " ]
 }
 
 # A plain `mv` into a directory left at events.jsonl.1 moves the file inside it, out of both
@@ -402,6 +480,86 @@ keep0_rotation() {
   done
   [ -z "${errors}" ]
   [ "$(file_seqs)" == "1 2 3 4 5 " ]
+}
+
+# The last move can fail where no generation path predicts it (an events.jsonl bind-mounted on
+# its own: EBUSY); a stand-in mv shows it, as the rm above does for LOG_KEEP=0.
+@test "a last move that fails prints nothing on stderr and keeps the events file" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=2
+  local stub="${LOG_DIR}/stub" errors="" i
+  mkdir "${stub}"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'for a in "$@"; do case "${a}" in */events.jsonl) echo "mv: cannot move ${a}: Device or resource busy" >&2; exit 1 ;; esac; done' \
+    'exec /bin/mv "$@"' >"${stub}/mv"
+  chmod +x "${stub}/mv"
+  for i in 1 2 3; do
+    errors+="$(PATH="${stub}:${PATH}" emit_stderr entrypoint info "event_${i}" "x")"
+  done
+  [ -z "${errors}" ]
+  [ "$(file_seqs)" == "1 2 3 " ]
+}
+
+# A FIFO opened with no reader blocks the process that opens it, so the writer never opens a
+# path on its way that is not a regular file (review of PR #73, round 4, finding 3: state/boot_id
+# was read after -r, which a FIFO passes).
+@test "a FIFO at state/boot_id never blocks an event" {
+  unset BOOT_ID
+  mkdir -p "${LOG_DIR}/state"
+  mkfifo "${LOG_DIR}/state/boot_id"
+  run emit_bounded entrypoint info event_1 "x"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.event == "event_1" and (has("seq") | not)' >/dev/null
+}
+
+@test "a FIFO at the lock never blocks an event and costs no seq" {
+  emit entrypoint info event_1 "x" >/dev/null
+  rm "${LOG_DIR}/events/.lock"
+  mkfifo "${LOG_DIR}/events/.lock"
+  run emit_bounded entrypoint info event_2 "x"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.event == "event_2" and (has("seq") | not)' >/dev/null
+  rm "${LOG_DIR}/events/.lock"
+  emit entrypoint info event_3 "x" >/dev/null
+  [ "$(file_seqs)" == "1 2 " ]
+}
+
+@test "a FIFO at events.jsonl never blocks an event and leaves a gap, as a failed append does" {
+  emit entrypoint info event_1 "x" >/dev/null
+  mv "${LOG_DIR}/events/events.jsonl" "${LOG_DIR}/events/saved"
+  mkfifo "${LOG_DIR}/events/events.jsonl"
+  run emit_bounded entrypoint info lost "x"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.event == "lost" and (has("seq") | not)' >/dev/null
+  rm "${LOG_DIR}/events/events.jsonl"
+  mv "${LOG_DIR}/events/saved" "${LOG_DIR}/events/events.jsonl"
+  emit entrypoint info event_3 "x" >/dev/null
+  [ "$(file_seqs)" == "1 3 " ]
+}
+
+# A regular events file the writer may not open still reaches the append: its failed `>>` must
+# not report on stderr (round 4: a directory there is refused before the append).
+@test "an events file of mode 000 prints nothing on stderr and leaves a gap" {
+  [ "$(id -u)" -ne 0 ] || skip "root opens a file of mode 000"
+  emit entrypoint info event_1 "x" >/dev/null
+  chmod 000 "${LOG_DIR}/events/events.jsonl"
+  [ -z "$(emit_stderr entrypoint info lost "x")" ]
+  chmod 644 "${LOG_DIR}/events/events.jsonl"
+  emit entrypoint info event_3 "x" >/dev/null
+  [ "$(file_seqs)" == "1 3 " ]
+}
+
+@test "a FIFO left at the counter's temporary path never blocks an event and the counter is still written" {
+  emit entrypoint info event_1 "x" >/dev/null
+  mkfifo "${LOG_DIR}/events/.seq.tmp"
+  run emit_bounded entrypoint info event_2 "x"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.seq == 2' >/dev/null
+  [ "$(cat "${LOG_DIR}/events/.seq")" == "0123456789abcdef 2" ]
+}
+
+@test "a counter temporary path that is a directory prints nothing on stderr" {
+  mkdir -p "${LOG_DIR}/events/.seq.tmp"
+  [ -z "$(emit_stderr entrypoint info event_1 "x")" ]
 }
 
 @test "a boot_id path that is a directory prints nothing on stderr and the event is still printed" {

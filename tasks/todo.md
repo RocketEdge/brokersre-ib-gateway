@@ -226,8 +226,9 @@
 
 ## Follow-ups from the review of #73 (2026-12-06)
 
-- [ ] A rotation that cannot move or delete `events/events.jsonl` (a directory at a generation path, the file
-  bind-mounted on its own) and `LOG_KEEP=0` with a counter that cannot be written leave the file uncapped, and
+- [ ] A rotation that stops at a generation it cannot move (a directory at `events.jsonl.1`, a generation that
+  cannot be moved, the file bind-mounted on its own) and `LOG_KEEP=0` with a counter that cannot be written leave
+  `events/events.jsonl` uncapped, and
   nothing reports it. Design a sign: a `doctor` or sampler check that a log file is larger than `LOG_MAX_BYTES`
 - [ ] The boot id from `BOOT_ID` or `state/boot_id` goes into the event line unescaped and unchecked; a value that is
   not 16 hex digits would make the line invalid JSON (both are written by the entrypoint today)
