@@ -121,7 +121,8 @@ where they let you find a gap or a duplicate.
   reading the renamed file to its end and then follows the new one; the recipes also list the
   rotated generations, so lines rotated away while the shipper was down are still read.
 - **First start.** Everything the gateway still keeps is sent, oldest file first: the live
-  file and up to `LOG_KEEP` generations of `LOG_MAX_BYTES` each.
+  file and up to `LOG_KEEP` generations of `LOG_MAX_BYTES` each (the events file can be larger
+  while it cannot be rotated: the two exceptions in [the log contract](../log-contract.md)).
 - **What can be lost.** Lines in a generation that the gateway deleted before the shipper read
   it, which takes a destination that is down for longer than the gateway keeps its files; and
   a line that was cut short by a crash, which is dropped rather than sent as half a record.

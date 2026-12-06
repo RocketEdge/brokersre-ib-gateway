@@ -5,6 +5,179 @@ Next step.
 
 ## Change History
 
+### 2026-12-06 — An event `seq` is no longer given twice in one boot, and a cut line no longer swallows the next event
+
+- **What changed:** `log_event_persist` (`log.sh`) takes the next `seq` from the larger of the
+  counter file (`events/.seq`) and the newest complete line of this boot among the last 8
+  lines of `events.jsonl`, else of `events.jsonl.1` (after a rotation whose append failed or
+  was cut short), then adds one; `events.jsonl`, when it holds such a line, wins over the
+  older `events.jsonl.1`. The counter is written before the line, through a temporary
+  file and a rename (`mv -T`), and a failure to write it is no longer an error: the line is
+  still appended and printed, the same line in both places; a temporary file that could not
+  be written or renamed is removed. With `LOG_KEEP=0` a rotation deletes the file, the only
+  other record of the newest `seq`, so it waits until the counter is written; while the
+  counter cannot be written that file is therefore not size-capped (the log contract,
+  `docs/env-vars.md`, the `disk_low` runbook and the README say so). Every move of a rotation
+  takes `-T`, so a directory at a generation path refuses the move instead of taking a
+  generation in, or the file and its newest `seq`, and a symlink there is replaced, never
+  followed (a symlink to a regular file counts as a generation and is moved, and at last
+  deleted, as a link). A rotation never overwrites a generation it could not move: the generations move
+  up only as far as the lowest generation path that holds no regular file (the oldest is
+  deleted only when every path holds one), the first move that fails stops the moves below
+  it, and the last move runs only once `events.jsonl.1` is gone. A stopped rotation costs at
+  most the oldest generation, once, as a completed one would; the file then stays in place,
+  uncapped, which the same documents now say too. The writer never opens a path on its way
+  that is not a regular file (a FIFO blocks its opener until something reads it): at the lock
+  or `state/boot_id` the event is printed without `seq`, at `events.jsonl` it fails like an
+  append and leaves a gap, and one at the counter's temporary path (or a symlink there) is
+  removed before the counter is written; one that cannot be removed costs the counter write,
+  never the event. A last line
+  without its newline (an append cut short, a damaged file) gets one before the next line, so
+  a line-based reader loses only the cut line, never the event after it. The writer prints
+  nothing on stderr any more: the append's stderr is redirected before `>>`, the lock file is
+  opened silently once before the locked block, the rotation's `rm` and `mv` are silenced,
+  and the newest lines are read with `mapfile`, which cuts at a NUL byte silently where a
+  command substitution warned; `log_event_data` reads `state/boot_id` silently too. The log contract's
+  `seq` row, the schema, the README, ADR 0013 (amendment) and `docs/evidence.md` say what
+  `seq` promises now: not given twice in a boot unless the counter is behind the file (its
+  writes failed since the newest `seq` it holds, or it was lost, emptied or damaged) and none
+  of those lines is a complete line
+  of the boot; a gap means a lost event, but a lost event can leave no gap. The contract also
+  names the one event whose two copies differ: an append cut just before its own newline is
+  completed by the next event's leading newline. The comment in `azure/vm/apply-config.sh` says why its reader still never
+  deduplicates by `seq` (images up to `cc6c97a` repeat one, and a VM can run such an image).
+  `LOG_MAX_BYTES` counts only as a positive decimal of at most 18 digits without a leading
+  zero and `LOG_KEEP` as a decimal of at most 9 digits, read in base 10 (a leading zero was
+  octal: `08` printed an error on every event past the cap and the file never rotated);
+  other values mean the defaults. The log contract says that only the events file rotates
+  this way and what each other writer does instead, `docs/env-vars.md` gives the value
+  rules, the recipes and the architecture diagram name the uncapped corners, and the todo
+  holds the other writers (`rotating-append.sh` goes on after a failed step and overwrites;
+  `sampler.sh` stops and drops the sample), which still move with a plain `mv -f`.
+- **Result:** 52 new tests in `tests/bats/unit/log.bats` (73 in the file, 21 before; the
+  rotation test covers both a missing and an empty `events.jsonl`). 60 of 60 mutants of the writer are
+  caught, each by the test aimed at it: no newest line, the newest line or the counter always
+  winning, no rotated file, a newest line of any boot, a partial line accepted, the last line
+  only, the window read oldest first, the window read by command substitution, no newline
+  before a cut line, that newline taken from the rotated file or kept after a rotation, the
+  newline not counted toward `LOG_MAX_BYTES`, no counter, a failed counter write fatal, the
+  counter written in place, `mv` without `-T`, the temporary file left behind, `LOG_KEEP=0`
+  rotating without the counter, the append's stderr redirected after `>>`, no silent lock
+  check, the counter read's stderr not redirected, a counter or line `seq` with a leading
+  zero or without a length bound; the rotated file's newest line winning over the current
+  file's, a window of 2, 7 or 9 lines, the stderr of the rotation's `rm` or of either `mv`
+  not redirected; the last move of a rotation without `-T`, the `boot_id` read's stderr not
+  redirected; `state/boot_id` checked with `-r`, no check for a non-regular file at the lock
+  or at `events.jsonl`, that check moved before the counter (no gap), the counter's
+  temporary path not removed first or removed with its stderr, a shift or a last move that
+  overwrites a generation; a shift without `-T`, one that goes on after a failed move, one
+  that counts any path as a generation or starts at the top whatever the lowest free path,
+  the oldest deleted while a lower path is free, the temporary path's removal skipping a
+  dangling symlink, and a counter write that does not check that the temporary path is gone,
+  or that follows a symlink there; `LOG_MAX_BYTES` or `LOG_KEEP` without a length bound or
+  with one a place wider or narrower, a `LOG_KEEP` bound of 18 digits (the seventh round's
+  only widened `LOG_KEEP` mutant; the eighth added the one a place wider), `LOG_KEEP` read as
+  octal, and a `LOG_KEEP` with a leading zero refused. Before the fix,
+  7 of the 11 tests its first review added failed
+  on the first version of this change (a cut append, a cut line after a rotation, the
+  temporary file, both `LOG_KEEP=0` rotation tests, NUL bytes, the lock file), the rotation
+  test of its second review on the second version, two tests of its third review on the
+  third version (the directory at `events.jsonl.1`, the `boot_id` read), 7 tests of its
+  fourth review on the fourth version (`29fdcdb`: the three rotation tests that overwrite or
+  drop a generation, and the four FIFO tests, which end with status 124; the other 6 new
+  tests guard the new code's redirects, the mode-000 lock, `boot_id` and events file, and a
+  symlink at `events.jsonl.1`, and pass there), 5 tests of the fifth round on the fifth
+  version (`7368b1d`: a directory and a symlink at a middle generation path, a generation
+  stuck low, a FIFO and a symlink at the counter's temporary path that cannot be removed;
+  the FIFO ends with status 124; its other 3 new tests and 3 changed ones guard checks
+  `7368b1d` already has and pass there), the 3 tests of the sixth round on the sixth
+  version (`53affcc`: `LOG_KEEP=08`, and 20-digit `LOG_MAX_BYTES` and `LOG_KEEP`, each
+  printing on stderr; the seventh round moved them to the bounds, 19 and 10 digits, and
+  gave the `08` test three generations, so each now kills the mutant aimed at it; the
+  eighth round's 2 tests pin each bound from below and pass on the eighth version
+  (`14c4cc3`, the same writer), each killing a bound narrowed by a place), and 14 of the first 20 new tests fail on `main`'s
+  writer.
+- **What did not work / what was learned:** `main`'s writer appended the line, then wrote the
+  counter, and treated a failed counter write as a failed event, so a counter write that kept
+  failing made every later event repeat the last `seq` that reached the counter, and a counter
+  lost or emptied while the container ran restarted the count at 1. The reviews of PR #72
+  (apply-config's 2FA guard) found that a reader deduplicating by `seq`, or by `seq` and `ts`,
+  then skipped a newer prompt. The first version of this fix read only the last line, and
+  the review of PR #73 reproduced on a 64 KiB tmpfs what that costs on a full volume: the
+  temporary counter file (a new file, which needs a block) cannot be written while appends
+  that fit the last block still succeed, so the counter falls behind; the append that needs a
+  new block is cut short; the last line is then partial, the counter decides, and later events
+  repeated `seq` 2, 3, 4, on stdout and in the file. `main`'s writer did not repeat there,
+  because its in-place counter rewrite reuses the counter's own block: for that case the
+  first version was a regression. A unit test reproduces the cut append with a file size
+  limit (`ulimit -f`, SIGXFSZ ignored). A last-line-only reader also let the next event glue
+  onto the cut line, which made it invalid JSON for every line-based reader. The first
+  version's claim that the rename could not be unit-tested was wrong: a counter write under
+  `ulimit -f 0` empties a counter written in place and keeps one written by rename. The
+  second review found no new way to repeat a `seq`, but no test held `events.jsonl` over the
+  rotated file (with `break` for `break 2`, events 2 to 12 behind a stale counter got
+  `seq` 2 3 3 3 4 4 5 5 6 6 7 once a rotated file existed), none held the window to 8 lines, the rotation's `rm` and `mv` still wrote on
+  stderr (a directory at a generation path), the stated condition for a repeat was too
+  narrow (a counter that can be written again but is behind repeats too, and two cut appends
+  suffice when every event rotates the file), and the lifted size cap with `LOG_KEEP=0` was
+  documented only in the code. Its other option for the cut-before-newline corner, cutting
+  the file back to its size before a failed append, was not taken: a tailer that read the cut
+  bytes keeps its offset past the new end and would lose the start of the next line. The
+  third review approved, and showed that the `LOG_KEEP=0` delete can fail after all (an
+  `events.jsonl` bind-mounted on its own: `EBUSY`; a stand-in `rm` now tests it, where this
+  entry first called that failure untestable); that a plain `mv` into a directory left at
+  `events.jsonl.1` made one failed append enough for a repeat; that a failed rotation now
+  lifts the size cap silently (the growth was there before, the stderr line was its only
+  sign); and that `log_event_data` printed a read error when `state/boot_id` was a
+  directory. The fourth review approved, with three notes on corners that were there before:
+  the last move overwrote a `.1` the shift could not move (a directory at `.2` that already
+  holds a non-empty `events.jsonl.1`), a directory at `events.jsonl.1` let every later
+  event's rotation drop the older generations one at a time (the file stays over the cap, so
+  each event rotates again), and a FIFO at `state/boot_id` hung every process started
+  without `BOOT_ID` (`-r` is true for a FIFO). The same overwrite happened inside the shift
+  (`.1` moved onto a `.2` that could not move up), and a FIFO at the lock, at `events.jsonl`
+  or at the counter's temporary path hung the writer as well. Removing a FIFO found at the
+  lock path was not taken: a writer that removes the lock path while another holds the lock
+  on it lets both into the locked block. The fourth version also left the shift without
+  `-T`, on the reasoning that a plain move into a directory keeps the generation; the review
+  of the monorepo mirror showed that it keeps it only until the next rotation moves the next
+  `.1` into the same directory and replaces it, so a directory at `events.jsonl.2` cost a
+  generation on every rotation, and a symlink there to a directory took the generations out
+  of `events/`. The fifth review approved and found that a generation stuck low (a bind
+  mount: `EBUSY`) still let the generations above it be dropped one per event (the oldest
+  was deleted and the upper moves ran whatever happened below), that a FIFO at the
+  counter's temporary path that cannot be removed still blocked the writer, and gaps in the
+  docs and tests. The first fix for the mirror's note, the directory check at
+  `events.jsonl.1` widened to every generation path, was replaced by the review's design:
+  move only up to the lowest free path and stop at the first failed move, with `-T` on every
+  move, which covers a directory anywhere with no special case and a generation stuck for
+  any other reason too. A directory now refuses its move before any step can fail, so the
+  tests of the stop rules make a step fail with stand-in `rm` and `mv` (a generation
+  bind-mounted on its own), as the `LOG_KEEP=0` delete's test does. One assertion the fifth
+  version added could never fail (bats, like `set -e`, ignores a failing `!` command and the
+  left side of an `&&` list unless it is a test's last command), and three more of that kind
+  were written and split in the same round; the sixth version's commit message called them
+  four assertions of the fourth version, which its review corrected. The sixth review
+  approved, and found that `LOG_KEEP` with a leading zero, or either variable longer than
+  bash's arithmetic holds, printed on stderr (on `main` too, where the regex already
+  accepted them); that the contract's cap paragraph read as if it covered every log file,
+  while the metrics and IBC writers still move with a plain `mv -f`; and that a symlink to a
+  regular file at a generation path counts as a generation rather than being replaced. The
+  seventh review approved and found that the three parsing tests did not pin what
+  they claimed (with one generation planted, `LOG_KEEP=08` read as the default 3 passed too,
+  and either bound could widen by a place), that the new sentences gave the metrics writer
+  the IBC writer's behaviour (`sampler.sh` stops at a failed step and drops the sample, so
+  it overwrites nothing but stops the metrics), and that "a decimal of at most 18 digits"
+  also describes `0` and `0200`, which fall back to the default. The eighth review approved,
+  with two nits: the bounds were pinned only from above (8 digits for `LOG_KEEP` or 17 for
+  `LOG_MAX_BYTES` passed the whole suite), and a directory at `metrics.jsonl.1` takes the
+  current file itself in, which "a middle path" left out.
+- **Next step:** ships with the next image build; the monorepo pins the image through
+  `image-pin.yml` and the operator-run `regression-paper`. The monorepo's mirror of the log
+  contract (`docs/log-contract.md`, "without gaps") is corrected there. The other writers'
+  rotation (`sampler.sh`, `rotating-append.sh`), their `LOG_KEEP` parsing and a `doctor`
+  check of both variables are a todo.
+
 ### 2026-12-06 — `apply-config.sh --restart-gateway` reads an open second-factor prompt from the events
 
 - **What changed:** `azure/vm/apply-config.sh --restart-gateway` now first pulls every image

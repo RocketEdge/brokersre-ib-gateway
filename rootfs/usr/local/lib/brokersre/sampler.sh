@@ -402,7 +402,10 @@ sample_once() {
 # FILE.1, older generations shift to .2, .3, ... and only LOG_KEEP (default 3) are kept; with
 # LOG_KEEP=0 FILE is removed instead. A line longer than the cap is written whole. Returns 0
 # when the line was written and 1 when the directory or the file cannot be written; it prints
-# nothing either way. The same rule as rotating-append.sh and log.sh; done in this process
+# nothing either way. The rotation is rotating-append.sh's, except that a step that fails ends
+# it and drops the sample (return 1) where rotating-append.sh goes on and overwrites; log.sh's
+# events writer moves nothing into a directory and stops a rotation without costing the event
+# (a todo here); done in this process
 # because the sampler is the only writer of FILE, so no lock is needed.
 append_sample() {
   local file="$1" line="$2" max keep size=0 i

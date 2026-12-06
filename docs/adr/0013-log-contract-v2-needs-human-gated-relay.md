@@ -101,3 +101,27 @@ further line of IBC is waiting to be read, because after a pause of the process 
 "closed" line may already be in the pipe. Lines are read first for at most one second,
 counted from the first postponement, so that a stream of lines cannot hide a window. A frame whose title ends with an ellipsis is a
 start-up step; a dialog with such a title is not.
+
+## Amendment 2026-12-06: `seq` has gaps, and a gap is not the only sign of a lost event
+
+Decision 1 called `seq` gap-free, so that a reader could prove it lost nothing. The writer
+never kept that promise when the volume misbehaves, and the change of 2026-12-06
+(`docs/changes.md`) states what it keeps instead:
+
+- an event whose append fails (or is cut short) is printed on stdout without `seq`, and
+  while the counter file can be written its `seq` is not given again, which leaves a gap;
+- while the counter file cannot be written, the next event takes that `seq`, so a lost
+  event leaves no gap;
+- a `seq` is not given twice in one boot unless the counter is behind the file (its writes
+  failed since the newest `seq` it holds, or it was lost, emptied or damaged) and none of the
+  last 8 lines of `events.jsonl` (else `events.jsonl.1`) is a complete line of the boot;
+- with `LOG_KEEP=0` the events file is deleted only once the counter is written, so it is not
+  size-capped while the counter cannot be written;
+- a rotation stops at the first generation it cannot move (or, the oldest, remove) rather than
+  overwrite one, and moves nothing into a directory at a generation path; it then costs at most
+  the oldest generation, once, as a completed rotation would, and the events file grows past
+  `LOG_MAX_BYTES`.
+
+A reader therefore treats a gap as a sign of loss, never its absence as proof of none, and
+never deduplicates by `seq` (images before the change could repeat one: brokersre-ib-gateway
+PR #72 compares whole lines).
