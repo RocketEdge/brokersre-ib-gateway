@@ -1437,6 +1437,14 @@ record_rejection() {
   one_result PASS self_healing
 }
 
+@test "self_healing: the live warning says what TWOFA_MAX_PROMPTS reads as no cap, not only unset or 0" {
+  # Re-review N3: "+3" is no cap to the shared reading (twofa_max_prompts_setting), and an
+  # operator who set it must not read a warning about a setting that is "unset or 0".
+  TRADING_MODE=live TWOFA_MAX_PROMPTS=+3 run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == "TRADING_MODE=live with TWOFA_MAX_PROMPTS unset, 0 or not a whole number of 1 to 9 digits (no cap):"* ]]
+}
+
 @test "self_healing: an invalid setting hides no other warning; each problem has its own line" {
   # Review nit: the invalid-settings WARN returned at once, so a mistyped RESTART_BUDGET hid the
   # test hooks, RESTART_BUDGET_RELOGINS=0 and the live account without a second-factor cap.

@@ -1076,7 +1076,7 @@ check_self_healing() {
       "remove LIVENESS_ACTION unless something else acts on an unresponsive API and on an expired session"
   elif [ "${TRADING_MODE:-}" = "live" ] && [ "${max_prompts}" -eq 0 ]; then
     warned=1
-    doctor_result WARN "${name}" "TRADING_MODE=live with TWOFA_MAX_PROMPTS unset or 0: the image caps only the first login of a start within 24 h after an expired session, at 3 second-factor prompts; every later prompt and any other login asks the account's phone again about every 190 s without end while nobody answers" \
+    doctor_result WARN "${name}" "TRADING_MODE=live with TWOFA_MAX_PROMPTS unset, 0 or not a whole number of 1 to 9 digits (no cap): the image caps only the first login of a start within 24 h after an expired session, at 3 second-factor prompts; every later prompt and any other login asks the account's phone again about every 190 s without end while nobody answers" \
       "set TWOFA_MAX_PROMPTS (for example 3) so that unanswered prompts stop and hold the gateway for a person, or make sure someone answers the weekly prompt; see docs/env-vars.md"
   fi
   [ "${warned}" -eq 0 ] || return 0
