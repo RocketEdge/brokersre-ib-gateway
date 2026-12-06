@@ -79,6 +79,9 @@ login_latch_set() {
   mkdir -p "${file%/*}" 2>/dev/null || true
   # The braces put 2>/dev/null in force before the file's redirect: bash reports a file it
   # cannot open on the stderr in force at that moment, and the container's output is JSON only.
+  # They also cover the two command substitutions, which bash expands before it applies a
+  # command's own redirects: a raw sha256sum or cut error of the credential fingerprint stays
+  # out of the output too.
   if { printf 'v1 %s %s\n' "$(login_latch_current)" "$(ts_now)" >"${tmp}"; } 2>/dev/null && mv -f "${tmp}" "${file}" 2>/dev/null; then
     return 0
   fi

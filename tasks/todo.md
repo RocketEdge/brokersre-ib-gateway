@@ -333,7 +333,10 @@
   `read` prints `read: 0: read error: Is a directory` (the image's bash 5.3.9), a FIFO blocks the read.
   `common.sh:112` (`current_phase`), `liveness.sh:167`, `log.sh:59` and `:65`, `screenshot.sh:75`,
   `tail-gateway-logs.sh:57` and `entrypoint.sh:201` read files on the log or run volume; `doctor.sh:823` and
-  `java-env.sh:36` read cgroup files. Decide per site (a regular-file check and a grouped read, as `log.sh`
-  reads `state/boot_id`); found 2026-12-07, not in the list above
+  `java-env.sh:36` read cgroup files. Also, found by the review of PR #76: `common.sh:39` (a secret file) and
+  `doctor.sh:311`, both behind `[ -f ]` and `[ -r ]` (a race only); `classify-ibc-log.sh:200` (the known-windows
+  list, behind `[ -r ]`) and `:184` (the image's own pattern table, with no guard at all). Decide per site (a
+  regular-file check and a grouped read, as `log.sh` reads `state/boot_id`); found 2026-12-07, not in the list
+  above
 - [ ] A scheduled weekly login (the design review's primary fix, H4 its safety net) and a runbook for the weekly
   re-authentication of a live account: owner decision
