@@ -94,6 +94,41 @@ Next step.
   `IBC: version: 3.24.2-rocketedge.2` logged, no exception. A new CI test
   (`tests/bats/ci/ibc-pin.bats`) fails while `versions.json` pins a fork release before
   `rocketedge.2` or upstream's zip (red on `3.24.2-rocketedge.1`, green on the pin).
+- **Re-review round** (re-review of #75 at `9218241`, 2026-12-07; no red finding; F1 and F2 as
+  decided in the re-review, N4 needs no action):
+  - **What changed:** the implicit second-factor cap of 3 now ends at the start's first
+    completed login (F1). `start_ibc` hands the classifier the operator's `TWOFA_MAX_PROMPTS`
+    unchanged and the start's cap apart, as the internal `BROKERSRE_FIRST_LOGIN_PROMPT_CAP`
+    (always set, so the container's environment never reaches it; not a setting); the classifier
+    applies it only while `TWOFA_MAX_PROMPTS` sets no cap and puts the operator's cap back at
+    `login_completed`. An explicit cap is unaffected; which starts get the implicit one is
+    unchanged (a start after an `ibc`, `liveness` or `preflight` end within the day too, the
+    re-review's probe 1, as intended); `config_rendered` still reports the cap a start begins
+    with. Every text that said "capped at 3 for 24 h" (README, env-vars, the doctor, the spec,
+    both runbooks, the log contract, the event schema, ADR 0020, L43) states this rule. The
+    `session_expired` screenshot waits 1 s in its background job, so that IBKR's dialog is drawn
+    (F2; L43 calls the second a reasoned margin, not a measured one); with screenshots off no job
+    is started. The README's `SCREENSHOTS` row names `session_expired` (N1). ADR 0020 and
+    `restart_budget_keep_lines` no longer claim that the record never cuts a large re-login cap
+    short (N2). The doctor's live warning says "unset, 0 or not a whole number of 1 to 9 digits
+    (no cap)", as the shared reading does, and so does the env-vars row (N3).
+  - **Result:** new bats tests: classify 3, `start-ibc` 1 (two more rewritten), screenshot 1,
+    doctor 1 (one more changed). Reds: F1 the re-review's probe 2 through `start_ibc` and the
+    real classifier (`needs_human` after a completed login), F2 a picture taken at once (3 of 3
+    runs), N3 and the F1 doctor text the old wording; the classify tests that passed on the old
+    code kill the mutants F1a to F1d. Gates on an image built from this round's last code commit
+    over `soak-ibc-rc2`: unit suite 777/777 (no skip) in the image, self-healing container group
+    29/29, CI bats 490/490 on a clone of the round's last code commit (the same six skipped,
+    needing Docker inside the container), shellcheck 0.11.0 and shfmt 3.14.1 clean on the 8
+    changed shell files, gitleaks 8.30.1 finds nothing in the 23 changed files; no touched file
+    holds a Mermaid diagram.
+  - **What did not work / what was learned:** Y3 handed the start's cap to the classifier as its
+    `TWOFA_MAX_PROMPTS`, so the classifier could not tell the image's cap from the operator's
+    and kept it for the start's whole life; the round's tests checked the cap's value at the
+    start, never its lifetime. A cap the operator sets and one the image sets need two names.
+    The record-length claim was false and is now measured: with the defaults, 47 other ends
+    between the first and the third expiry of a day still hold the start and 48 let it log in;
+    no code change (a re-login more, whose prompts the implicit cap still bounds).
 - **Next hypothesis / next step:** rebuild the soak image from merged main with
   `SCREENSHOTS=yes` before 2026-12-13 01:00 America/New_York (06:00 UTC, 14:00 SGT) and
   confirm the real `Gateway dialog text` line at the first expiry; then decide on a scheduled
