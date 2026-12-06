@@ -40,7 +40,9 @@
 #     its place and is reported on time. A window whose title changes while it is open is
 #     reported although it closed (the start-up frame does that, which is why its titles are on
 #     the list). No more than 32 windows wait at a time; a further one is not followed.
-#   - second-factor cap (off by default): when TWOFA_MAX_PROMPTS is a positive number and more
+#   - second-factor cap (off by default): when TWOFA_MAX_PROMPTS is a positive number (one to
+#     nine digits, twofa_max_prompts_setting; start_ibc passes the entrypoint's effective cap,
+#     3 after an expiry re-login when the operator set none) and more
 #     than that many `twofa_initiated` events arrive without a `login_completed` between them,
 #     the classifier emits `needs_human`, sets the phase `needs-human` and asks IBC to STOP
 #     (through ${IBC_CMD:-ibc-cmd.sh}, in the background so IBC's output pipe never waits).

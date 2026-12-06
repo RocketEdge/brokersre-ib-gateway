@@ -7,8 +7,15 @@
 # command line, so `ps` never shows them.
 #
 # IBC's output goes through rotating-append.sh (the size-capped writer of ibc/ibc.log, see
-# LOG_MAX_BYTES and LOG_KEEP) and from there, line by line, into the classifier.
+# LOG_MAX_BYTES and LOG_KEEP) and from there, line by line, into the classifier. The classifier
+# gets EFFECTIVE_PROMPT_CAP as its TWOFA_MAX_PROMPTS when the entrypoint set one (review Y3: 3
+# after an expiry re-login when the operator set no cap); this shell's TWOFA_MAX_PROMPTS is left
+# as the operator set it.
 start_ibc() {
+  local -a classify=("${BROKERSRE_LIB:-/usr/local/lib/brokersre}/classify-ibc-log.sh")
+  if [ -n "${EFFECTIVE_PROMPT_CAP:-}" ]; then
+    classify=(env "TWOFA_MAX_PROMPTS=${EFFECTIVE_PROMPT_CAP}" "${classify[@]}")
+  fi
   mkdir -p "${LOG_DIR}/ibc"
   set_phase login
   log_event ibc info ibc_starting "IBC ${IBC_VERSION} starting IB Gateway ${IB_GATEWAY_VERSION} (${IB_GATEWAY_CHANNEL}, ${TRADING_MODE}); command server port ${IBC_COMMAND_SERVER_PORT}"
@@ -18,7 +25,7 @@ start_ibc() {
     "--ibc-path=${IBC_PATH}" \
     "--ibc-ini=${RUN_DIR}/config.ini" \
     "--on2fatimeout=${TWOFA_TIMEOUT_ACTION}" \
-    > >("${BROKERSRE_LIB:-/usr/local/lib/brokersre}/rotating-append.sh" "${LOG_DIR}/ibc/ibc.log" --passthrough | "${BROKERSRE_LIB:-/usr/local/lib/brokersre}/classify-ibc-log.sh") 2>&1 &
+    > >("${BROKERSRE_LIB:-/usr/local/lib/brokersre}/rotating-append.sh" "${LOG_DIR}/ibc/ibc.log" --passthrough | "${classify[@]}") 2>&1 &
   # shellcheck disable=SC2034  # read by entrypoint.sh after sourcing
   IBC_PID=$!
 }

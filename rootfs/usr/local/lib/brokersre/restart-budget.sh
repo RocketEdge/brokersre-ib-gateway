@@ -237,6 +237,28 @@ restart_budget_relogins_exhausted() {
   [ "${RESTART_BUDGET_RELOGIN_COUNT}" -gt "${RESTART_BUDGET_RELOGIN_LIMIT}" ]
 }
 
+# restart_budget_prompt_cap: print the second-factor prompt cap the classifier of this start
+# runs with (review Y3, ADR 0020): twofa_max_prompts_setting when it sets a cap (above 0), else 3
+# when the record holds a session_expired end within the last 86400 s after its last requested
+# end (restart_budget_relogins above 0: this start re-logs in after an expired session, or
+# follows one within a day), else 0, no cap. Why: such a re-login authenticates in full, so a
+# live account's phone is asked for a second factor, and with no cap IBC asks again about every
+# 190 s without end; nobody asked for this start, so nobody may be there to answer. Why 3: the
+# cap the docs suggest for TWOFA_MAX_PROMPTS, about ten minutes of prompts. Apart from
+# RESTART_BUDGET_RELOGINS (which may be 0): that cap bounds the re-logins, this one the prompts of
+# each. No variable of its own: the operator's TWOFA_MAX_PROMPTS still decides when it is set.
+restart_budget_prompt_cap() {
+  local setting
+  setting="$(twofa_max_prompts_setting)"
+  if [ "${setting}" -gt 0 ]; then
+    printf '%s' "${setting}"
+  elif [ "$(restart_budget_relogins)" -gt 0 ]; then
+    printf '3'
+  else
+    printf '0'
+  fi
+}
+
 # restart_budget_keep_lines: print how many lines the record keeps: 100, or more when the budget
 # or the re-login cap needs it (two lines per counted start, plus room: RESTART_BUDGET starts and
 # RESTART_BUDGET_RELOGINS + 1 ends need at most 2 x N + 2 lines), so that any RESTART_BUDGET and

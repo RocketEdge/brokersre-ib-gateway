@@ -176,6 +176,12 @@ if [ "${IBC_LAUNCH}" != "no" ]; then
   fi
   restart_budget_record_start || true
 fi
+# Second-factor prompt cap of this start (review Y3, ADR 0020): TWOFA_MAX_PROMPTS when it sets
+# one, else 3 after an expiry re-login within 24 h, else 0. Not exported: start_ibc hands it to
+# the classifier only, and render_config reports it (config_rendered data.twofa_max_prompts);
+# the operator's TWOFA_MAX_PROMPTS and the configuration fingerprint stay as set.
+# shellcheck disable=SC2034  # read by start_ibc (start-ibc.sh) and config_data (render-config.sh)
+EFFECTIVE_PROMPT_CAP="$(restart_budget_prompt_cap)"
 
 # Preflight (doctor.sh): name every configuration problem and its fix before anything starts.
 # A start is stopped only on positive evidence that a check failed: exit status 1 AND the

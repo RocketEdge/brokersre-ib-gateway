@@ -378,6 +378,13 @@ self_healing() {
   else
     fail "H4 cap" "running/restarts: ${restarts}; needs_human: $(event_lines needs_human)"
   fi
+  # Review Y3: TWOFA_MAX_PROMPTS is unset here, so the first start runs without a prompt cap and
+  # each re-login after an expiry with a cap of 3 (the held start renders no configuration).
+  if events_match '[.[] | select(.event == "config_rendered") | .data.twofa_max_prompts] == ["0", "3", "3"]'; then
+    pass "H4: a re-login after an expired session runs with a second-factor prompt cap of 3 (config_rendered twofa_max_prompts 0, 3, 3)"
+  else
+    fail "H4 prompt cap" "config_rendered: $(event_lines config_rendered)"
+  fi
 
   # LIVENESS_ACTION=none switches H4 off with H3: the event and phase login still tell the
   # operator, and the Gateway is left alone.

@@ -524,3 +524,58 @@ relogin_end() {
   run twofa_max_prompts_setting
   [ "${output}" = "0" ]
 }
+
+# --- The second-factor prompt cap after an expiry re-login (review Y3) --------------------------
+# A re-login after an expired session authenticates in full, so a live account's phone is asked
+# for a second factor, and with TWOFA_MAX_PROMPTS unset or 0 IBC asks again about every 190 s
+# without end. A start whose record holds a session_expired end within the last 24 h (after the
+# last requested stop) therefore runs with a prompt cap of 3 unless TWOFA_MAX_PROMPTS sets one.
+
+@test "after an expiry re-login within 24 h the prompt cap is 3 when TWOFA_MAX_PROMPTS sets none" {
+  unset TWOFA_MAX_PROMPTS
+  relogin_end b000000000000001 1000000 1036000
+  export RESTART_BUDGET_NOW=1036060
+  run restart_budget_prompt_cap
+  [ "${output}" = "3" ]
+  TWOFA_MAX_PROMPTS=0 run restart_budget_prompt_cap
+  [ "${output}" = "3" ]
+  TWOFA_MAX_PROMPTS=many run restart_budget_prompt_cap
+  [ "${output}" = "3" ]
+  # The re-login cap switched off does not switch the prompt cap off.
+  RESTART_BUDGET_RELOGINS=0 run restart_budget_prompt_cap
+  [ "${output}" = "3" ]
+}
+
+@test "a TWOFA_MAX_PROMPTS that sets a cap is used as set, with or without an expiry" {
+  export TWOFA_MAX_PROMPTS=5
+  run restart_budget_prompt_cap
+  [ "${output}" = "5" ]
+  relogin_end b000000000000001 1000000 1036000
+  export RESTART_BUDGET_NOW=1036060
+  run restart_budget_prompt_cap
+  [ "${output}" = "5" ]
+  TWOFA_MAX_PROMPTS=1 run restart_budget_prompt_cap
+  [ "${output}" = "1" ]
+}
+
+@test "without an expiry within 24 h after the last requested stop the prompt cap stays unbounded" {
+  unset TWOFA_MAX_PROMPTS
+  run restart_budget_prompt_cap
+  [ "${output}" = "0" ]
+  relogin_end b000000000000001 1000000 1036000
+  export RESTART_BUDGET_NOW=$((1036000 + 86401))
+  run restart_budget_prompt_cap
+  [ "${output}" = "0" ]
+  export RESTART_BUDGET_NOW=$((1036000 + 86400))
+  run restart_budget_prompt_cap
+  [ "${output}" = "3" ]
+  printf '%s\n' 'v1 start 1036060 b000000000000002' 'v1 end 1040000 b000000000000002 requested' >>"${RECORD}"
+  export RESTART_BUDGET_NOW=1040060
+  run restart_budget_prompt_cap
+  [ "${output}" = "0" ]
+  # Other ends are no expiry.
+  printf '%s\n' 'v1 start 1040060 b000000000000003' 'v1 end 1040100 b000000000000003 liveness' >>"${RECORD}"
+  export RESTART_BUDGET_NOW=1040160
+  run restart_budget_prompt_cap
+  [ "${output}" = "0" ]
+}

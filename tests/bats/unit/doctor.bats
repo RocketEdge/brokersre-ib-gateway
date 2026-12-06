@@ -1419,6 +1419,8 @@ record_rejection() {
   one_result WARN self_healing
   [[ "$(detail)" == *"TRADING_MODE=live"* ]]
   [[ "$(detail)" == *"TWOFA_MAX_PROMPTS"* ]]
+  # The image caps the prompts of an expiry re-login itself (review Y3); other logins are not.
+  [[ "$(detail)" == *"after an expiry re-login the second-factor prompts are capped at 3 for 24 h; any other login asks the account's phone again about every 190 s without end while nobody answers"* ]]
   [[ "$(fix)" == *"TWOFA_MAX_PROMPTS"* ]]
   TRADING_MODE=live TWOFA_MAX_PROMPTS=0 run check self_healing
   one_result WARN self_healing

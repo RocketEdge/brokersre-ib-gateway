@@ -53,7 +53,12 @@ path changed, everything below is an addition a reader may ignore):
   expired the session more often within 24 h than `RESTART_BUDGET_RELOGINS` allows re-logins
   (`N` allows `N`; the start after the (N+1)-th expiry holds);
 - the watchdog now writes `stopping` over `login` and `restarting` too, for this trip only
-  (section "Phase file"); two run-directory markers, `session-expired` and `relogin-tripped`.
+  (section "Phase file"); two run-directory markers, `session-expired` and `relogin-tripped`;
+- `config_rendered` and `config_custom` have the new `data` key `twofa_max_prompts`: the
+  second-factor prompt cap this start's classifier runs with, `TWOFA_MAX_PROMPTS` when it sets
+  one, else `3` when the restart budget's record holds a `session_expired` end within the last
+  24 h after the last requested stop (a re-login after an expired session), else `0` (no cap);
+  the key is absent when the entrypoint set no cap.
 
 **Refined again on 2026-12-05 without a new version** (window titles; no key, event, level,
 phase, path or meaning changed):
@@ -132,7 +137,8 @@ and events it does not know.
 ### Events of the entrypoint and its helpers
 
 `container_start` (data: versions, channel, mode, instance), `config_rendered` and
-`config_custom` (data: `config_hash`, a fingerprint of the non-secret configuration),
+`config_custom` (data: `config_hash`, a fingerprint of the non-secret configuration, and
+`twofa_max_prompts`, the second-factor prompt cap this start's classifier runs with),
 `config_missing`, `config_conflict`, `config_invalid`, `secret_unreadable`, `dirs_not_writable`,
 `jts_ini_written`, `jts_ini_kept` (jts.ini already has `TimeZone=` `TIME_ZONE`),
 `jts_ini_time_zone_set` (data: `from`, `to`; an existing jts.ini took the zone of this start;
