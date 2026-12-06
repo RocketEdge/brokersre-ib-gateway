@@ -212,6 +212,18 @@
 - [x] `api-handshake.bats` leaves one `sleep 30` per run behind (it ends by itself after 30 s). Done in the shared helper, not the suite: `serve` starts socat under `setsid`, `stop_servers` signals each listener's process group (never the test's own or a group below 2; fails closed when it cannot read its own)
 - [x] `relay.bats` and `start-xvfb.bats` leave stub `sleep 600` processes behind (1 and 4 per run; their stub `socat`/`Xvfb` scripts run `sleep 600 & wait`), found in the review of #49. Done (branch `fix/stub-sleep-leak`): the stand-ins wait in a builtin (`read -t 600` on a FIFO), so they have no child; a test in each suite fails when the stand-in has one
 
+## Unit tests that fail under host load (2026-12-06, seen while verifying #73)
+
+- [ ] `relay.bats` "a relay that dies while it is wanted is started again" failed once in a full run (the start count never
+  reached 2 within 20 s) and passed 3 of 3 alone. Hypothesis: `relay_running` waits for the stand-in's process, which
+  records its start a moment after it appears; a `pkill` in between kills it before the record, so only the restart is
+  counted. Prove it with a delay before the stand-in's `printf` (the test must then fail every time), then wait for
+  `starts_are 1` before the `pkill`
+- [ ] `classify.bats` "a title is compared as text: a closing window titled * closes no other" failed once in a full run and
+  passed 3 of 3 alone with this branch's `log.sh` and 3 of 3 with `main`'s. Hypothesis: the input stays open 5 s for a
+  1 s grace, and a classifier slowed by load has not reported when the input closes. Prove it the same way, then find which of the classifier tests
+  share the fixed window, and keep the input open until the report arrives (with a bound) instead
+
 ## Bounded self-healing (2026-12-05, branch `feat/self-healing`, ADR 0019)
 
 - [x] Spec `docs/specs/2026-12-05-self-healing.md` (owner: H1+H2+H3, watchdog on by default)
