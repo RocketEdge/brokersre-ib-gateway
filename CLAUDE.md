@@ -277,8 +277,11 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   `Gateway dialog text:` line, so a row on IBKR's words accepts it in place of any word.
 - Bash opens a redirect's file before a later `2>/dev/null` applies, so `read x <file
   2>/dev/null` and `cmd >file 2>/dev/null` print bash's own error when the open fails (the
-  container's output is JSON events only): group it, `{ read -r x <file; } 2>/dev/null`. The
-  sites not yet grouped are listed in `tasks/todo.md`.
+  container's output is JSON events only): group it, `{ read -r x <file; } 2>/dev/null`, or
+  put `2>/dev/null` first (`done 2>/dev/null <file` on a loop). A backgrounded command whose
+  `$!` is kept takes the order, never a group: `{ tail ...; } 2>/dev/null &` is a subshell
+  with the tail as its child, and a kill of `$!` leaves the tail running
+  (`tail-gateway-logs.sh`; measured with the image's bash 5.3.9).
 - `tests/container/run.sh` needs ~4 minutes: the IBC smoke test waits for the Gateway JVM.
 - JVM options: `ibcstart.sh` drops every `-D` line of `ibgateway.vmoptions` and clears
   `JAVA_TOOL_OPTIONS`; only `_JAVA_OPTIONS` reaches the Gateway JVM (`java-env.sh`). Check what
