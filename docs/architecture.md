@@ -102,7 +102,7 @@ flowchart LR
   sampler["sampler"] --> le
   vnchook["console hook"] --> le
   le[["log_event: flock, boot_id, seq"]] --> out["stdout (docker logs)"]
-  le --> file["events/events.jsonl (size-capped)"]
+  le --> file["events/events.jsonl (size-capped, two exceptions: log contract)"]
   file --> reader["sidecar or shipper (read-only mount; docs/recipes)"]
 ```
 

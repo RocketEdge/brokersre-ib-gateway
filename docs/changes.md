@@ -20,7 +20,8 @@ Next step.
   `docs/env-vars.md`, the `disk_low` runbook and the README say so). Every move of a rotation
   takes `-T`, so a directory at a generation path refuses the move instead of taking a
   generation in, or the file and its newest `seq`, and a symlink there is replaced, never
-  followed. A rotation never overwrites a generation it could not move: the generations move
+  followed (a symlink to a regular file counts as a generation and is moved, and at last
+  deleted, as a link). A rotation never overwrites a generation it could not move: the generations move
   up only as far as the lowest generation path that holds no regular file (the oldest is
   deleted only when every path holds one), the first move that fails stops the moves below
   it, and the last move runs only once `events.jsonl.1` is gone. A stopped rotation costs at
@@ -45,8 +46,14 @@ Next step.
   names the one event whose two copies differ: an append cut just before its own newline is
   completed by the next event's leading newline. The comment in `azure/vm/apply-config.sh` says why its reader still never
   deduplicates by `seq` (images up to `cc6c97a` repeat one, and a VM can run such an image).
-- **Result:** 47 new tests in `tests/bats/unit/log.bats` (68 in the file, 21 before; the
-  rotation test covers both a missing and an empty `events.jsonl`). 51 of 51 mutants of the writer are
+  `LOG_MAX_BYTES` counts only as a decimal of at most 18 digits and `LOG_KEEP` as one of at
+  most 9, read in base 10 (a leading zero was octal: `08` printed an error on every event past
+  the cap and the file never rotated); other values mean the defaults. The log contract says
+  that only the events file rotates this way, `docs/env-vars.md` gives the value rules, the
+  recipes and the architecture diagram name the uncapped corners, and the todo holds the
+  other writers (`sampler.sh`, `rotating-append.sh`), which still move with a plain `mv -f`.
+- **Result:** 50 new tests in `tests/bats/unit/log.bats` (71 in the file, 21 before; the
+  rotation test covers both a missing and an empty `events.jsonl`). 54 of 54 mutants of the writer are
   caught, each by the test aimed at it: no newest line, the newest line or the counter always
   winning, no rotated file, a newest line of any boot, a partial line accepted, the last line
   only, the window read oldest first, the window read by command substitution, no newline
@@ -65,7 +72,8 @@ Next step.
   that counts any path as a generation or starts at the top whatever the lowest free path,
   the oldest deleted while a lower path is free, the temporary path's removal skipping a
   dangling symlink, and a counter write that does not check that the temporary path is gone,
-  or that follows a symlink there. Before the fix,
+  or that follows a symlink there; `LOG_MAX_BYTES` or `LOG_KEEP` without a length bound, and
+  `LOG_KEEP` read as octal. Before the fix,
   7 of the 11 tests its first review added failed
   on the first version of this change (a cut append, a cut line after a rotation, the
   temporary file, both `LOG_KEEP=0` rotation tests, NUL bytes, the lock file), the rotation
@@ -77,8 +85,10 @@ Next step.
   symlink at `events.jsonl.1`, and pass there), 5 tests of the fifth round on the fifth
   version (`7368b1d`: a directory and a symlink at a middle generation path, a generation
   stuck low, a FIFO and a symlink at the counter's temporary path that cannot be removed;
-  the FIFO ends with status 124; the other 4 new or changed tests guard checks `7368b1d`
-  already has and pass there), and 14 of the first 20 new tests fail on `main`'s writer.
+  the FIFO ends with status 124; its other 3 new tests and 3 changed ones guard checks
+  `7368b1d` already has and pass there), the 3 tests of the sixth round on the sixth
+  version (`53affcc`: `LOG_KEEP=08`, and 20-digit `LOG_MAX_BYTES` and `LOG_KEEP`, each
+  printing on stderr), and 14 of the first 20 new tests fail on `main`'s writer.
 - **What did not work / what was learned:** `main`'s writer appended the line, then wrote the
   counter, and treated a failed counter write as a failed event, so a counter write that kept
   failing made every later event repeat the last `seq` that reached the counter, and a counter
@@ -135,13 +145,21 @@ Next step.
   move, which covers a directory anywhere with no special case and a generation stuck for
   any other reason too. A directory now refuses its move before any step can fail, so the
   tests of the stop rules make a step fail with stand-in `rm` and `mv` (a generation
-  bind-mounted on its own), as the `LOG_KEEP=0` delete's test does. Four
-  assertions the fourth version added could never fail: bats, like `set -e`, ignores a
-  failing `!` command and the left side of an `&&` list unless it is a test's last command;
-  they are now single `[ ]` tests.
+  bind-mounted on its own), as the `LOG_KEEP=0` delete's test does. One assertion the fifth
+  version added could never fail (bats, like `set -e`, ignores a failing `!` command and the
+  left side of an `&&` list unless it is a test's last command), and three more of that kind
+  were written and split in the same round; the sixth version's commit message called them
+  four assertions of the fourth version, which its review corrected. The sixth review
+  approved, and found that `LOG_KEEP` with a leading zero, or either variable longer than
+  bash's arithmetic holds, printed on stderr (on `main` too, where the regex already
+  accepted them); that the contract's cap paragraph read as if it covered every log file,
+  while the metrics and IBC writers still move with a plain `mv -f`; and that a symlink to a
+  regular file at a generation path counts as a generation rather than being replaced.
 - **Next step:** ships with the next image build; the monorepo pins the image through
   `image-pin.yml` and the operator-run `regression-paper`. The monorepo's mirror of the log
-  contract (`docs/log-contract.md`, "without gaps") is corrected there.
+  contract (`docs/log-contract.md`, "without gaps") is corrected there. The other writers'
+  rotation (`sampler.sh`, `rotating-append.sh`), their `LOG_KEEP` parsing and a `doctor`
+  check of both variables are a todo.
 
 ### 2026-12-06 — `apply-config.sh --restart-gateway` reads an open second-factor prompt from the events
 

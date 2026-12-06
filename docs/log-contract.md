@@ -300,14 +300,19 @@ Every `*.jsonl` and `*.log` file above is size-capped: before a line would take 
 `LOG_KEEP=0` the rotation deletes `events/events.jsonl`, the only record of the newest `seq`
 besides the counter file, so it waits until the counter is written; while the counter cannot be
 written (on a full volume, for one) that file is neither capped nor deleted. Likewise, a rotation
-never overwrites a generation it could not move: the generations of `events/events.jsonl` move
+of `events/events.jsonl` never overwrites a generation it could not move: its generations move
 up only as far as the lowest generation path that holds no regular file (the oldest is deleted
 only when every path holds one), and the first move that fails stops the moves below it. A
-directory left at a generation path, a generation that cannot be moved or (the oldest) removed,
-or the file bind-mounted on its own stop the rotation, and the file stays in place, so it grows
-past `LOG_MAX_BYTES`. A stopped rotation costs at most the oldest generation, once, as a
-completed one would; nothing is moved into a directory, and a symlink at a generation path is
-replaced, never followed. Nothing reports that yet. Rotation happens between
+directory left at one of its generation paths, a generation that cannot be moved or (the
+oldest) removed, or the file bind-mounted on its own stop the rotation, and the file stays in
+place, so it grows past `LOG_MAX_BYTES`. A stopped rotation costs at most the oldest
+generation, once, as a completed one would. Nothing is moved into a directory or through a
+symlink: at a generation path a symlink to a regular file counts as a generation (moved, and
+at last deleted, as a link; its target is never touched), and any other symlink is replaced.
+Nothing reports a stopped rotation yet. The writers of `metrics/metrics.jsonl`, `ibc/ibc.log`
+and the mirrored Gateway logs still rotate with a plain move: a directory at one of their
+generation paths takes a generation in, and a generation that cannot be moved is overwritten
+(an image todo). Rotation happens between
 two lines, never inside one. A reader follows a file by name, reopens it when the inode changes,
 and tolerates a partial last line. The mirror copies each source line once: a container restart
 continues after the last line already mirrored.

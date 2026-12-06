@@ -148,7 +148,10 @@ phase_write() {
 # later ts; a NUL byte in the last line hides its newline from mapfile, which leaves an
 # empty line in the file. The file is never cut back to its size before a failed append: a
 # tailer that read the cut bytes keeps its offset, and would lose the start of the next line.
-# Rotation: LOG_MAX_BYTES (default 10485760) and LOG_KEEP (default 3), as for the other logs.
+# Rotation: LOG_MAX_BYTES (default 10485760, a decimal of at most 18 digits) and LOG_KEEP
+# (default 3, a decimal of at most 9 digits, leading zeros allowed); other values fall back to
+# the defaults. Unlike the other logs' writers (sampler.sh, rotating-append.sh), a rotation
+# here never overwrites a generation it could not move and moves nothing into a directory.
 log_event_persist() {
   local dir="$1" boot="$2" body="$3" file="$1/events.jsonl"
   local seq_boot="" seq=0 newest=0 line lead="" max="${LOG_MAX_BYTES:-10485760}" keep="${LOG_KEEP:-3}" size=0 i
@@ -160,8 +163,11 @@ log_event_persist() {
   local seq_re='[1-9][0-9]{0,17}'
   local newest_re="\"boot_id\":\"([0-9a-f]{16})\",\"seq\":(${seq_re})[}]\$"
   local LC_ALL=C
-  [[ "${max}" =~ ^[1-9][0-9]*$ ]] || max=10485760
-  [[ "${keep}" =~ ^[0-9]+$ ]] || keep=3
+  # Plain decimals that fit bash's arithmetic, else the defaults: 19 digits overflow it, and
+  # it reads a leading zero as octal (08 fails on stderr, 010 is 8), so LOG_KEEP is read in
+  # base 10.
+  [[ "${max}" =~ ^[1-9][0-9]{0,17}$ ]] || max=10485760
+  if [[ "${keep}" =~ ^[0-9]{1,9}$ ]]; then keep=$((10#${keep})); else keep=3; fi
   # A lock file that cannot be opened (a directory, no permission) makes bash report the failed
   # redirection on stderr, which is not JSON: try it silently first. A FIFO there would block
   # the open until something reads it: anything but a regular file is refused before the open.
@@ -222,7 +228,9 @@ log_event_persist() {
         # it be dropped one event at a time. The last move runs only once events.jsonl.1 is
         # gone. Every move takes -T: a directory at the destination refuses the move instead of
         # taking the generation in (the next move into it would replace that copy), and a
-        # symlink there is replaced, never followed. Whatever stops the rotation costs no
+        # symlink there is replaced, never followed. A symlink to a regular file passes -f, so
+        # it counts as a generation: it is moved, and at last deleted, as a link, and its target
+        # is never touched. Whatever stops the rotation costs no
         # event, no generation beyond the oldest that a completed rotation deletes too, and no
         # line on stderr; the file then stays in place, past the cap.
         for ((free = 1; free <= keep; free++)); do

@@ -543,6 +543,44 @@ keep0_rotation() {
   [ "$(file_seqs)" == "2 " ]
 }
 
+# Bash arithmetic reads a leading zero as octal: LOG_KEEP=08 printed "value too great for base"
+# on every event past the cap, and the file was never rotated (review of PR #73, round 5).
+@test "a LOG_KEEP with a leading zero is read as decimal and prints nothing on stderr" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=08
+  local events="${LOG_DIR}/events/events.jsonl"
+  emit entrypoint info event_1 "x" >/dev/null
+  printf 'one\n' >"${events}.1"
+  [ -z "$(emit_stderr entrypoint info event_2 "x")" ]
+  [ "$(cat "${events}.2")" == "one" ]
+  [ "$(jq -r .seq "${events}.1")" == "1" ]
+  [ "$(file_seqs)" == "2 " ]
+}
+
+# 19 digits and more do not fit bash's arithmetic: `[ -gt ]` printed "integer expected" on
+# stderr. Such values fall back to the defaults (10485760 bytes, 3 generations), silently.
+@test "a LOG_MAX_BYTES too long for bash's arithmetic falls back to the default silently" {
+  export LOG_MAX_BYTES=12345678901234567890
+  emit entrypoint info event_1 "x" >/dev/null
+  [ -z "$(emit_stderr entrypoint info event_2 "x")" ]
+  [ ! -e "${LOG_DIR}/events/events.jsonl.1" ]
+  [ "$(file_seqs)" == "1 2 " ]
+}
+
+@test "a LOG_KEEP too long for bash's arithmetic falls back to 3 generations silently" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=12345678901234567890
+  local events="${LOG_DIR}/events/events.jsonl"
+  emit entrypoint info event_1 "x" >/dev/null
+  printf 'one\n' >"${events}.1"
+  printf 'two\n' >"${events}.2"
+  printf 'three\n' >"${events}.3"
+  [ -z "$(emit_stderr entrypoint info event_2 "x")" ]
+  [ "$(cat "${events}.3")" == "two" ]
+  [ "$(cat "${events}.2")" == "one" ]
+  [ "$(jq -r .seq "${events}.1")" == "1" ]
+  [ ! -e "${events}.4" ]
+  [ "$(file_seqs)" == "2 " ]
+}
+
 # A directory at events.jsonl.1 makes every last move fail, so the file stays over the cap and
 # each event rotates again: the steps before the last move must not drop the older generations
 # one event at a time (review of PR #73, round 4, finding 2).
