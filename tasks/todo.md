@@ -224,6 +224,14 @@
   1 s grace, and a classifier slowed by load has not reported when the input closes. Prove it the same way, then find which of the classifier tests
   share the fixed window, and keep the input open until the report arrives (with a bound) instead
 
+## Follow-ups from the review of #73 (2026-12-06)
+
+- [ ] A rotation that cannot move or delete `events/events.jsonl` (a directory at a generation path, the file
+  bind-mounted on its own) and `LOG_KEEP=0` with a counter that cannot be written leave the file uncapped, and
+  nothing reports it. Design a sign: a `doctor` or sampler check that a log file is larger than `LOG_MAX_BYTES`
+- [ ] The boot id from `BOOT_ID` or `state/boot_id` goes into the event line unescaped and unchecked; a value that is
+  not 16 hex digits would make the line invalid JSON (both are written by the entrypoint today)
+
 ## Bounded self-healing (2026-12-05, branch `feat/self-healing`, ADR 0019)
 
 - [x] Spec `docs/specs/2026-12-05-self-healing.md` (owner: H1+H2+H3, watchdog on by default)

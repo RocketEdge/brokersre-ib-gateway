@@ -293,7 +293,10 @@ Every `*.jsonl` and `*.log` file above is size-capped: before a line would take 
 `.2`, `.3`; `LOG_KEEP`, default 3, are kept) and a new file is started. One exception: with
 `LOG_KEEP=0` the rotation deletes `events/events.jsonl`, the only record of the newest `seq`
 besides the counter file, so it waits until the counter is written; while the counter cannot be
-written (on a full volume, for one) that file is neither capped nor deleted. Rotation happens between
+written (on a full volume, for one) that file is neither capped nor deleted. Likewise, a rotation
+that cannot move or delete `events/events.jsonl` (a directory left at `events.jsonl.1`, the file
+bind-mounted on its own) leaves it in place, so it grows past `LOG_MAX_BYTES`; nothing reports
+that yet. Rotation happens between
 two lines, never inside one. A reader follows a file by name, reopens it when the inode changes,
 and tolerates a partial last line. The mirror copies each source line once: a container restart
 continues after the last line already mirrored.

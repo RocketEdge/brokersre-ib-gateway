@@ -372,6 +372,47 @@ keep0_rotation() {
   [ "$(file_seqs)" == "1 2 " ]
 }
 
+# A plain `mv` into a directory left at events.jsonl.1 moves the file inside it, out of both
+# names the writer reads, so one failed append after it repeated a seq (review of PR #73,
+# round 3, finding 3).
+@test "a directory at events.jsonl.1 never swallows the events file and its newest seq" {
+  export LOG_MAX_BYTES=200 LOG_KEEP=2
+  local printed
+  printed="$(emit entrypoint info event_1 "x" | jq -r .seq) "
+  mkdir "${LOG_DIR}/events/.seq.tmp" "${LOG_DIR}/events/events.jsonl.1"
+  printed+="$(emit entrypoint info event_2 "x" | jq -r .seq) "
+  run emit_limited 0 entrypoint info no_room "x"
+  echo "$output" | jq -e 'has("seq") | not' >/dev/null
+  printed+="$(emit entrypoint info event_4 "x" | jq -r .seq) "
+  [ "${printed}" == "1 2 3 " ]
+}
+
+# An events.jsonl bind-mounted on its own cannot be deleted (EBUSY); a stand-in rm shows the
+# LOG_KEEP=0 delete failing without a root-only setup (review of PR #73, round 3, finding 1).
+@test "with LOG_KEEP=0 a delete that fails prints nothing on stderr and costs no seq" {
+  export LOG_MAX_BYTES=400 LOG_KEEP=0
+  local stub="${LOG_DIR}/stub" errors=""
+  mkdir "${stub}"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'for a in "$@"; do case "${a}" in */events.jsonl) echo "rm: cannot remove ${a}: Device or resource busy" >&2; exit 1 ;; esac; done' \
+    'exec /bin/rm "$@"' >"${stub}/rm"
+  chmod +x "${stub}/rm"
+  for i in 1 2 3 4 5; do
+    errors+="$(PATH="${stub}:${PATH}" emit_stderr entrypoint info "event_${i}" "x")"
+  done
+  [ -z "${errors}" ]
+  [ "$(file_seqs)" == "1 2 3 4 5 " ]
+}
+
+@test "a boot_id path that is a directory prints nothing on stderr and the event is still printed" {
+  unset BOOT_ID
+  mkdir -p "${LOG_DIR}/state/boot_id"
+  [ -z "$(emit_stderr entrypoint info event_1 "x")" ]
+  run emit entrypoint info event_2 "x"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.event == "event_2" and (has("seq") | not)' >/dev/null
+}
+
 @test "an event that could not be appended leaves a gap: a gap means a lost event" {
   emit entrypoint info first "one" >/dev/null
   mv "${LOG_DIR}/events/events.jsonl" "${LOG_DIR}/events/saved"

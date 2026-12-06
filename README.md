@@ -1069,8 +1069,9 @@ restart time, variables the image ignores, heap against the memory limit, disk s
 the fix for each problem; `--json` prints one document. The same checks run at every start: a
 failed check stops the container before any login is attempted.
 
-All log files on the volume are size-capped and rotated (`LOG_MAX_BYTES`, `LOG_KEEP`); with
-`LOG_KEEP=0` the events file is not capped while its counter cannot be written. The
+All log files on the volume are size-capped and rotated (`LOG_MAX_BYTES`, `LOG_KEEP`); the
+events file is not capped while a rotation cannot move or delete it, or, with `LOG_KEEP=0`,
+while its counter cannot be written. The
 contract is specified in [docs/log-contract.md](docs/log-contract.md).
 
 ## Break-glass console

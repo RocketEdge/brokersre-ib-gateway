@@ -205,12 +205,16 @@ log_event_persist() {
         if [ "${counter_written}" -eq 1 ]; then rm -f "${file}" 2>/dev/null; fi
       else
         # A generation path that cannot be removed or replaced (a directory left there) costs
-        # the rotation, never the event, and never a line on stderr.
+        # the rotation, never the event, and never a line on stderr. The last move takes -T:
+        # without it a directory at events.jsonl.1 swallows the file, and with it the newest
+        # seq, which neither name then shows; with it the file stays and grows. The shift has
+        # no -T: a generation it cannot move would be overwritten by that last move, while a
+        # plain move keeps it, inside the directory.
         rm -f "${file}.${keep}" 2>/dev/null
         for ((i = keep - 1; i >= 1; i--)); do
           if [ -f "${file}.${i}" ]; then mv -f "${file}.${i}" "${file}.$((i + 1))" 2>/dev/null; fi
         done
-        mv -f "${file}" "${file}.1" 2>/dev/null
+        mv -fT "${file}" "${file}.1" 2>/dev/null
       fi
       if ! [ -s "${file}" ]; then lead=""; fi
     fi
@@ -260,7 +264,8 @@ log_event_data() {
   if [ -n "${LOG_DIR:-}" ]; then
     dir="${LOG_DIR}/events"
     if [ -z "${boot}" ] && [ -r "${LOG_DIR}/state/boot_id" ]; then
-      read -r boot <"${LOG_DIR}/state/boot_id" || true
+      # Silent: a boot_id path that is a directory made read report on stderr.
+      { read -r boot <"${LOG_DIR}/state/boot_id"; } 2>/dev/null || true
     fi
     if [ -n "${boot}" ] && mkdir -p "${dir}" 2>/dev/null && [ -w "${dir}" ]; then
       if log_event_persist "${dir}" "${boot}" "${body}"; then return 0; fi
