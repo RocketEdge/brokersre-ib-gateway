@@ -5,6 +5,126 @@ Next step.
 
 ## Change History
 
+### 2026-12-06 — `apply-config.sh --restart-gateway` reads an open second-factor prompt from the events
+
+- **What changed:** `azure/vm/apply-config.sh --restart-gateway` now first pulls every image
+  of the new configuration that the VM does not have yet (`pull --policy missing`; exit 5,
+  nothing changed, when that fails), so `docker compose up` pulls nothing and re-creates the
+  container seconds after the checks. It still refuses (exit 4) while the phase is
+  `2fa-pending`, and now also in two more cases:
+  - the gateway's events show an open prompt (`outstanding_prompt`): the newest
+    `twofa_initiated` or `twofa_dialog` of the current container start (`state/boot_id`) is
+    younger than 15 minutes and has no `login_completed`, `login_failed_dialog`,
+    `shutdown_requested` or `ibc_exited` after it. That is the rule of
+    `azure/kql/alert-human-needed.kql`, plus `login_failed_dialog` (IBC does not retry a
+    rejected login). The script reads `events/events.jsonl` first, then
+    `events/events.jsonl.1`, and processes them oldest first: a rotation between the two
+    reads then repeats lines instead of losing them;
+  - the container is not known to be stopped (running, paused, restarting, being removed,
+    or `docker ps` failed) and its phase or events cannot be read: a read that fails, exceeds
+    `IBGW_READ_TIMEOUT_S` (default 30 s, then SIGKILL 5 s later; a value that is not a whole
+    number from 1 exits 64) or meets a rotation (`events.jsonl` missing beside
+    `events.jsonl.1`), or jq failing on them. Each read runs
+    `sh -c '[ -e "$1" ] || exit 3; exec cat "$1"'` in the container, so a missing file
+    (exit 3) is told apart from a failed read; a missing phase file refuses and says so.
+    Each read takes its standard input from `/dev/null`. A line identical, byte for byte,
+    to one already taken is a repeat (a rotation repeats lines) and is skipped, so an
+    older copy of `events.jsonl` can never close a newer prompt. Never by `seq`: the
+    image's writer starts `seq` at 1 again when its counter file is empty or unreadable,
+    and reuses one for every later line when the counter write fails.
+  Every refusal names the way out when nobody will approve: stop the gateway container with
+  `/usr/local/sbin/ibgw-compose.sh stop ib-gateway` (one line, also a run-command script).
+  IB Gateway asks again until someone approves (`TWOFA_MAX_PROMPTS` is off by default), so
+  waiting alone may never help. A prompt older than 15 minutes with nothing after it no
+  longer blocks, and the script says so. When the events cannot tell (no boot id or one that
+  is not 16 hex characters, no events file, no event of the current start), the phase
+  decides alone, as before, and the script says so. A container that is not running is
+  re-created. An apply without a gateway change (no flag needed) now runs
+  `docker compose up --detach --remove-orphans --no-deps` with every service but the
+  gateway, listed from the staged configuration before anything is installed (exit 1,
+  nothing changed, when that fails or lists none): a plain `up` started a stopped or
+  missing gateway container, a new login with a second-factor prompt, and reported
+  "not touched". When the gateway is not running the script says so and prints
+  `/usr/local/sbin/ibgw-compose.sh up --detach ib-gateway`; with `--restart-gateway` it also
+  says that the flag does not start it. jq reads the events as a stream but keeps every line
+  it took: about 53 MB for two files at their 10 MiB cap (0.8 s, jq 1.8.1).
+  `fake-docker.sh` runs the read's `sh -c` script against a fake log volume (and
+  keeps `cat` semantics for a plain `cat`), and fakes a failed pull, a failed or hung exec
+  per path (also one that ignores SIGTERM), each container state, a failing `docker ps`, a
+  rotation between two reads and the service list (`config --services`).
+- **Result:** 62 new tests in `azure/tests/apply-config.test.sh` (33 before, 95 now). With
+  the phase at `login` between two prompts the old script applied the restart: the first new
+  test failed with status 0 instead of 4. All tests pass after the change
+  (`azure/tests/run.sh secrets`: 112 checks), and so does the lint group (21 checks:
+  shellcheck, shfmt, line endings). Each of 64 mutants of the guard fails at least one test
+  (a 65th, the repeat check applied across container starts, is equivalent: every line
+  names its start),
+  among them: the rotated generation not read, read first or processed last; every boot
+  counted; a session end or a rejected login not closing a prompt; the earliest prompt
+  deciding instead of the newest; the window 5 s, 60 s or an hour; the pull skipped, its
+  failure ignored, limited to the gateway, without `--policy missing` or of the running
+  configuration; no timeout or no SIGKILL after it; the existence check dropped or exiting 1;
+  a failed boot-id, events or rotated read, a missing current file beside a rotated one, or a
+  jq failure treated as "cannot tell"; a paused, restarting or removing container, or a
+  failing `docker ps`, treated as stopped; the read limit unchecked or allowed to be 0; the
+  way out missing from a refusal or without its command; the read taking standard input (both
+  terminal tests then fail in an ubuntu:26.04 container); the read limit fixed
+  at 10 s or the SIGKILL delay at 20 s; a missing phase file read as an empty phase; the
+  repeat check dropped, not recording what it took, or keyed on `seq` alone, on `seq` and
+  `ts` or on the highest `seq` taken (the earlier rules); `up` with every service, with the
+  gateway, without `--no-deps` or with an empty list; the service list taken after the
+  install or from the running configuration; the not-running notice missing, always
+  printed or without its command; the `--restart-gateway` note missing or always printed;
+  a way-out line with an extra word. Docker behaviour the fake stands in for was checked on
+  Compose v5.8.1 with a throwaway project: the wrapper's exit 3 comes back through
+  `docker compose exec`; exec into a paused or stopped service fails with 1; `docker ps`
+  ORs `status` filters and ANDs `label` filters; `pull --policy missing` skips a present
+  image; with the gateway stopped, `up --detach --remove-orphans --no-deps vector` removes
+  an orphan and re-creates `vector` but leaves the gateway exited (and a removed one
+  absent), while a plain `up --detach --remove-orphans` starts it. The image has `sh` and
+  `cat` (checked in a new container from the soak's image).
+- **What did NOT work / root cause:** the phase is a snapshot. An unanswered prompt times out
+  after about three minutes, and IBC logs in again (phase `login` for a few seconds) and
+  prompts again, so the old check could pass at the wrong second and restart the Gateway
+  under a person who was approving (docs/log-contract.md, "The phase is a snapshot"). A VM
+  of this pack runs no agent, so the script reads the image's events itself. The first
+  version of this change (independent review) had two gaps. An open prompt blocked every
+  restart until the container started again, even one nobody could approve any more
+  (IBKR unreachable on the re-login): hence the 15-minute window and `login_failed_dialog`.
+  And `docker compose up` pulled the new image after the checks, minutes on a slow
+  registry, in which a prompt could start: hence the pull first. The second review found the
+  pull limited to the gateway (a new shipper image was still pulled by `up`, after the
+  checks), no test of which prompt decides or of the window's length, and fail-open paths: a
+  read that failed without timing out, a failed rotated read, a jq failure, a paused or
+  restarting container and a failing `docker ps` all let the restart through, and no
+  refusal said how to get out of a prompt that repeats. A plain `cat` could not tell a
+  missing file from a failed read, which is why the read now checks existence first; and the
+  image's rotation (`mv` to `.1`, then the next line creates the file) leaves a moment with
+  no current file, which must not read as "no events". The third review found that from a
+  terminal (`sudo` in an SSH session) the guard hung for good. `timeout` runs the exec in a
+  background process group, and `docker compose exec` reads standard input even with `-T`,
+  so a read from a terminal stopped the group with SIGTTIN. Unlike GNU `timeout`, the uutils
+  `timeout` of Ubuntu 26.04 is stopped with its child, so the limit never fired (observed
+  with the real Compose under a pseudo-terminal; GNU coreutils 9.4 returns 124). The fix is
+  standard input from `/dev/null`. The same review found the read limit and the SIGKILL delay
+  unpinned by the tests (a hard-coded 10 s and a 20 s delay both passed), a missing phase
+  file untested, and a rotation between the two reads able to replay an older
+  `login_completed` over a newer prompt. The fourth review found that the first repeat
+  check (skip a `seq` not above the highest taken) failed open after the writer's counter
+  reset or reuse (observed with the image's own `log_event`), that the fixture numbered
+  `seq` across container starts (so applying the check before choosing the start passed),
+  and that the way out it now printed led into an older bug: a later apply without a
+  gateway change started the stopped container (`up` starts every service) and said the
+  gateway was not touched. The fifth review found the repeat check still failing open: keyed
+  on `seq` and `ts`, a reused `seq` let a newer line overwrite the `ts` an older copy was
+  matched against, so a rotation could again replay a completed login over a newer prompt
+  (reproduced end to end); the check now compares whole lines. It also found no test that
+  the service list comes from the staged configuration (a mutant reading the running one
+  passed every test).
+- **Next step:** none planned. The 15-minute window assumes the image's fixed 180 s prompt
+  timeout and the default `TWOFA_EXIT_INTERVAL` (60 s); raising either one needs a longer
+  window here.
+
 ### 2026-12-05 — jts.ini's TimeZone follows `TIME_ZONE` on every start
 
 - **What changed:** `render-config.sh` (`render_jts_ini`) still renders jts.ini from the
