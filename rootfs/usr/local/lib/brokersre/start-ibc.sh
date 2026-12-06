@@ -8,12 +8,15 @@
 #
 # IBC's output goes through rotating-append.sh (the size-capped writer of ibc/ibc.log, see
 # LOG_MAX_BYTES and LOG_KEEP) and from there, line by line, into the classifier. The classifier
-# gets TWOFA_MAX_PROMPTS as the operator set it and, apart from it, the prompt cap the entrypoint
-# computed for this start (EFFECTIVE_PROMPT_CAP, empty when unset) as the internal
-# BROKERSRE_FIRST_LOGIN_PROMPT_CAP: the implicit cap of a start after an expired session (review
-# Y3), which the classifier applies only while TWOFA_MAX_PROMPTS sets none and only until the
-# start's first completed login (review F1). Always set here, so a value in the container's
-# environment never reaches the classifier: it is not a setting.
+# gets TWOFA_MAX_PROMPTS as the operator set it and, apart from it, the internal
+# BROKERSRE_FIRST_LOGIN_PROMPT_CAP, which carries the prompt cap the entrypoint computed for this
+# start (EFFECTIVE_PROMPT_CAP from restart_budget_prompt_cap, empty when unset): the operator's
+# cap when TWOFA_MAX_PROMPTS sets one (with TWOFA_MAX_PROMPTS=5 it carries 5, which the
+# classifier ignores, as it keeps the operator's cap), else 3 within 24 h after an expiry with
+# no requested stop since (the implicit cap, review Y3), else 0. The classifier applies it only
+# while TWOFA_MAX_PROMPTS sets no cap and only until the start's first completed login (review
+# F1). Always set here, so a value in the container's environment never reaches the classifier:
+# it is not a setting.
 start_ibc() {
   local -a classify=(env "BROKERSRE_FIRST_LOGIN_PROMPT_CAP=${EFFECTIVE_PROMPT_CAP:-}"
     "${BROKERSRE_LIB:-/usr/local/lib/brokersre}/classify-ibc-log.sh")

@@ -1,12 +1,12 @@
 #!/usr/bin/env bats
 # Unit tests for start-ibc.sh: what the classifier of IBC's output is started with.
 #
-# Review Y3 and F1 (ADR 0020): a start after an expired session runs the classifier with the
-# implicit second-factor prompt cap the entrypoint computed for it (EFFECTIVE_PROMPT_CAP, from the
-# restart budget's record), handed over as the internal BROKERSRE_FIRST_LOGIN_PROMPT_CAP; the
-# classifier applies it until the start's first completed login, and only when TWOFA_MAX_PROMPTS
-# sets no cap. The container's own TWOFA_MAX_PROMPTS reaches the classifier as the operator set
-# it. A copy of the library replaces the classifier with a stand-in that records what it was
+# Review Y3 and F1 (ADR 0020): every start runs the classifier with the second-factor prompt cap
+# the entrypoint computed for it (EFFECTIVE_PROMPT_CAP: the operator's cap when TWOFA_MAX_PROMPTS
+# sets one, else the implicit 3 after an expired session, from the restart budget's record, else
+# 0), handed over as the internal BROKERSRE_FIRST_LOGIN_PROMPT_CAP; the classifier applies it
+# until the start's first completed login, and only when TWOFA_MAX_PROMPTS sets no cap. The
+# container's own TWOFA_MAX_PROMPTS reaches the classifier as the operator set it. A copy of the library replaces the classifier with a stand-in that records what it was
 # given, and IBC's start script with one that prints lines and ends; one test runs the real
 # classifier behind start_ibc.
 

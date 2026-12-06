@@ -477,17 +477,18 @@ class RuleEngine:
 
         The gateway reaches the phase in five ways, each announced by one event: IBKR rejected
         the login in this start (``login_failed_dialog``), the second factor was not approved
-        after the configured number of prompts (``needs_human``), the gateway did not log in
-        at all because IBKR had rejected the same secret files at an earlier start
-        (``login_rejected_latched``, the gateway's rejected-login latch), the gateway's
-        restart budget held the start after too many quick failures (``needs_human`` whose
-        ``data.reason`` is ``restart_budget_exhausted``, ADR 0019; a crash loop, a watchdog
-        that keeps tripping or a failing preflight, never a second factor), or its cap on
-        re-logins after an expired session held it (``needs_human`` whose ``data.reason`` is
-        ``relogin_budget_exhausted``, ADR 0020; IBKR expired the session again within 24 h).
-        The newest of the three events names the cause; on a tie the order below decides, so
-        the result is the same on every evaluation. Without any of them the detail is the bare
-        phase.
+        within the prompt cap in force (``needs_human``; the cap is ``TWOFA_MAX_PROMPTS``, or the
+        implicit 3 that holds the first login of a start within 24 h after an expired session
+        with no requested stop since, ADR 0020), the gateway did not log in at all because IBKR
+        had rejected the same secret files at an earlier start (``login_rejected_latched``, the
+        gateway's rejected-login latch), the gateway's restart budget held the start after too
+        many quick failures (``needs_human`` whose ``data.reason`` is
+        ``restart_budget_exhausted``, ADR 0019; a crash loop, a watchdog that keeps tripping or a
+        failing preflight, never a second factor), or its cap on re-logins after an expired
+        session held it (``needs_human`` whose ``data.reason`` is ``relogin_budget_exhausted``,
+        ADR 0020; IBKR expired the session again within 24 h). The newest of the three events
+        names the cause; on a tie the order below decides, so the result is the same on every
+        evaluation. Without any of them the detail is the bare phase.
         """
         if not known:
             return _UNKNOWN

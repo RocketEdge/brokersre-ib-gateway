@@ -52,10 +52,13 @@
 #     TWOFA_MAX_PROMPTS sets no cap, BROKERSRE_FIRST_LOGIN_PROMPT_CAP (one to nine digits, no
 #     leading zero; anything else is none) is the cap until the first `login_completed` of this
 #     classifier, and from then on there is none. It is internal, not a setting: start_ibc always
-#     sets it, from the cap the entrypoint computed for this start (restart_budget_prompt_cap: 3
-#     within 24 h after an expiry, else 0). Why only the first login: that one re-login was not
-#     asked for by a person, so nobody may be there to answer; the weekly prompts after it are
-#     the ones the operator chose to leave uncapped with TWOFA_MAX_PROMPTS=0.
+#     sets it to the cap the entrypoint computed for this start (EFFECTIVE_PROMPT_CAP from
+#     restart_budget_prompt_cap): the operator's cap when TWOFA_MAX_PROMPTS sets one (with
+#     TWOFA_MAX_PROMPTS=5 it carries 5, which this classifier ignores, as it keeps the operator's
+#     cap), else 3 within 24 h after an expiry with no requested stop since, else 0. Why only the
+#     first login: that one re-login was not asked for by a person, so nobody may be there to
+#     answer; the weekly prompts after it are the ones the operator chose to leave uncapped with
+#     TWOFA_MAX_PROMPTS=0.
 #   - the classifier never moves the phase out of stopping, stopped or exited (write_phase):
 #     the event is still emitted, the phase stays with the entrypoint.
 #   - rejected-login latch (login-latch.sh): IBKR's rejection (`login_failed_dialog`) is
