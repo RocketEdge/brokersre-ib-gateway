@@ -17,28 +17,33 @@
 #                scripts, docker compose up (only changed services are re-created).
 # Gateway   A re-created gateway container means a restarted IB Gateway: a new IBKR login
 #           with second-factor approval. The script therefore SAYS SO and stops (exit 3)
-#           unless --restart-gateway is given. With the flag it first pulls the new gateway
-#           image (so that docker compose up only re-creates, seconds after the checks), then
-#           refuses (exit 4) while a human may be approving a second factor:
+#           unless --restart-gateway is given. With the flag it first pulls every image of the
+#           new configuration that the VM does not have yet (so that docker compose up pulls
+#           nothing and only re-creates, seconds after the checks), then refuses (exit 4) while
+#           a human may be approving a second factor:
 #             - the gateway's phase is 2fa-pending;
-#             - or its events show a prompt younger than 15 minutes with no completed login,
-#               rejected login or session end after it (outstanding_prompt: between two
-#               prompts of an unanswered second factor the phase reads `login`);
-#             - or the gateway container is running and its phase cannot be read (an exec
-#               that fails or exceeds IBGW_READ_TIMEOUT_S), or a read of its events exceeds
-#               that limit: stop it first to go ahead.
-#           When the events cannot tell (no event of this container start, no readable boot
-#           id), the phase decides alone and the script says so. A container that is not
-#           running shows no prompt, so it is re-created.
+#             - or its events show that the newest prompt is younger than 15 minutes and has no
+#               completed login, rejected login or session end after it (outstanding_prompt:
+#               between two prompts of an unanswered second factor the phase reads `login`);
+#             - or the gateway container is not known to be stopped (running, paused,
+#               restarting, being removed, or docker ps failed) and its phase or events cannot
+#               be read: a read that fails, exceeds IBGW_READ_TIMEOUT_S or meets a rotation, or
+#               jq failing on them.
+#           Each refusal names the way out when nobody will approve: stop the gateway container.
+#           When the events cannot tell (no event of this container start, no events file, no
+#           boot id or one that is not 16 hex characters), the phase decides alone and the
+#           script says so. A container that is not running (stopped, or never started) shows
+#           no prompt, so it is re-created.
 #           A change that only concerns the shipper is applied without the flag.
 # --initial First boot (install.sh): render and check out only; the stack unit starts it.
 # Env       IBGW_ROOT (default /opt/ibgateway), IBGW_USERDATA_URL (sovereign clouds, tests),
-#           IBGW_READ_TIMEOUT_S (default 30: the limit of each read inside the gateway).
+#           IBGW_READ_TIMEOUT_S (default 30, a whole number from 1: the limit of each read
+#           inside the gateway).
 # Exit      0 applied or nothing to apply; 2 invalid userData; 3 the gateway would restart and
 #           --restart-gateway was not given; 4 refused, a second factor may be outstanding;
-#           5 the userData, the commit or the new gateway image could not be fetched. The
-#           decisive lines are printed last, because az vm run-command keeps only the end of
-#           the output.
+#           5 the userData, the commit or an image of the userData could not be fetched;
+#           64 an unknown argument or an invalid IBGW_READ_TIMEOUT_S. The decisive lines are
+#           printed last, because az vm run-command keeps only the end of the output.
 set -euo pipefail
 umask 022
 
@@ -69,6 +74,11 @@ for argument in "$@"; do
       ;;
   esac
 done
+# A whole number of seconds from 1: `timeout 0` would never time out.
+if [[ ! "${read_timeout_s}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "apply-config: IBGW_READ_TIMEOUT_S must be a whole number of seconds from 1; nothing was changed" >&2
+  exit 64
+fi
 
 say() { printf 'apply-config: %s\n' "$1"; }
 
@@ -91,71 +101,89 @@ compose_at() {
 }
 
 # read_gateway <path under /var/log/ibgateway>: print a file of the running gateway's log
-# volume. Fails when the container cannot be reached or the file does not exist (the status of
-# cat or docker), or when the read takes longer than IBGW_READ_TIMEOUT_S (124, or 137 when the
-# exec also ignored SIGTERM for 5 s and was killed: read_timed_out). The limit keeps a hung exec
-# from holding the script until az vm run-command gives up.
+# volume. Status: 0 printed; 3 the file does not exist (the shell in the container checks
+# first, so a missing file is told apart from a failed read; docker's own failures are 1 and
+# 125 to 127); 124, or 137 when the exec also ignored SIGTERM for 5 s and was killed, the read
+# took longer than IBGW_READ_TIMEOUT_S; anything else the read failed (the container cannot be
+# reached, the file vanished between the check and cat). The limit keeps a hung exec from
+# holding the script until az vm run-command gives up.
 read_gateway() {
   compose_command "${root}"
+  # shellcheck disable=SC2016 # $1 belongs to the shell in the container
   timeout --kill-after=5 "${read_timeout_s}" "${compose_cmd[@]}" exec -T ib-gateway \
-    cat "/var/log/ibgateway/$1" 2>/dev/null
+    sh -c '[ -e "$1" ] || exit 3; exec cat "$1"' sh "/var/log/ibgateway/$1" 2>/dev/null
 }
 
-# read_timed_out <status of read_gateway>: succeeds when that status means the read timed out.
-read_timed_out() { [[ "$1" -eq 124 || "$1" -eq 137 ]]; }
-
-# gateway_running: succeeds when the gateway container of the running configuration is running.
-gateway_running() {
-  [[ -n "$(docker ps --quiet --filter label=com.docker.compose.project=ibgw \
-    --filter label=com.docker.compose.service=ib-gateway --filter status=running)" ]]
+# gateway_active: fails only when docker reports no gateway container of the running
+# configuration that is running, paused, restarting or being removed. A paused container keeps
+# the prompt it showed and a restarting one comes back with a new login, and docker compose exec
+# fails on both, so they count as running; so does a docker ps that fails. Created, exited and
+# dead containers run no process that could show a prompt.
+gateway_active() {
+  local ids
+  ids="$(docker ps --all --quiet --filter label=com.docker.compose.project=ibgw \
+    --filter label=com.docker.compose.service=ib-gateway --filter status=running \
+    --filter status=paused --filter status=restarting --filter status=removing)" || return 0
+  [[ -n "${ids}" ]]
 }
 
 # outstanding_prompt: prints exactly one word.
-#   yes      the running gateway's events show an open second-factor prompt;
-#   stale    they show one, but it is older than prompt_fresh_s (abandoned, see above);
-#   no       they show none;
-#   timeout  a read of the running gateway exceeded IBGW_READ_TIMEOUT_S: it may hold a prompt;
-#   unknown  they cannot tell: no state/boot_id or events/events.jsonl (an image older than
-#            log contract v2), or no event of the current container start.
+#   yes         the running gateway's events show an open second-factor prompt;
+#   stale       they show one, but it is older than prompt_fresh_s (abandoned, see above);
+#   no          they show none;
+#   unknown     they cannot tell: no state/boot_id, or neither events file (an image older
+#               than log contract v2), a boot id that is not 16 hex characters, or no event of
+#               the current container start;
+#   unreadable  a read failed or took longer than IBGW_READ_TIMEOUT_S, events.jsonl was missing
+#               while events.jsonl.1 exists, a copy could not be written to staging, or jq
+#               failed: a prompt may be open.
 # The rule is that of azure/kql/alert-human-needed.kql (events of docs/log-contract.md), plus
-# login_failed_dialog: within the current container start (boot_id), a prompt (twofa_initiated,
-# twofa_dialog) that came after the newest login_completed, shutdown_requested, ibc_exited and
-# login_failed_dialog (IBKR rejected the login and IBC does not retry, so no approval follows).
+# login_failed_dialog: within the current container start (boot_id), the newest prompt
+# (twofa_initiated, twofa_dialog) with no login_completed, shutdown_requested, ibc_exited or
+# login_failed_dialog after it (IBKR rejected the login and IBC does not retry, so no approval
+# follows).
 # Why the events and not only the phase: an unanswered prompt times out after about three
 # minutes, the phase reads `login` for a few seconds and then `2fa-pending` again with a new
 # prompt, so a phase read at the wrong second misses an approval in progress. That repetition
 # also keeps an open prompt in the newest generations, and its newest `ts` fresh.
-# The current file is read before events.jsonl.1: a rotation between the two reads then
-# repeats lines instead of losing them. A prompt whose `ts` cannot be read counts as fresh.
-# Lines that are not JSON objects (a partial last line) are skipped; jq reads the files as a
-# stream, so a file at its size cap (10 MiB) costs no more memory.
+# Rotation: the image moves events.jsonl to events.jsonl.1 under its own lock and the next line
+# creates events.jsonl again (log.sh, log_event_persist). This reader takes no lock (holding it
+# would block the writers), so it reads events.jsonl first: a rotation between the two reads
+# then repeats lines instead of losing them; and events.jsonl missing beside an events.jsonl.1
+# is that moment of a rotation, not "no events". A prompt whose `ts` cannot be read counts as
+# fresh. Lines that are not JSON objects (a partial last line) are skipped; jq reads the files as
+# a stream, so a file at its size cap (10 MiB) costs no more memory.
 outstanding_prompt() {
-  local boot verdict status=0
-  boot="$(read_gateway state/boot_id)" || status=$?
-  if read_timed_out "${status}"; then
-    echo timeout
-    return 0
-  fi
-  if [[ ${status} -ne 0 || ! "${boot}" =~ ^[0-9a-f]{16}$ ]]; then
+  local boot verdict boot_status=0 current_status=0 rotated_status=0
+  boot="$(read_gateway state/boot_id)" || boot_status=$?
+  if [[ ${boot_status} -eq 3 ]]; then
     echo unknown
     return 0
   fi
-  read_gateway events/events.jsonl >"${staging}/events.current" || status=$?
-  if read_timed_out "${status}"; then
-    echo timeout
+  if [[ ${boot_status} -ne 0 ]]; then
+    echo unreadable
     return 0
   fi
-  if [[ ${status} -ne 0 ]]; then
+  if [[ ! "${boot}" =~ ^[0-9a-f]{16}$ ]]; then
     echo unknown
     return 0
   fi
-  # events.jsonl.1 is absent until the first rotation: only a read that timed out counts.
-  read_gateway events/events.jsonl.1 >"${staging}/events.rotated" || status=$?
-  if read_timed_out "${status}"; then
-    echo timeout
+  read_gateway events/events.jsonl >"${staging}/events.current" || current_status=$?
+  if [[ ${current_status} -ne 0 && ${current_status} -ne 3 ]]; then
+    echo unreadable
     return 0
   fi
-  verdict="$(jq --null-input --raw-input --raw-output --arg boot "${boot}" --argjson fresh "${prompt_fresh_s}" '
+  # events.jsonl.1 is absent until the first rotation (status 3).
+  read_gateway events/events.jsonl.1 >"${staging}/events.rotated" || rotated_status=$?
+  if [[ ${rotated_status} -ne 0 && ${rotated_status} -ne 3 ]]; then
+    echo unreadable
+    return 0
+  fi
+  if [[ ${current_status} -eq 3 ]]; then
+    if [[ ${rotated_status} -eq 3 ]]; then echo unknown; else echo unreadable; fi
+    return 0
+  fi
+  if ! verdict="$(jq --null-input --raw-input --raw-output --arg boot "${boot}" --argjson fresh "${prompt_fresh_s}" '
     reduce (inputs | (try fromjson catch null) | objects | select(.boot_id == $boot)) as $line
       ({seen: false, open: false, at: null};
         .seen = true
@@ -166,21 +194,35 @@ outstanding_prompt() {
         ((.at | tostring | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch null) as $epoch
           | if $epoch == null or now - $epoch < $fresh then "yes" else "stale" end)
       elif .seen then "no"
-      else "unknown" end' "${staging}/events.rotated" "${staging}/events.current" 2>/dev/null)" || verdict=unknown
+      else "unknown" end' "${staging}/events.rotated" "${staging}/events.current" 2>/dev/null)"; then
+    echo unreadable
+    return 0
+  fi
   case "${verdict}" in
-    yes | stale | no) echo "${verdict}" ;;
-    *) echo unknown ;;
+    yes | stale | no | unknown) echo "${verdict}" ;;
+    *) echo unreadable ;;
   esac
 }
 
-# refuse_unreadable <what could not be read>: the refusal (exit 4) for a running gateway that
-# did not answer: an exec that hangs may be one stuck behind a busy gateway mid-login.
+# The way out of a prompt nobody will answer, for every refusal (exit 4): IBC asks again until
+# someone approves (TWOFA_MAX_PROMPTS, off by default, caps it), so "run this again later" alone
+# could wait forever. A stopped container stays stopped (restart: unless-stopped) and is then
+# re-created by this script.
+say_way_out() {
+  say "If nobody will approve it, stop the gateway container (docker stop on the ibgw"
+  say "ib-gateway container), then run this again."
+}
+
+# refuse_unreadable <what could not be read>: the refusal (exit 4) for a gateway container that
+# is not known to be stopped and did not answer: an exec that hangs may be one stuck behind a
+# busy gateway mid-login, and a paused container may hold a prompt.
 refuse_unreadable() {
   rm -rf "${staging}"
-  say "NOT applied. The gateway container is running, but $1 could not be read within"
-  say "${read_timeout_s} s, so a second-factor approval may be in progress. Nothing was changed."
-  say "Run this again; if it keeps failing and nobody is approving, stop the gateway container"
-  say "first (docker stop on the ibgw ib-gateway container), then run this again."
+  say "NOT applied. The gateway container is not known to be stopped, but"
+  say "$1 could not be read: the read failed, took longer than ${read_timeout_s} s or met a"
+  say "rotation, so a second-factor approval may be in progress. Nothing was changed."
+  say "Run this again."
+  say_way_out
   exit 4
 }
 
@@ -324,26 +366,30 @@ if [[ "${gateway_restarts}" == yes ]]; then
     say "When a human is ready to approve, run: /usr/local/sbin/apply-config.sh --restart-gateway"
     exit 3
   fi
-  # Pull before the checks: a new digest is not on the VM yet, and docker compose up would pull
-  # it after them, leaving the old gateway minutes in which a prompt could start.
-  if ! pull_output="$(compose_at "${staging}" pull --quiet ib-gateway 2>&1)"; then
+  # Pull before the checks, every image of the new configuration that the VM does not have yet
+  # (--policy missing; a present digest is skipped without asking the registry): docker compose
+  # up then pulls nothing and only re-creates, seconds after the checks. A pull after them would
+  # leave the old gateway running for minutes in which a prompt could start.
+  if ! pull_output="$(compose_at "${staging}" pull --quiet --policy missing 2>&1)"; then
     printf '%s\n' "${pull_output}" | tail -n 5
     rm -rf "${staging}"
-    say "the gateway image of the userData could not be pulled (see the lines above); nothing"
-    say "was changed"
+    say "the images of the userData could not be pulled (see the lines above); nothing was"
+    say "changed"
     exit 5
   fi
   gateway_readable=yes
   if ! phase="$(read_gateway state/phase)"; then
-    if gateway_running; then refuse_unreadable "its phase"; fi
+    if gateway_active; then refuse_unreadable "its phase"; fi
     phase=""
     gateway_readable=no
-    say "the gateway container is not running: no second-factor prompt can be open"
+    say "the gateway container is not running (stopped, or never started): no second-factor"
+    say "prompt can be open"
   fi
   if [[ "${phase}" == 2fa-pending ]]; then
     rm -rf "${staging}"
     say "NOT applied. The gateway's phase is 2fa-pending: a second-factor approval is in"
     say "progress. Nothing was changed; run this again after the login completed."
+    say_way_out
     exit 4
   fi
   if [[ "${gateway_readable}" == yes ]]; then
@@ -355,18 +401,20 @@ if [[ "${gateway_restarts}" == yes ]]; then
         say "of the last $((prompt_fresh_s / 60)) minutes with no completed login after it (between two"
         say "prompts the phase is not 2fa-pending). Nothing was changed; run this again after the"
         say "login completed, or once no prompt has been shown for $((prompt_fresh_s / 60)) minutes."
+        say_way_out
         exit 4
         ;;
-      timeout) refuse_unreadable "its events" ;;
+      unreadable) refuse_unreadable "its events" ;;
       stale)
         say "the newest second-factor prompt is older than $((prompt_fresh_s / 60)) minutes and nothing"
         say "followed it: nobody can still approve it"
         ;;
       no) ;;
-      *)
+      unknown)
         say "the gateway's events could not tell whether a second-factor prompt is open:"
         say "the phase alone decided (it is not 2fa-pending)"
         ;;
+      *) refuse_unreadable "its events" ;;
     esac
   fi
 fi

@@ -221,22 +221,31 @@ that concerns only the shipper. A change that would re-create the gateway contai
 gateway image, a gateway setting) is **not** applied: the script says that IB Gateway would
 restart and need a new login with second-factor approval, changes nothing and exits with
 code 3. Run it again with `--restart-gateway` when a human is ready to approve. It first
-pulls the new gateway image (code 5 and nothing changed when that fails), so that the
-container is re-created seconds after the checks. Then it refuses (code 4) while a
-second-factor approval may be outstanding:
+pulls every image of the new configuration that the VM does not have yet (code 5 and nothing
+changed when that fails), so that `docker compose up` pulls nothing and re-creates the
+container seconds after the checks. Then it refuses (code 4) while a second-factor approval
+may be outstanding:
 
 - the gateway's phase is `2fa-pending`;
-- or its events show a prompt of the last 15 minutes in the current container start, with no
-  completed login, rejected login or end of the session after it (an unanswered prompt is
-  asked again about every three minutes, and between two prompts the phase reads `login`);
-- or the container is running but does not answer: its phase cannot be read, or a read takes
-  longer than 30 s (`IBGW_READ_TIMEOUT_S`). If nobody is approving, stop the gateway
-  container and run the script again.
+- or its events show that the newest prompt of the current container start is younger than
+  15 minutes, with no completed login, rejected login or end of the session after it (an
+  unanswered prompt is asked again about every three minutes, and between two prompts the
+  phase reads `login`);
+- or the container is not known to be stopped (running, paused, restarting, being removed, or
+  `docker ps` failed) and its phase or events cannot be read: a read fails, takes longer than
+  30 s (`IBGW_READ_TIMEOUT_S`, a whole number of seconds from 1; anything else is refused
+  with code 64) or meets the image rotating its events file, or jq fails on them.
+
+Every refusal names the way out when nobody will approve: stop the gateway container
+(`docker stop` on the `ibgw` `ib-gateway` container) and run the script again. Waiting does
+not always help: IB Gateway asks again until someone approves, unless `TWOFA_MAX_PROMPTS`
+caps the prompts (off by default, [env-vars](../docs/env-vars.md)). A stopped container stays
+stopped (`restart: unless-stopped`) until the script re-creates it.
 
 A prompt older than 15 minutes with nothing after it no longer blocks (nobody can approve
-it), and the script says so. When the events cannot tell (an image without them, or no event
-of the current container start) the phase decides alone, and the script says so too. A
-container that is not running is re-created.
+it), and the script says so. When the events cannot tell (an image without them, no boot id,
+or no event of the current container start) the phase decides alone, and the script says so
+too. A container that is not running (stopped, or never started) is re-created.
 
 **What restarts the gateway.** Nothing does on its own: patches never reboot
 (`patchRebootSetting`), the Docker packages are excluded from the patch window, the Docker

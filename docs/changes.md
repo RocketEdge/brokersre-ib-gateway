@@ -7,34 +7,55 @@ Next step.
 
 ### 2026-12-06 — `apply-config.sh --restart-gateway` reads an open second-factor prompt from the events
 
-- **What changed:** `azure/vm/apply-config.sh --restart-gateway` now pulls the new gateway
-  image first (exit 5, nothing changed, when that fails), so `docker compose up` only
-  re-creates the container seconds after the checks. It still refuses (exit 4) while the
-  phase is `2fa-pending`, and now also in two more cases:
-  - the gateway's events show an open prompt (`outstanding_prompt`): a `twofa_initiated` or
-    `twofa_dialog` of the current container start (`state/boot_id`) that is younger than
-    15 minutes and has no `login_completed`, `login_failed_dialog`, `shutdown_requested` or
-    `ibc_exited` after it. That is the rule of `azure/kql/alert-human-needed.kql`, plus
-    `login_failed_dialog` (IBC does not retry a rejected login). The script reads
-    `events/events.jsonl` first, then `events/events.jsonl.1`, and processes them oldest
-    first: a rotation between the two reads then repeats lines instead of losing them;
-  - the container is running but does not answer: its phase cannot be read, or any read
-    inside it exceeds `IBGW_READ_TIMEOUT_S` (default 30 s, then SIGKILL 5 s later).
-  A prompt older than 15 minutes with nothing after it no longer blocks, and the script says
-  so. When the events cannot tell (no valid boot id or events file, no event of the current
-  start), the phase decides alone, as before, and the script says so. A container that is
-  not running is re-created. jq reads the events as a stream, so a file at its size cap costs
-  no more memory. `fake-docker.sh` serves `cat` on a fake log volume and fakes a failed pull,
-  a failed exec, a hung exec (also one that ignores SIGTERM) and a stopped container.
-- **Result:** 23 new tests in `azure/tests/apply-config.test.sh`. With the phase at `login`
-  between two prompts the old script applied the restart: the first new test failed with
-  status 0 instead of 4. All tests pass after the change (`azure/tests/run.sh secrets`), and
-  so does the lint group (shellcheck, shfmt, line endings). Each of 22 mutants of the guard
-  fails at least one test, among them: the rotated generation not read or read last, every
-  boot counted, a session end or a rejected login not closing a prompt, the 15-minute window
-  ignored or applied to every prompt, the pull skipped or its failure ignored, no timeout or
-  no SIGKILL after it, a timed-out events read treated as "cannot tell", a running container
-  that does not answer restarted anyway.
+- **What changed:** `azure/vm/apply-config.sh --restart-gateway` now first pulls every image
+  of the new configuration that the VM does not have yet (`pull --policy missing`; exit 5,
+  nothing changed, when that fails), so `docker compose up` pulls nothing and re-creates the
+  container seconds after the checks. It still refuses (exit 4) while the phase is
+  `2fa-pending`, and now also in two more cases:
+  - the gateway's events show an open prompt (`outstanding_prompt`): the newest
+    `twofa_initiated` or `twofa_dialog` of the current container start (`state/boot_id`) is
+    younger than 15 minutes and has no `login_completed`, `login_failed_dialog`,
+    `shutdown_requested` or `ibc_exited` after it. That is the rule of
+    `azure/kql/alert-human-needed.kql`, plus `login_failed_dialog` (IBC does not retry a
+    rejected login). The script reads `events/events.jsonl` first, then
+    `events/events.jsonl.1`, and processes them oldest first: a rotation between the two
+    reads then repeats lines instead of losing them;
+  - the container is not known to be stopped (running, paused, restarting, being removed,
+    or `docker ps` failed) and its phase or events cannot be read: a read that fails, exceeds
+    `IBGW_READ_TIMEOUT_S` (default 30 s, then SIGKILL 5 s later; a value that is not a whole
+    number from 1 exits 64) or meets a rotation (`events.jsonl` missing beside
+    `events.jsonl.1`), or jq failing on them. Each read runs
+    `sh -c '[ -e "$1" ] || exit 3; exec cat "$1"'` in the container, so a missing file
+    (exit 3) is told apart from a failed read.
+  Every refusal names the way out when nobody will approve: stop the gateway container.
+  IB Gateway asks again until someone approves (`TWOFA_MAX_PROMPTS` is off by default), so
+  waiting alone may never help. A prompt older than 15 minutes with nothing after it no
+  longer blocks, and the script says so. When the events cannot tell (no boot id or one that
+  is not 16 hex characters, no events file, no event of the current start), the phase
+  decides alone, as before, and the script says so. A container that is not running is
+  re-created. jq reads the events as a stream, so a file at its size cap costs no more
+  memory. `fake-docker.sh` runs the read's `sh -c` script against a fake log volume (and
+  keeps `cat` semantics for a plain `cat`), and fakes a failed pull, a failed or hung exec
+  per path (also one that ignores SIGTERM), each container state, a failing `docker ps` and
+  a rotation between two reads.
+- **Result:** 45 new tests in `azure/tests/apply-config.test.sh` (33 before, 78 now). With
+  the phase at `login` between two prompts the old script applied the restart: the first new
+  test failed with status 0 instead of 4. All tests pass after the change
+  (`azure/tests/run.sh secrets`: 98 checks), and so does the lint group (21 checks:
+  shellcheck, shfmt, line endings). Each of 42 mutants of the guard fails at least one test,
+  among them: the rotated generation not read, read first or processed last; every boot
+  counted; a session end or a rejected login not closing a prompt; the earliest prompt
+  deciding instead of the newest; the window 5 s, 60 s or an hour; the pull skipped, its
+  failure ignored, limited to the gateway, without `--policy missing` or of the running
+  configuration; no timeout or no SIGKILL after it; the existence check dropped or exiting 1;
+  a failed boot-id, events or rotated read, a missing current file beside a rotated one, or a
+  jq failure treated as "cannot tell"; a paused, restarting or removing container, or a
+  failing `docker ps`, treated as stopped; the read limit unchecked or allowed to be 0; the
+  way out missing from a refusal. Docker behaviour the fake stands in for was checked on
+  Compose v5.8.1 with a throwaway project: the wrapper's exit 3 comes back through
+  `docker compose exec`; exec into a paused or stopped service fails with 1; `docker ps`
+  ORs `status` filters and ANDs `label` filters; `pull --policy missing` skips a present
+  image. The image has `sh` and `cat` (checked in a new container from the soak's image).
 - **What did NOT work / root cause:** the phase is a snapshot. An unanswered prompt times out
   after about three minutes, and IBC logs in again (phase `login` for a few seconds) and
   prompts again, so the old check could pass at the wrong second and restart the Gateway
@@ -44,7 +65,15 @@ Next step.
   restart until the container started again, even one nobody could approve any more
   (IBKR unreachable on the re-login): hence the 15-minute window and `login_failed_dialog`.
   And `docker compose up` pulled the new image after the checks, minutes on a slow
-  registry, in which a prompt could start: hence the pull first.
+  registry, in which a prompt could start: hence the pull first. The second review found the
+  pull limited to the gateway (a new shipper image was still pulled by `up`, after the
+  checks), no test of which prompt decides or of the window's length, and fail-open paths: a
+  read that failed without timing out, a failed rotated read, a jq failure, a paused or
+  restarting container and a failing `docker ps` all let the restart through, and no
+  refusal said how to get out of a prompt that repeats. A plain `cat` could not tell a
+  missing file from a failed read, which is why the read now checks existence first; and the
+  image's rotation (`mv` to `.1`, then the next line creates the file) leaves a moment with
+  no current file, which must not read as "no events".
 - **Next step:** none planned. The 15-minute window assumes the image's fixed 180 s prompt
   timeout and the default `TWOFA_EXIT_INTERVAL` (60 s); raising either one needs a longer
   window here.

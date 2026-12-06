@@ -4,23 +4,30 @@
 # FAKE_DOCKER_LOG so the test can see whether (and how) the stack was touched.
 #
 #   docker ps ...                          prints a container id when FAKE_GATEWAY_EXISTS=1; with
-#                                          --filter status=running when FAKE_GATEWAY_RUNNING=1
-#                                          (default: FAKE_GATEWAY_EXISTS)
+#                                          --filter status=... only when one of those states is
+#                                          FAKE_GATEWAY_STATUS (default running), and then it
+#                                          fails instead when FAKE_PS_FAILS=1
 #   docker compose ... pull                fails when FAKE_PULL_FAILS=1
-#   docker compose ... exec                becomes `sleep 60` when FAKE_EXEC_HANGS is 1 or the
-#                                          last argument (a path), ignoring SIGTERM as well when
-#                                          FAKE_EXEC_IGNORES_TERM=1; fails, as for a container
-#                                          that is not running, when FAKE_EXEC_FAILS=1
 #   docker compose ... config --hash S     prints "S <hash>"; the hash covers what reaches the
 #                                          gateway service: its image line of the VM overlay,
 #                                          the gateway's variables of the env file and the
 #                                          reference compose file of the pack next to them
-#   docker compose ... exec ... cat P...   behaves like cat on the gateway's log volume: the
-#                                          phase file prints FAKE_PHASE (default logged-in);
-#                                          any other /var/log/ibgateway/<x> is read from
-#                                          FAKE_VOLUME/<x>. Every file that exists is printed,
-#                                          in the order given; a missing one makes the command
-#                                          fail (status 1) at the end, as cat does
+#   docker compose ... exec -T S CMD...    runs CMD against the gateway's log volume: the
+#                                          phase file holds FAKE_PHASE (default logged-in), any
+#                                          other /var/log/ibgateway/<x> is FAKE_VOLUME/<x>. CMD
+#                                          is `sh -c SCRIPT NAME PATH` (SCRIPT runs here, in sh,
+#                                          so its own status comes back) or `cat PATH...` (every
+#                                          file that exists is printed in order; a missing one
+#                                          makes it fail with status 1 at the end, as cat does).
+#                                          Before that it becomes `sleep 60` when
+#                                          FAKE_EXEC_HANGS is 1 or the last argument (ignoring
+#                                          SIGTERM as well when FAKE_EXEC_IGNORES_TERM=1), and
+#                                          fails with status 1 (a docker error) when
+#                                          FAKE_EXEC_FAILS is 1 or the last argument, or when
+#                                          FAKE_GATEWAY_STATUS is not running. With
+#                                          FAKE_ROTATE_AFTER_FIRST_READ=1 the first read under
+#                                          events/ is followed by a rotation: events.jsonl
+#                                          becomes events.jsonl.1, and events.jsonl is empty
 #   docker compose ... up / down           succeeds
 set -euo pipefail
 
@@ -28,9 +35,15 @@ printf '%s\n' "$*" >>"${FAKE_DOCKER_LOG:?}"
 
 case "${1:-}" in
   ps)
-    # With --filter status=running: FAKE_GATEWAY_RUNNING (default: FAKE_GATEWAY_EXISTS).
-    if [[ "$*" == *status=running* ]]; then
-      if [[ "${FAKE_GATEWAY_RUNNING:-${FAKE_GATEWAY_EXISTS:-0}}" == 1 ]]; then echo 0123456789ab; fi
+    if [[ "$*" == *status=* ]]; then
+      if [[ "${FAKE_PS_FAILS:-0}" == 1 ]]; then
+        echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2
+        exit 1
+      fi
+      # The status filters of one call are OR'd, as docker does.
+      if [[ "${FAKE_GATEWAY_EXISTS:-0}" == 1 && " $* " == *" status=${FAKE_GATEWAY_STATUS:-running} "* ]]; then
+        echo 0123456789ab
+      fi
     elif [[ "${FAKE_GATEWAY_EXISTS:-0}" == 1 ]]; then
       echo 0123456789ab
     fi
@@ -75,32 +88,58 @@ case "${1:-}" in
         fi
         ;;
       exec)
-        if [[ "${FAKE_EXEC_HANGS:-0}" == 1 || "${*: -1}" == "${FAKE_EXEC_HANGS:-}" ]]; then
+        last="${*: -1}"
+        if [[ "${FAKE_EXEC_HANGS:-0}" == 1 || "${last}" == "${FAKE_EXEC_HANGS:-}" ]]; then
           # exec: the process that timeout signals is the sleep itself (an ignored signal stays
           # ignored across exec), as the docker CLI would be.
           if [[ "${FAKE_EXEC_IGNORES_TERM:-0}" == 1 ]]; then trap '' TERM; fi
           exec sleep 60
         fi
-        if [[ "${FAKE_EXEC_FAILS:-0}" == 1 ]]; then
+        if [[ "${FAKE_EXEC_FAILS:-0}" == 1 || "${last}" == "${FAKE_EXEC_FAILS:-}" ]]; then
+          echo "Error response from daemon: exec failed" >&2
+          exit 1
+        fi
+        if [[ "${FAKE_GATEWAY_STATUS:-running}" != running ]]; then
           echo "service \"ib-gateway\" is not running" >&2
           exit 1
         fi
-        missing=0
-        for path in "$@"; do
-          case "${path}" in
-            /var/log/ibgateway/state/phase) printf '%s\n' "${FAKE_PHASE:-logged-in}" ;;
-            /var/log/ibgateway/*)
-              if [[ -n "${FAKE_VOLUME:-}" && -f "${FAKE_VOLUME}/${path#/var/log/ibgateway/}" ]]; then
-                cat "${FAKE_VOLUME}/${path#/var/log/ibgateway/}"
-              else
-                echo "cat: ${path}: No such file or directory" >&2
-                missing=1
-              fi
-              ;;
-            *) ;;
+        phase_file="$(mktemp)"
+        printf '%s\n' "${FAKE_PHASE:-logged-in}" >"${phase_file}"
+        # volume_path <path in the container>: the file that stands for it here.
+        volume_path() {
+          case "$1" in
+            /var/log/ibgateway/state/phase) printf '%s' "${phase_file}" ;;
+            /var/log/ibgateway/*) printf '%s' "${FAKE_VOLUME:-/nonexistent}/${1#/var/log/ibgateway/}" ;;
+            *) printf '%s' "$1" ;;
           esac
-        done
-        exit "${missing}"
+        }
+        shift 2 # -T and the service name
+        result=0
+        if [[ "${1:-}" == sh && "${2:-}" == -c && $# -eq 5 ]]; then
+          sh -c "$3" "$4" "$(volume_path "$5")" || result=$?
+        elif [[ "${1:-}" == cat ]]; then
+          shift
+          for path in "$@"; do
+            target="$(volume_path "${path}")"
+            if [[ -f "${target}" ]]; then
+              cat "${target}"
+            else
+              echo "cat: ${path}: No such file or directory" >&2
+              result=1
+            fi
+          done
+        else
+          echo "fake-docker: unexpected exec command: $*" >&2
+          result=126
+        fi
+        if [[ "${FAKE_ROTATE_AFTER_FIRST_READ:-0}" == 1 && "${last}" == /var/log/ibgateway/events/* &&
+          ! -e "${FAKE_VOLUME}/.rotated" ]]; then
+          mv -f "${FAKE_VOLUME}/events/events.jsonl" "${FAKE_VOLUME}/events/events.jsonl.1"
+          : >"${FAKE_VOLUME}/events/events.jsonl"
+          : >"${FAKE_VOLUME}/.rotated"
+        fi
+        rm -f "${phase_file}"
+        exit "${result}"
         ;;
       *) ;;
     esac

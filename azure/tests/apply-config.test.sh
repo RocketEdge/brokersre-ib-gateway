@@ -38,6 +38,7 @@ commit_two=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 commit_three=cccccccccccccccccccccccccccccccccccccccc
 gateway_one="ghcr.io/rocketedge/brokersre-ib-gateway@sha256:$(printf '1%.0s' {1..64})"
 gateway_two="ghcr.io/rocketedge/brokersre-ib-gateway@sha256:$(printf '2%.0s' {1..64})"
+gateway_three="ghcr.io/rocketedge/brokersre-ib-gateway@sha256:$(printf '5%.0s' {1..64})"
 vector_one="timberio/vector:0.61.0-alpine@sha256:$(printf '3%.0s' {1..64})"
 vector_two="timberio/vector:0.62.0-alpine@sha256:$(printf '4%.0s' {1..64})"
 
@@ -141,7 +142,8 @@ expect "and changes nothing" '"$(grep -c "${gateway_one}" "${overlay}")" == 1 &&
 
 export FAKE_PHASE=2fa-pending
 apply --restart-gateway
-expect "even with --restart-gateway it refuses while a second factor is pending" '${status} -eq 4 && "${output}" == *"2fa-pending"*'
+expect "even with --restart-gateway it refuses while a second factor is pending, and names the way out" \
+  '${status} -eq 4 && "${output}" == *"2fa-pending"* && "${output}" == *"nobody will approve"* && "${output}" == *"stop the gateway container"*'
 expect "and changes nothing then either" '"$(grep -c "${gateway_one}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 0'
 
 # Between two prompts of an unanswered second factor the phase reads `login` for a few seconds
@@ -152,6 +154,8 @@ events events.jsonl "${boot_now}" ibc_starting twofa_initiated twofa_timeout
 apply --restart-gateway
 expect "it refuses while the events show a prompt with no completed login after it, whatever the phase" \
   '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_one}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 0'
+expect "and it names the way out of a prompt that repeats (IBC asks again until someone approves)" \
+  '"${output}" == *"nobody will approve"* && "${output}" == *"stop the gateway container"*'
 
 volume "${boot_now}"
 events events.jsonl "${boot_now}" twofa_initiated login_completed twofa_initiated twofa_timeout
@@ -214,11 +218,32 @@ expect "a boot id that is not 16 hex characters: the phase alone decides" '${sta
 # A prompt nobody can approve any more: the newest is older than 15 minutes, nothing after it
 # (IBKR unreachable on the re-login, for example). Refusing would block every restart.
 user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true | .gatewayImage = "'"${gateway_two}"'"'
+# The newest prompt decides, not the first: a repeating prompt keeps the newest one fresh.
+volume "${boot_now}"
+EVENT_TS="$(date -u -d '-20 minutes' +%Y-%m-%dT%H:%M:%S.000Z)" events events.jsonl "${boot_now}" twofa_initiated twofa_timeout
+EVENT_TS="$(date -u -d '-4 minutes' +%Y-%m-%dT%H:%M:%S.000Z)" events events.jsonl "${boot_now}" twofa_initiated
+apply --restart-gateway
+expect "a prompt 4 minutes old after one 20 minutes old refuses: the newest prompt decides" \
+  '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_one}" "${overlay}")" == 1'
+
+volume "${boot_now}"
+EVENT_TS="$(date -u -d '-14 minutes' +%Y-%m-%dT%H:%M:%S.000Z)" events events.jsonl "${boot_now}" twofa_initiated twofa_timeout
+apply --restart-gateway
+expect "a prompt 14 minutes old still refuses: the window is 15 minutes" \
+  '${status} -eq 4 && "$(grep -c "${gateway_one}" "${overlay}")" == 1'
+
 volume "${boot_now}"
 EVENT_TS="$(date -u -d '-20 minutes' +%Y-%m-%dT%H:%M:%S.000Z)" events events.jsonl "${boot_now}" twofa_initiated twofa_timeout
 apply --restart-gateway
 expect "a prompt older than 15 minutes with nothing after it does not block, and it says so" \
   '${status} -eq 0 && "$(grep -c "${gateway_two}" "${overlay}")" == 1 && "${output}" == *"older than 15 minutes"*'
+
+# A third image, so that the next test still has a gateway change to make.
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true | .gatewayImage = "'"${gateway_three}"'"'
+volume "${boot_now}"
+apply --restart-gateway
+expect "a container start with a boot id but no events file at all: the phase alone decides" \
+  '${status} -eq 0 && "$(grep -c "${gateway_three}" "${overlay}")" == 1 && "${output}" == *"phase alone"*'
 
 user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true'
 volume "${boot_now}"
@@ -242,7 +267,8 @@ expect "JSON lines that are not objects after a prompt are skipped" '${status} -
 volume "${boot_now}"
 EVENT_TS="not a time" events events.jsonl "${boot_now}" twofa_initiated
 apply --restart-gateway
-expect "a prompt whose time cannot be read counts as fresh" '${status} -eq 4'
+expect "a prompt whose time cannot be read counts as fresh (an open prompt, not unreadable events)" \
+  '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"*'
 
 export FAKE_EXEC_FAILS=1
 apply --restart-gateway
@@ -270,13 +296,70 @@ FAKE_EXEC_HANGS=/var/log/ibgateway/events/events.jsonl.1 FAKE_EXEC_IGNORES_TERM=
 expect "and so does one that had to be killed (status 137)" \
   '${status} -eq 4 && "${output}" == *"its events could not be read"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
 
+# Every read behind the events verdict refuses when it fails (not missing: a docker error) or
+# hangs, so a broken read can never stand for "no prompt".
+for path in state/boot_id events/events.jsonl events/events.jsonl.1; do
+  volume "${boot_now}"
+  events events.jsonl.1 "${boot_now}" ibc_starting
+  events events.jsonl "${boot_now}" twofa_initiated login_completed
+  FAKE_EXEC_FAILS="/var/log/ibgateway/${path}" apply --restart-gateway
+  expect "a failed read of ${path} refuses the restart" \
+    '${status} -eq 4 && "${output}" == *"its events could not be read"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+  FAKE_EXEC_HANGS="/var/log/ibgateway/${path}" IBGW_READ_TIMEOUT_S=1 apply --restart-gateway
+  expect "a read of ${path} that hangs refuses the restart" \
+    '${status} -eq 4 && "${output}" == *"its events could not be read"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+done
+
+# The image rotates under its own lock: events.jsonl moves to events.jsonl.1 and the next line
+# creates it again, so for a moment only events.jsonl.1 exists.
+volume "${boot_now}"
+events events.jsonl.1 "${boot_now}" twofa_initiated login_completed
+apply --restart-gateway
+expect "events.jsonl missing while events.jsonl.1 exists (a rotation under way) refuses the restart" \
+  '${status} -eq 4 && "${output}" == *"its events could not be read"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+volume "${boot_now}"
+events events.jsonl.1 "${boot_now}" ibc_starting
+events events.jsonl "${boot_now}" twofa_initiated
+FAKE_ROTATE_AFTER_FIRST_READ=1 apply --restart-gateway
+expect "a rotation between the two reads loses no prompt (events.jsonl is read before events.jsonl.1)" \
+  '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+# jq that fails for the events verdict only (the call with --argjson fresh).
+mkdir -p /tmp/failing-jq
+printf '#!/usr/bin/env bash\nif [[ " $* " == *" --argjson fresh "* ]]; then exit 5; fi\nexec %s "$@"\n' "$(command -v jq)" >/tmp/failing-jq/jq
+chmod 0755 /tmp/failing-jq/jq
+volume "${boot_now}"
+events events.jsonl "${boot_now}" twofa_initiated login_completed
+PATH="/tmp/failing-jq:${PATH}" apply --restart-gateway
+expect "jq failing on the events refuses the restart" \
+  '${status} -eq 4 && "${output}" == *"its events could not be read"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+# A container that is not running but not stopped either: paused keeps whatever it showed,
+# restarting comes back with a new login. docker compose exec fails on both.
+for state in paused restarting removing; do
+  FAKE_GATEWAY_STATUS="${state}" apply --restart-gateway
+  expect "a gateway container that is ${state} is not re-created" \
+    '${status} -eq 4 && "${output}" == *"its phase could not be read"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+done
+
+FAKE_GATEWAY_STATUS=exited FAKE_PS_FAILS=1 apply --restart-gateway
+expect "a docker ps that fails counts as a running gateway: the restart is refused" \
+  '${status} -eq 4 && "${output}" == *"its phase could not be read"* && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+for limit in 0 30s -1 007x; do
+  IBGW_READ_TIMEOUT_S="${limit}" apply --restart-gateway
+  expect "IBGW_READ_TIMEOUT_S='${limit}' is refused before anything is read or changed" \
+    '${status} -eq 64 && "${output}" == *"IBGW_READ_TIMEOUT_S"* && ! -s "${FAKE_DOCKER_LOG}" && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+done
+
 volume "${boot_now}"
 events events.jsonl "${boot_now}" twofa_initiated login_completed
 FAKE_PULL_FAILS=1 apply --restart-gateway
 expect "a gateway image that cannot be pulled fails before any check and changes nothing" \
   '${status} -eq 5 && "${output}" == *"could not be pulled"* && "$(grep -c " exec " "${FAKE_DOCKER_LOG}")" == 0 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
 
-FAKE_EXEC_FAILS=1 FAKE_GATEWAY_RUNNING=0 apply --restart-gateway
+FAKE_GATEWAY_STATUS=exited apply --restart-gateway
 expect "a gateway container that is not running is re-created, and it says why" \
   '${status} -eq 0 && "$(grep -c "${gateway_one}" "${overlay}")" == 1 && "${output}" == *"not running"*'
 
@@ -284,8 +367,11 @@ user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true | .gatewayIm
 volume "${boot_now}"
 events events.jsonl "${boot_now}" twofa_initiated login_completed
 apply --restart-gateway
-expect "the new gateway image is pulled before the gateway is read, so up only re-creates" \
+expect "the new images are pulled before the gateway is read, so up only re-creates" \
   '"$(grep -n " pull " "${FAKE_DOCKER_LOG}" | head -n 1 | cut -d: -f1)" -lt "$(grep -n " exec " "${FAKE_DOCKER_LOG}" | head -n 1 | cut -d: -f1)"'
+pull_line="$(grep " pull " "${FAKE_DOCKER_LOG}")"
+expect "one pull, of every image of the staged configuration that the VM does not have yet" \
+  '"$(grep -c " pull " "${FAKE_DOCKER_LOG}")" == 1 && "${pull_line}" == *"--env-file ${IBGW_ROOT}/staging/.env "* && "${pull_line}" == *" pull --quiet --policy missing" && "${pull_line}" == *"--profile azure pull"*'
 expect "with --restart-gateway and no pending second factor the gateway change is applied" \
   '${status} -eq 0 && "$(grep -c "${gateway_two}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 1 && "${output}" == *"new IBKR login"*'
 
