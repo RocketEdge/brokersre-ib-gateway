@@ -8,11 +8,15 @@ setup() {
   export LOG_DIR="$(mktemp -d)"
   export IBC_PATTERNS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/ibc-patterns.tsv"
   export IBC_KNOWN_WINDOWS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/known-windows.txt"
+  # The expired-session marker (ADR 0020) goes here, never into the image's /run/brokersre.
+  export RUN_DIR="$(mktemp -d)"
   FIXTURE="${BATS_TEST_DIRNAME}/../../fixtures/ibc-synthetic.log"
 }
 
 teardown() {
-  rm -rf "${LOG_DIR}"
+  # Tests that make a directory read-only must not leave it undeletable.
+  chmod -R u+rwx "${LOG_DIR}" "${RUN_DIR}" 2>/dev/null || true
+  rm -rf "${LOG_DIR}" "${RUN_DIR}"
 }
 
 @test "fixture is marked synthetic so nobody mistakes it for real evidence" {
@@ -712,7 +716,7 @@ SENTINEL='2026-12-05 10:00:09:000 IBC: version: 3.24.2'
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   run awk -F'\t' '!/^#/ && NF { rows++; if (NF != 4) bad++ } END { print rows + 0, bad + 0 }' "${IBC_PATTERNS}"
-  [ "$output" == "12 0" ]
+  [ "$output" == "13 0" ]
 }
 
 # The review of 2026-12-05 fed this to the title-based row: no event at all, because the title
@@ -950,6 +954,102 @@ ANSWERED_AT_ONCE=(
   [[ "$output" != *"needs_human"* ]]
 }
 
+# The implicit prompt cap of a start after an expired session (ADR 0020, review Y3 and F1):
+# start_ibc hands the classifier the cap the entrypoint computed for this start in
+# BROKERSRE_FIRST_LOGIN_PROMPT_CAP (internal, not a setting). It applies only when
+# TWOFA_MAX_PROMPTS sets no cap, and only until the start's first completed login: from then on
+# the classifier applies TWOFA_MAX_PROMPTS as set (0, no cap). The re-review's probe 2: a capped
+# start logged in, and the weekly prompts of the next week ended in needs_human.
+@test "the implicit prompt cap holds the start's first login only, never the prompts after it" {
+  local prompt='IBC: Second Factor Authentication initiated'
+  unset TWOFA_MAX_PROMPTS
+  export BROKERSRE_FIRST_LOGIN_PROMPT_CAP=3 IBC_CMD=/bin/true
+  run classify \
+    "2026-12-06 07:20:00:000 ${prompt}" \
+    '2026-12-06 07:20:30:000 IBC: Login has completed' \
+    "2026-12-13 06:00:00:000 ${prompt}" \
+    "2026-12-13 06:03:10:000 ${prompt}" \
+    "2026-12-13 06:06:20:000 ${prompt}" \
+    "2026-12-13 06:09:30:000 ${prompt}"
+  [ "$output" == $'twofa_initiated\nlogin_completed\ntwofa_initiated\ntwofa_initiated\ntwofa_initiated\ntwofa_initiated' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "2fa-pending" ]
+  # Before the first completed login the implicit cap holds the start at the fourth prompt.
+  rm -rf "${LOG_DIR}/state"
+  run classify "2026-12-13 06:00:00:000 ${prompt}" "2026-12-13 06:03:10:000 ${prompt}" \
+    "2026-12-13 06:06:20:000 ${prompt}" "2026-12-13 06:09:30:000 ${prompt}"
+  [ "$output" == $'twofa_initiated\ntwofa_initiated\ntwofa_initiated\ntwofa_initiated\nneeds_human' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "needs-human" ]
+}
+
+@test "the implicit prompt cap holds across IBC relaunches until the start's first completed login" {
+  # Verification of the F1 round (mutant m5): IBC's script starts IBC again within the same
+  # start (a new `IBC: version:` line, the event ibc_version), and the prompts go on. A relaunch
+  # is no completed login, so the implicit cap still counts every prompt.
+  local prompt='IBC: Second Factor Authentication initiated' version='IBC: version: 3.24.2-rocketedge.2'
+  unset TWOFA_MAX_PROMPTS
+  export BROKERSRE_FIRST_LOGIN_PROMPT_CAP=3 IBC_CMD=/bin/true
+  run classify \
+    "2026-12-13 06:00:00:000 ${version}" "2026-12-13 06:00:10:000 ${prompt}" \
+    "2026-12-13 06:04:00:000 ${version}" "2026-12-13 06:04:10:000 ${prompt}" \
+    "2026-12-13 06:08:00:000 ${version}" "2026-12-13 06:08:10:000 ${prompt}" \
+    "2026-12-13 06:12:00:000 ${version}" "2026-12-13 06:12:10:000 ${prompt}"
+  [ "$output" == $'ibc_version\ntwofa_initiated\nibc_version\ntwofa_initiated\nibc_version\ntwofa_initiated\nibc_version\ntwofa_initiated\nneeds_human' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "needs-human" ]
+}
+
+@test "a TWOFA_MAX_PROMPTS that sets a cap applies before and after a completed login, whatever the implicit cap" {
+  local prompt='IBC: Second Factor Authentication initiated'
+  export BROKERSRE_FIRST_LOGIN_PROMPT_CAP=3 IBC_CMD=/bin/true
+  TWOFA_MAX_PROMPTS=3 run classify \
+    "2026-12-06 07:20:00:000 ${prompt}" \
+    '2026-12-06 07:20:30:000 IBC: Login has completed' \
+    "2026-12-13 06:00:00:000 ${prompt}" \
+    "2026-12-13 06:03:10:000 ${prompt}" \
+    "2026-12-13 06:06:20:000 ${prompt}" \
+    "2026-12-13 06:09:30:000 ${prompt}"
+  [ "$output" == $'twofa_initiated\nlogin_completed\ntwofa_initiated\ntwofa_initiated\ntwofa_initiated\ntwofa_initiated\nneeds_human' ]
+  # The operator's cap, not the implicit one, holds the first login too.
+  rm -rf "${LOG_DIR}/state"
+  TWOFA_MAX_PROMPTS=5 run classify "2026-12-13 06:00:00:000 ${prompt}" "2026-12-13 06:03:10:000 ${prompt}" \
+    "2026-12-13 06:06:20:000 ${prompt}" "2026-12-13 06:09:30:000 ${prompt}"
+  [[ "$output" != *"needs_human"* ]]
+}
+
+@test "an implicit prompt cap that is not one to nine digits with no leading zero is no cap" {
+  local prompt='IBC: Second Factor Authentication initiated' value
+  unset TWOFA_MAX_PROMPTS
+  export IBC_CMD=/bin/true
+  for value in '' 0 03 three '3 ' 1000000000; do
+    rm -rf "${LOG_DIR}/state"
+    BROKERSRE_FIRST_LOGIN_PROMPT_CAP="${value}" run classify "2026-12-13 06:00:00:000 ${prompt}" \
+      "2026-12-13 06:03:10:000 ${prompt}" "2026-12-13 06:06:20:000 ${prompt}" "2026-12-13 06:09:30:000 ${prompt}"
+    [[ "$output" != *"needs_human"* ]] || { echo "[${value}] capped"; false; }
+  done
+}
+
+@test "TWOFA_MAX_PROMPTS is read as the doctor reads it: ten or more digits are no cap, said nowhere" {
+  # One reading for the classifier, the doctor and the entrypoint (twofa_max_prompts_setting):
+  # the doctor warned that 0000000001 meant no cap while the classifier capped at 1, and bash's
+  # test builtin cannot compare a number of 20 digits (it printed an error at every prompt).
+  local value prompts=(
+    '2026-11-11 23:30:00:000 IBC: Second Factor Authentication initiated'
+    '2026-11-11 23:33:00:000 IBC: Second Factor Authentication initiated'
+    '2026-11-11 23:36:00:000 IBC: Second Factor Authentication initiated'
+  )
+  export IBC_CMD=/bin/true
+  for value in 0000000001 99999999999999999999; do
+    rm -rf "${LOG_DIR}/state"
+    printf '%s\n' "${prompts[@]}" \
+      | TWOFA_MAX_PROMPTS="${value}" "${BROKERSRE_LIB}/classify-ibc-log.sh" >"${LOG_DIR}/out" 2>"${LOG_DIR}/err"
+    ! grep -q needs_human "${LOG_DIR}/out" || { echo "${value} capped"; false; }
+    [ ! -s "${LOG_DIR}/err" ] || { echo "${value}: $(cat "${LOG_DIR}/err")"; false; }
+  done
+  # Up to nine digits, leading zeros included, are a cap.
+  rm -rf "${LOG_DIR}/state"
+  TWOFA_MAX_PROMPTS=000000002 run classify "${prompts[@]}"
+  [ "$output" == $'twofa_initiated\ntwofa_initiated\ntwofa_initiated\nneeds_human' ]
+}
+
 @test "the real fixtures are labelled as real and hold only IBC lines" {
   for name in ibc-real-failed-login.log ibc-real-paper-login.log; do
     REAL="${BATS_TEST_DIRNAME}/../../fixtures/${name}"
@@ -1012,4 +1112,286 @@ ANSWERED_AT_ONCE=(
 @test "timestamps are UTC ISO-8601 with milliseconds" {
   run bash -c "printf '%s\n' '2026-11-01 09:03:07:000 IBC: Login has completed' | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .ts"
   [[ "$output" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]]
+}
+
+# --- H4: IBKR's weekly expiry of the session tokens (ADR 0020) ---------------------------------
+# The message of the Gateway's "IBKR Gateway" dialog (seen on a screenshot of the paper soak,
+# 2026-12-06), and the line the IBC fork 3.24.2-rocketedge.2 logs for it (GatewayDialogHandler,
+# right after IBC's label echo). The line is synthetic until the first expiry on the new IBC.
+EXPIRY_TEXT='Connection to server failed: The security tokens associated with your login credentials have expired (routinely) in accordance with our security protocols. Please manually enter your username and password to access IBKR Gateway.'
+EXPIRY_LINE="2026-12-06 07:18:18:745 IBC: Gateway dialog text: ${EXPIRY_TEXT}"
+EXPIRY_FIXTURE="${BATS_TEST_DIRNAME}/../../fixtures/ibc-real-session-expired.log"
+
+# set_phase PHASE: the phase file as the entrypoint or the classifier left it.
+set_phase() {
+  mkdir -p "${LOG_DIR}/state"
+  echo "$1" >"${LOG_DIR}/state/phase"
+}
+
+# marker_is_recent: the expired-session marker exists and holds an epoch of the last minute.
+marker_is_recent() {
+  local epoch now
+  read -r epoch <"${RUN_DIR}/session-expired" || return 1
+  [[ "${epoch}" =~ ^[0-9]+$ ]] || return 1
+  now="$(date +%s)"
+  [ "$((now - epoch))" -ge 0 ] && [ "$((now - epoch))" -le 60 ]
+}
+
+@test "the real expiry fixture is labelled as real; its one non-IBC line is the empty end of IBC's label echo" {
+  run head -1 "${EXPIRY_FIXTURE}"
+  [[ "$output" == "# REAL LOG, scrubbed"* ]]
+  run bash -c "tail -n +2 '${EXPIRY_FIXTURE}' | grep -n -v -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]+ IBC: '"
+  [ "$output" == "8:" ]
+}
+
+@test "REAL weekly expiry under IBC 3.24.2: nothing names the cause, the dialog is only an unknown window" {
+  # Today's IBC echoes the dialog's labels only, so the classifier cannot tell an expired session
+  # from any other dialog: the gap the IBC fork closes.
+  export UNKNOWN_WINDOW_GRACE_S=0
+  set_phase logged-in
+  run bash -c "tail -n +2 '${EXPIRY_FIXTURE}' | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+  [ "$status" -eq 0 ]
+  [ "$output" == "unknown_window" ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
+@test "the real expiry with the fork's dialog-text line: one session_expired, phase login, the marker, no unknown window" {
+  export UNKNOWN_WINDOW_GRACE_S=1
+  set_phase logged-in
+  # The dialog opens and IBC echoes its labels (fixture lines 2 to 9), the fork's line follows,
+  # then IBC's Activated and Focused reports of the same dialog (lines 10 and 11).
+  { sed -n '2,9p' "${EXPIRY_FIXTURE}"; printf '%s\n' "${EXPIRY_LINE}"; sed -n '10,11p' "${EXPIRY_FIXTURE}"; } \
+    >"${LOG_DIR}/expiry.log"
+  # Input stays open past the grace period: the dialog would be reported by then if it still
+  # counted as an unknown window.
+  run bash -c "{ cat '${LOG_DIR}/expiry.log'; sleep 2; } | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r '.event + \" \" + .level'"
+  [ "$status" -eq 0 ]
+  [ "$output" == "session_expired warn" ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "login" ]
+  marker_is_recent
+}
+
+@test "the session_expired event carries fixed text, never IBKR's message" {
+  set_phase logged-in
+  run bash -c "printf '%s\n' '${EXPIRY_LINE}' | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .msg"
+  [ "$output" == "session_expired" ]
+}
+
+@test "the expiry text counts in a label echo, a continuation line, a Login error dump and in lower case" {
+  local line
+  for line in \
+    "2026-12-06 07:18:18:744 IBC: ${EXPIRY_TEXT}" \
+    'The security tokens associated with your login credentials have expired (routinely) in accordance with our security protocols.' \
+    '<html><body>Connection to server failed: The security  tokens	associated with   your login credentials have expired (routinely)' \
+    'security tokens associated with your login credentials have expired'; do
+    set_phase logged-in
+    rm -f "${RUN_DIR}/session-expired"
+    run classify "${line}"
+    [ "$output" == "session_expired" ] || { echo "not matched: ${line}"; false; }
+    [ "$(cat "${LOG_DIR}/state/phase")" == "login" ]
+    [ -e "${RUN_DIR}/session-expired" ]
+  done
+}
+
+@test "the expiry text counts when the IBC fork has masked a user name that is one of its words" {
+  # The fork shows [USERNAME] in place of a configured user name, as a whole word in any case
+  # (SwingUtils.maskUserNames): a user name that equals a word of IBKR's phrase masks that word,
+  # and a row on the plain words missed the expiry (review nit).
+  local word text
+  for word in security tokens associated with your login credentials have expired; do
+    text="${EXPIRY_TEXT/ ${word} / [USERNAME] }"
+    [ "${text}" != "${EXPIRY_TEXT}" ]
+    set_phase logged-in
+    run classify "2026-12-06 07:18:18:745 IBC: Gateway dialog text: ${text}"
+    [ "$output" == "session_expired" ] || { echo "not matched with ${word} masked"; false; }
+  done
+  # The first word in sentence case, at the start of a continuation line, masked.
+  run classify '[USERNAME] tokens associated with your login credentials have expired (routinely)'
+  [ "$output" == "session_expired" ]
+  # IBC masks the user name and the FIX user name: two words of the phrase masked.
+  text="${EXPIRY_TEXT/ your login / [USERNAME] [USERNAME] }"
+  run classify "2026-12-06 07:18:18:745 IBC: Gateway dialog text: ${text}"
+  [ "$output" == "session_expired" ]
+  # A mask stands for one word, never for two or for none.
+  text="${EXPIRY_TEXT/ your login / [USERNAME] }"
+  run classify "2026-12-06 07:18:18:745 IBC: Gateway dialog text: ${text}"
+  [ -z "$output" ]
+  text="${EXPIRY_TEXT/ your / [USERNAME] your }"
+  run classify "2026-12-06 07:18:18:745 IBC: Gateway dialog text: ${text}"
+  [ -z "$output" ]
+}
+
+@test "text that only resembles IBKR's expiry is no event" {
+  local line
+  set_phase logged-in
+  for line in \
+    '2026-12-06 07:18:18:745 IBC: Gateway dialog text: The security tokens associated with your login credentials will expire on Sunday' \
+    '2026-12-06 07:18:18:745 IBC: Gateway dialog text: security tokens associated with your credentials have expired' \
+    '2026-12-06 07:18:18:745 IBC: Gateway dialog text: security-tokens associated with your login credentials have expired' \
+    '2026-12-06 07:18:18:745 IBC: Gateway dialog text: Connection to server failed: The specified user has multiple Paper Trading users associated with it'; do
+    run classify "${line}"
+    [ -z "$output" ] || { echo "matched: ${line}"; false; }
+  done
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
+@test "an expiry from logged-in, login or restarting sets phase login and leaves the marker" {
+  local phase
+  for phase in logged-in login restarting; do
+    set_phase "${phase}"
+    rm -f "${RUN_DIR}/session-expired"
+    run classify "${EXPIRY_LINE}"
+    [ "$output" == "session_expired" ]
+    [ "$(cat "${LOG_DIR}/state/phase")" == "login" ] || { echo "${phase} became $(cat "${LOG_DIR}/state/phase")"; false; }
+    marker_is_recent || { echo "no marker from ${phase}"; false; }
+  done
+}
+
+@test "an expiry in any other phase changes no phase and leaves no marker (a person or the entrypoint has it)" {
+  local phase
+  for phase in needs-human existing-session 2fa-pending stopping stopped exited test-mode starting; do
+    set_phase "${phase}"
+    run classify "${EXPIRY_LINE}"
+    # The event still tells the operator.
+    [ "$output" == "session_expired" ]
+    [ "$(cat "${LOG_DIR}/state/phase")" == "${phase}" ] || { echo "${phase} became $(cat "${LOG_DIR}/state/phase")"; false; }
+    [ ! -e "${RUN_DIR}/session-expired" ] || { echo "marker from ${phase}"; false; }
+  done
+}
+
+@test "an expiry without a phase file leaves no marker" {
+  run classify "${EXPIRY_LINE}"
+  [ "$output" == "session_expired" ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
+@test "the session_expired row is the table's first row, so no other row can take its lines" {
+  run bash -c "grep -v -E '^(#|$)' '${IBC_PATTERNS}' | head -1 | cut -f1,3,4"
+  [ "$output" == $'session_expired\t\twarn' ]
+}
+
+@test "a completed login after the expiry removes the marker" {
+  set_phase logged-in
+  run classify "${EXPIRY_LINE}" '2026-12-06 07:19:30:000 IBC: Login has completed'
+  [ "$output" == $'session_expired\nlogin_completed' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
+@test "a completed login removes the marker before it writes logged-in, whatever its phase row says" {
+  # The watchdog trips from logged-in when it finds the marker: a marker still there when
+  # logged-in is written would end the fresh login (review G1). The library is copied and
+  # phase_write wrapped to record, at each write, whether the marker exists.
+  local lib="${LOG_DIR}/lib" table="${LOG_DIR}/patterns.tsv"
+  cp -R "${BROKERSRE_LIB}/." "${lib}/"
+  cat >>"${lib}/log.sh" <<'WRAP'
+eval "orig_$(declare -f phase_write)"
+phase_write() {
+  if [ -e "${RUN_DIR}/session-expired" ]; then
+    echo "$1 marker" >>"${LOG_DIR}/writes"
+  else
+    echo "$1 none" >>"${LOG_DIR}/writes"
+  fi
+  orig_phase_write "$@"
+}
+WRAP
+  set_phase logged-in
+  run bash -c "printf '%s\n' '${EXPIRY_LINE}' '2026-12-06 07:19:30:000 IBC: Login has completed' \
+    | '${lib}/classify-ibc-log.sh' | jq -r .event"
+  [ "$output" == $'session_expired\nlogin_completed' ]
+  [ "$(cat "${LOG_DIR}/writes")" == $'login none\nlogged-in none' ] || { cat "${LOG_DIR}/writes"; false; }
+  # Keyed to the event, not to its phase: a table whose login_completed row sets no phase
+  # still removes the marker.
+  sed -E 's/^(login_completed\t[^\t]*\t)logged-in\t/\1\t/' "${IBC_PATTERNS}" >"${table}"
+  ! cmp -s "${table}" "${IBC_PATTERNS}" || false
+  rm -f "${LOG_DIR}/writes"
+  set_phase logged-in
+  run bash -c "printf '%s\n' '${EXPIRY_LINE}' '2026-12-06 07:19:30:000 IBC: Login has completed' \
+    | IBC_PATTERNS='${table}' '${lib}/classify-ibc-log.sh' | jq -r .event"
+  [ "$output" == $'session_expired\nlogin_completed' ]
+  [ "$(cat "${LOG_DIR}/writes")" == "login none" ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
+@test "IBC's stop message after the expiry keeps the marker (it is no login)" {
+  set_phase logged-in
+  run classify "${EXPIRY_LINE}" '2026-12-06 07:36:34:043 IBC: Login has completed: exiting via [File, Close] menu'
+  [ "$output" == "session_expired" ]
+  marker_is_recent
+}
+
+@test "a phase file that cannot be written still leaves the marker" {
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  set_phase logged-in
+  chmod 0500 "${LOG_DIR}/state"
+  run classify "${EXPIRY_LINE}"
+  [ "$output" == "session_expired" ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
+  marker_is_recent
+}
+
+@test "after the second-factor cap no expiry leaves a marker, even when needs-human could not be written" {
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  export TWOFA_MAX_PROMPTS=1 IBC_CMD=/bin/true
+  set_phase logged-in
+  chmod 0500 "${LOG_DIR}/state"
+  run classify \
+    '2026-12-06 07:00:00:000 IBC: Second Factor Authentication initiated' \
+    '2026-12-06 07:03:10:000 IBC: Second Factor Authentication initiated' \
+    "${EXPIRY_LINE}"
+  [ "$output" == $'twofa_initiated\ntwofa_initiated\nneeds_human\nsession_expired' ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
+@test "an expiry that asks for no trip keeps following IBKR's dialog, which is then reported" {
+  # Only a requested trip ends the dialog. In 2fa-pending (or a stop, or the prompt cap's hold)
+  # the dialog stays open, and nothing but unknown_window would point a person at it (review
+  # nit: forget_windows ran before the phase checks).
+  export UNKNOWN_WINDOW_GRACE_S=1
+  local phase
+  for phase in 2fa-pending stopping; do
+    set_phase "${phase}"
+    run bash -c "{ sed -n '7p' '${EXPIRY_FIXTURE}'; printf '%s\n' '${EXPIRY_LINE}'; sleep 2.5; } \
+      | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    [ "$output" == $'session_expired\nunknown_window' ] || { echo "${phase}: ${output}"; false; }
+  done
+  # From logged-in the trip is asked for and the dialog is no longer waited for.
+  set_phase logged-in
+  run bash -c "{ sed -n '7p' '${EXPIRY_FIXTURE}'; printf '%s\n' '${EXPIRY_LINE}'; sleep 2.5; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+  [ "$output" == "session_expired" ]
+}
+
+@test "an expiry after the prompt cap's hold removes a marker an earlier expiry left" {
+  # The hold may have failed to write needs-human (a full log volume), so the phase can still
+  # read logged-in, where the watchdog would trip on a marker left from before the hold.
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  export TWOFA_MAX_PROMPTS=1 IBC_CMD=/bin/true
+  set_phase logged-in
+  chmod 0500 "${LOG_DIR}/state"
+  run classify \
+    "${EXPIRY_LINE}" \
+    '2026-12-06 07:20:00:000 IBC: Second Factor Authentication initiated' \
+    '2026-12-06 07:23:10:000 IBC: Second Factor Authentication initiated'
+  [ "$output" == $'session_expired\ntwofa_initiated\ntwofa_initiated\nneeds_human' ]
+  marker_is_recent
+  run classify \
+    '2026-12-06 07:30:00:000 IBC: Second Factor Authentication initiated' \
+    '2026-12-06 07:33:10:000 IBC: Second Factor Authentication initiated' \
+    "${EXPIRY_LINE}"
+  [ "$output" == $'twofa_initiated\ntwofa_initiated\nneeds_human\nsession_expired' ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
+@test "a marker that cannot be written is said on stderr and the classifier goes on" {
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  set_phase logged-in
+  chmod 0500 "${RUN_DIR}"
+  run bash -c "printf '%s\n' '${EXPIRY_LINE}' '2026-12-06 07:19:30:000 IBC: Login has completed' \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' 2>'${LOG_DIR}/stderr' | jq -r .event"
+  [ "$status" -eq 0 ]
+  [ "$output" == $'session_expired\nlogin_completed' ]
+  [ "$(cat "${LOG_DIR}/stderr")" == "classify-ibc-log: cannot write ${RUN_DIR}/session-expired: the liveness watchdog will not end the expired session" ]
 }

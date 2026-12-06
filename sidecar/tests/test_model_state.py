@@ -102,6 +102,26 @@ def test_an_event_keeps_the_restart_budget_fields_of_its_data_and_nothing_else()
     assert "DU1234567" not in repr(event)
 
 
+def test_an_event_keeps_the_relogin_budget_fields_of_its_data_and_nothing_else() -> None:
+    # The re-login cap holds a start with needs_human and reason relogin_budget_exhausted
+    # (ADR 0020): the rules need the reason and the two counts, never the window.
+    data = {
+        "reason": "relogin_budget_exhausted",
+        "relogins": "2",
+        "budget": "2",
+        "window_s": "86400",
+        "note": "CANARY_USER DU1234567",
+    }
+    event = parse_event(event_line("needs_human", data=data))
+    assert event is not None
+    assert dict(event.data) == {
+        "reason": "relogin_budget_exhausted",
+        "relogins": "2",
+        "budget": "2",
+    }
+    assert "CANARY" not in repr(event)
+
+
 def test_a_count_written_as_a_json_number_is_kept_as_its_digits() -> None:
     event = parse_event(event_line("needs_human", data={"quick_failures": 5, "budget": 0}))
     assert event is not None
@@ -122,6 +142,8 @@ def test_a_count_written_as_a_json_number_is_kept_as_its_digits() -> None:
         {"quick_failures": True},
         {"quick_failures": -1},
         {"quick_failures": 2.5},
+        {"relogins": "two"},
+        {"reason": "Relogin_Budget_Exhausted"},
         {"budget": None},
         "reason=restart_budget_exhausted",
         ["reason", "restart_budget_exhausted"],

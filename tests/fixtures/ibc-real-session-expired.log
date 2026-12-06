@@ -1,0 +1,25 @@
+# REAL LOG, scrubbed: IBC 3.24.2 + IB Gateway 10.50.1j (paper), 2026-12-06 UTC: IBKR's weekly expiry of the session tokens of a logged-in paper session, every line IBC wrote from the Gateway's reconnect (12:17:53 UTC) to the operator's STOP (12:36:34 UTC), the empty continuation line of IBC's label echo included. The expiry dialog is the one entitled "IBKR Gateway"; IBC 3.24.2 echoes its labels only ("IBKR GATEWAY" and an empty one), never the message, so nothing here names the cause. No account id, user name or credential appears in these lines; nothing was replaced. IBC stamps them in the TIME_ZONE of the container (America/New_York).
+2026-12-06 07:17:53:630 IBC: detected frame entitled: Connecting to server...; event=Activated
+2026-12-06 07:17:53:632 IBC: detected frame entitled: Connecting to server...; event=Focused
+2026-12-06 07:17:53:632 IBC: detected frame entitled: Connecting to server...; event=Opened
+2026-12-06 07:18:18:727 IBC: detected frame entitled: Attempt 4: server error, will retry in 4 seconds...; event=Lost focus
+2026-12-06 07:18:18:727 IBC: detected frame entitled: Attempt 4: server error, will retry in 4 seconds...; event=Deactivated
+2026-12-06 07:18:18:732 IBC: detected dialog entitled: IBKR Gateway; event=Opened
+2026-12-06 07:18:18:744 IBC: IBKR GATEWAY
+
+2026-12-06 07:18:18:744 IBC: detected dialog entitled: IBKR Gateway; event=Activated
+2026-12-06 07:18:18:746 IBC: detected dialog entitled: IBKR Gateway; event=Focused
+2026-12-06 07:36:34:038 IBC: CommandServer: ControlFrom setting = 127.0.0.1
+2026-12-06 07:36:34:038 IBC: CommandServer accepted connection from: /127.0.0.1
+2026-12-06 07:36:34:041 IBC: CommandServer received command: STOP
+2026-12-06 07:36:34:043 IBC: Closing command channel
+2026-12-06 07:36:34:043 IBC: Login has completed: exiting via [File, Close] menu
+2026-12-06 07:36:34:043 IBC: Getting main window
+2026-12-06 07:36:34:043 IBC: Main window already found
+2026-12-06 07:36:34:164 IBC: detected dialog entitled: Shutdown progress; event=Opened
+2026-12-06 07:36:34:165 IBC: CommandServer closing
+2026-12-06 07:36:34:165 IBC: detected dialog entitled: IBKR Gateway; event=Lost focus
+2026-12-06 07:36:34:165 IBC: CommandServer is shutdown
+2026-12-06 07:36:34:167 IBC: detected dialog entitled: IBKR Gateway; event=Deactivated
+2026-12-06 07:36:34:167 IBC: detected dialog entitled: Shutdown progress; event=Activated
+2026-12-06 07:36:34:168 IBC: detected dialog entitled: Shutdown progress; event=Focused

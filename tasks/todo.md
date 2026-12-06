@@ -282,3 +282,43 @@
 - [ ] Lint, full unit + CI bats, full container suite on an image built with `scripts/build-image.sh`, Linux CI
 - [ ] Paper qualification of the locally built image (operator-run), then merge
 - [ ] Observe the watchdog over a multi-day paper soak (BrokerSRE `tools/paper-soak`, L41)
+
+## Expired session re-login (2026-12-06, branch `fix/session-expired-relogin`, ADR 0020, H4)
+
+- [x] Spec `docs/specs/2026-12-06-session-expired.md`, ADR 0020 (owner: on by default, like H3), design review folded in
+- [x] `log.sh` `--only-from` takes a list, and a failed phase write is silent; classifier row `session_expired`, phase
+  `login` and the marker only over `logged-in`, `login`, `restarting` and not after the prompt cap held the start
+- [x] `liveness.sh` H4 trip (event `session_expired_relogin`, `relogin-tripped`, autorestart files removed before and
+  after the stop); `restart-budget.sh` kind `session_expired` and the cap `RESTART_BUDGET_RELOGINS`
+- [x] Entrypoint: cause `session_expired`, the cap's hold (`relogin_budget_exhausted`), stale markers removed before IBC;
+  container tests with a stand-in IBC (red with the previous entrypoint, 27/27 green)
+- [x] Doctor warnings (cap 0, live without `TWOFA_MAX_PROMPTS`, the switch); sidecar 0.3.2; `qualify-paper.sh`,
+  `migrate-from-gnzsnz.sh`; `scripts/pin-ibc-release.sh` and `detect-ibc-release.yml` (zips named after the tag)
+- [x] Docs: log contract refinement, env-vars, README, architecture, ADR index (0019 was missing), runbooks, schema,
+  invariant 6
+- [x] Independent review of #75 (Y1 to Y6, G1 to G7, nits) fixed test first, one commit per finding; the review's
+  mutants B5, L8 and L12 and the stale-marker removal (Y5) killed; probes A, B, E, G, H and I re-run
+  (`docs/changes.md`, the H4 entry's review round)
+- [x] IBC `3.24.2-rocketedge.2` (RocketEdge/ibc#1) merged (`b35bfe0`) and released; its Linux zip differs from
+  upstream's 3.24.2 files in `IBC.jar` and `version` only, and that jar holds the entries of the jar the paper soak
+  ran on 2026-12-06; pinned in this pull request with `scripts/pin-ibc-release.sh 3.24.2-rocketedge.2`, guarded by
+  `tests/bats/ci/ibc-pin.bats`
+- [x] Re-review of #75 at `9218241` (F1, F2, N1 to N3; N4 no action) fixed test first: the implicit prompt cap
+  of 3 ends at the start's first completed login (the re-review's probe 2 through `start_ibc` was the red;
+  mutants F1a to F1d killed), the `session_expired` screenshot waits 1 s for the dialog, the README's
+  `SCREENSHOTS` row, the record-length claim corrected by experiment (48 other ends), the doctor names the
+  values read as no cap (`docs/changes.md`, the H4 entry's re-review round)
+- [ ] Linux CI on the pushed fix rounds; a re-review of the F1/F2 round; merge (the local gates passed on
+  2026-12-07 for both rounds: lint, full unit suite in the image, CI bats, the self-healing container group;
+  sidecar in the first round, untouched by the second)
+- [ ] Soak image rebuilt from merged main with `SCREENSHOTS=yes` before 2026-12-13 01:00 America/New_York
+  (EST, UTC-5; = 06:00 UTC = 14:00 SGT, UTC+8); watch the first real expiry on it and record the real `Gateway dialog text` line
+- [ ] Other opens whose failure reaches stderr despite `2>/dev/null` (bash opens left to right; group the
+  redirect in braces first, as `log.sh` and `liveness_marker_value` do now). Writes: `login-latch.sh:80`,
+  `restart-budget.sh:300` (the record), `rotating-append.sh:79`, `screenshot.sh:86`, `start-socat.sh:75` and
+  `:106`, `tail-gateway-logs.sh:73`. Reads: `login-latch.sh:120` (guarded by `[ -e ]` only, so an
+  unreadable latch file prints bash's error), `restart-budget.sh:158` and `:218` (the `done <file 2>/dev/null`
+  of both loops; the `[ -r ]` guard before each leaves only a race). The entrypoint's
+  marker reads were fixed in the H4 review round (2026-12-06)
+- [ ] A scheduled weekly login (the design review's primary fix, H4 its safety net) and a runbook for the weekly
+  re-authentication of a live account: owner decision

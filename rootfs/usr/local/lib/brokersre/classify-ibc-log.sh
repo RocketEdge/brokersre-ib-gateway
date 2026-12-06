@@ -40,18 +40,36 @@
 #     its place and is reported on time. A window whose title changes while it is open is
 #     reported although it closed (the start-up frame does that, which is why its titles are on
 #     the list). No more than 32 windows wait at a time; a further one is not followed.
-#   - second-factor cap (off by default): when TWOFA_MAX_PROMPTS is a positive number and more
+#   - second-factor cap (off by default): when TWOFA_MAX_PROMPTS is a positive number (one to
+#     nine digits, twofa_max_prompts_setting) and more
 #     than that many `twofa_initiated` events arrive without a `login_completed` between them,
 #     the classifier emits `needs_human`, sets the phase `needs-human` and asks IBC to STOP
 #     (through ${IBC_CMD:-ibc-cmd.sh}, in the background so IBC's output pipe never waits).
 #     The entrypoint keeps the container up in that phase, so a restart policy cannot loop
 #     through further logins. This never answers or bypasses a second factor: it only stops
 #     asking.
+#   - implicit cap of a start after an expired session (ADR 0020, reviews Y3 and F1): when
+#     TWOFA_MAX_PROMPTS sets no cap, BROKERSRE_FIRST_LOGIN_PROMPT_CAP (one to nine digits, no
+#     leading zero; anything else is none) is the cap until the first `login_completed` of this
+#     classifier, and from then on there is none. It is internal, not a setting: start_ibc always
+#     sets it to the cap the entrypoint computed for this start (EFFECTIVE_PROMPT_CAP from
+#     restart_budget_prompt_cap): the operator's cap when TWOFA_MAX_PROMPTS sets one (with
+#     TWOFA_MAX_PROMPTS=5 it carries 5, which this classifier ignores, as it keeps the operator's
+#     cap), else 3 within 24 h after an expiry with no requested stop since, else 0. Why only the
+#     first login: that one re-login was not asked for by a person, so nobody may be there to
+#     answer; the weekly prompts after it are the ones the operator chose to leave uncapped with
+#     TWOFA_MAX_PROMPTS=0.
 #   - the classifier never moves the phase out of stopping, stopped or exited (write_phase):
 #     the event is still emitted, the phase stays with the entrypoint.
 #   - rejected-login latch (login-latch.sh): IBKR's rejection (`login_failed_dialog`) is
 #     recorded on the log volume so that no later start sends the same credentials again
 #     (`login_latch_set`); a completed login removes the record (`login_latch_cleared`).
+#   - expired session (ADR 0020): IBKR's words for the weekly expiry of the session tokens
+#     (`session_expired`) move the phase to login and write ${RUN_DIR}/session-expired (the
+#     epoch), but only from logged-in, login or restarting and not after the prompt cap's
+#     hold; the liveness watchdog consumes the marker and ends the Gateway for a fresh login. A
+#     completed login removes the marker before its phase is written (before_phase). A marker
+#     that cannot be written is said on stderr.
 #   - exit status is 0 at end of input.
 set -u
 # Lines are bytes here. In a UTF-8 locale bash can drop bytes when the time limit of a read
@@ -64,6 +82,9 @@ source "${LIB}/log.sh"
 source "${LIB}/login-latch.sh"
 # shellcheck source=/dev/null
 source "${LIB}/screenshot.sh"
+# For twofa_max_prompts_setting only (functions, no side effect when sourced).
+# shellcheck source=/dev/null
+source "${LIB}/restart-budget.sh"
 
 LOG_DIR="${LOG_DIR:-/var/log/ibgateway}"
 PATTERNS_FILE="${IBC_PATTERNS:-/etc/brokersre/ibc-patterns.tsv}"
@@ -71,8 +92,14 @@ KNOWN_WINDOWS_FILE="${IBC_KNOWN_WINDOWS:-/etc/brokersre/known-windows.txt}"
 IBC_CMD="${IBC_CMD:-${LIB}/ibc-cmd.sh}"
 mkdir -p "${LOG_DIR}/state"
 
-max_prompts="${TWOFA_MAX_PROMPTS:-0}"
-[[ "${max_prompts}" =~ ^[0-9]+$ ]] || max_prompts=0
+# The doctor reads the setting the same way (twofa_max_prompts_setting): 1 to 9 digits, else 0.
+# configured_prompts is the operator's cap; max_prompts the one in force, which is the implicit
+# cap only while the operator set none and no login has completed (see the header).
+configured_prompts="$(twofa_max_prompts_setting)"
+max_prompts="${configured_prompts}"
+if [ "${max_prompts}" -eq 0 ] && [[ "${BROKERSRE_FIRST_LOGIN_PROMPT_CAP:-}" =~ ^[1-9][0-9]{0,8}$ ]]; then
+  max_prompts="${BROKERSRE_FIRST_LOGIN_PROMPT_CAP}"
+fi
 prompts=0
 held=0
 
@@ -322,15 +349,82 @@ set_overdue() {
   done
 }
 
+# session_expired_request: IBKR has expired the session (ADR 0020). Only from logged-in, login
+# or restarting does the phase move to login (the Gateway is logged out: the relay closes and
+# the health check stops claiming a login) and a marker ask the liveness watchdog to end the
+# Gateway for a fresh login. A state that waits for a person (needs-human, existing-session,
+# 2fa-pending, the prompt cap's hold) or belongs to the entrypoint is left alone: invariant 6
+# never turns it into an exit, and a pending second factor is never interrupted. The marker is
+# also written when the phase file could not be written (a full log volume must not cost the
+# trip); it holds the epoch of the event. The classifier itself ends nothing.
+# Only when the trip is asked for are the windows already open (IBKR's own dialog among them)
+# no longer waited for: the watchdog ends them, and the dialog would otherwise be reported as
+# unknown_window every week. When no trip is asked for, the dialog stays open and unknown_window
+# is what points a person at it (review nit).
+# Under the prompt cap's hold a marker an earlier expiry left is removed: the hold may have
+# failed to write needs-human, and the watchdog would trip from a logged-in phase on it.
+# First of all, in every phase, a picture of the screen (only with SCREENSHOTS=yes; beside this
+# loop, like report_unknown_window's, so IBC's output pipe never waits): the watchdog ends the
+# Gateway and its dialog soon after the marker, and a person who looks later (a held start, an
+# alert) has the events and this picture of what IBKR said (review Y4). The copy waits 1 s in
+# its background job (re-review F2): IBC logs the dialog's text from its window handler, and the
+# Gateway paints the dialog after the handler returns, so a copy taken at once can show the
+# screen without it. The second is a reasoned margin, not a measured one (L43), and a watchdog
+# tick within it can still end the windows first. With screenshots off no job is started: it
+# would only sleep, holding the classifier's output open for that second.
+session_expired_request() {
+  local status=0 marker="${RUN_DIR:-/run/brokersre}/session-expired"
+  if screenshots_enabled; then
+    (
+      sleep 1
+      screenshot_save session_expired
+    ) &
+  fi
+  if [ "${held}" -ne 0 ]; then
+    rm -f "${marker}" 2>/dev/null || true
+    return 0
+  fi
+  phase_write login --only-from=logged-in,login,restarting || status=$?
+  [ "${status}" -eq 3 ] && return 0
+  forget_windows
+  # Braces: the stderr redirect must be in force before bash tries to open the marker.
+  if ! { printf '%s\n' "${EPOCHSECONDS}" >"${marker}"; } 2>/dev/null; then
+    echo "classify-ibc-log: cannot write ${marker}: the liveness watchdog will not end the expired session" >&2
+  fi
+}
+
+# before_phase EVENT: what must happen before the event's phase is written. A completed login
+# removes the expired-session marker first: the watchdog trips from logged-in whenever it finds
+# the marker, so a marker still there when logged-in is written would end the fresh login
+# (review G1). Keyed to the event, so it holds whatever phase the table gives login_completed.
+# A watchdog tick that read the marker just before this removal still trips; that window is a
+# few microseconds wide and costs one more login, bounded by the restart budget.
+before_phase() {
+  case "$1" in
+    login_completed)
+      # A login that completed after an expiry (a person at the console, IBC's own cold restart
+      # on an older Gateway) cancels the request to end the Gateway.
+      rm -f "${RUN_DIR:-/run/brokersre}/session-expired" 2>/dev/null || true
+      ;;
+  esac
+}
+
 # after_event EVENT: bookkeeping that outlives the line (the windows of a Gateway process
-# that was replaced, the second-factor prompt cap, the rejected-login latch).
+# that was replaced, the second-factor prompt cap, the rejected-login latch, an expired
+# session).
 after_event() {
   case "$1" in
     ibc_version)
       forget_windows
       ;;
+    session_expired)
+      session_expired_request
+      ;;
     login_completed)
       prompts=0
+      # The implicit cap bounds the prompts of the login nobody asked for, not those of the
+      # weeks after it (review F1): from here on the operator's cap applies (0, no cap).
+      max_prompts="${configured_prompts}"
       # These credentials work: a rejection recorded earlier no longer applies.
       login_latch_clear ibc "a login completed"
       ;;
@@ -360,6 +454,7 @@ classify_line() {
     if [[ "${line}" =~ ${regexes[${i}]} ]]; then
       matched=1
       log_event ibc "${levels[${i}]}" "${events[${i}]}" "${events[${i}]}"
+      before_phase "${events[${i}]}"
       # Once a human is needed, later lines of the stopping Gateway must not move the phase.
       if [ -n "${phases[${i}]}" ] && [ "${held}" -eq 0 ]; then
         write_phase "${phases[${i}]}"

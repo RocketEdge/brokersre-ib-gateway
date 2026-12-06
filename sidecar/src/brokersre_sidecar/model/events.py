@@ -30,19 +30,22 @@ _COUNT_RE = re.compile(r"^[0-9]{1,6}$")
 _MAX_COUNT = 999_999
 
 EVENT_DATA_WORDS: Mapping[str, frozenset[str]] = MappingProxyType(
-    {"reason": frozenset({"restart_budget_exhausted"})}
+    {"reason": frozenset({"restart_budget_exhausted", "relogin_budget_exhausted"})}
 )
 """``data`` keys kept with a word value, and the words each may hold (log contract v2).
 
 ``reason`` of ``needs_human``: ``restart_budget_exhausted`` when the gateway's restart budget
-holds a start (ADR 0019). A value outside the set is dropped with its key."""
+holds a start (ADR 0019), ``relogin_budget_exhausted`` when its cap on re-logins after an
+expired session does (ADR 0020). A value outside the set is dropped with its key."""
 
-EVENT_DATA_COUNTS: frozenset[str] = frozenset({"quick_failures", "budget"})
+EVENT_DATA_COUNTS: frozenset[str] = frozenset({"quick_failures", "relogins", "budget"})
 """``data`` keys kept with a count (a non-negative integer, stored as its ASCII digits).
 
-``quick_failures`` and ``budget`` of a ``needs_human`` that the restart budget wrote: how
-many quick failures held the start, and the limit they reached. The gateway writes them as
-strings; a JSON integer is accepted too."""
+``quick_failures`` (restart budget) or ``relogins`` (re-login cap), and ``budget``, of a
+``needs_human`` that held a start: how many quick failures held it and the budget they
+reached, or how many expired sessions (session_expired ends within 24 h) held it and the
+re-logins allowed, which they exceed by one. The gateway writes them as strings; a JSON
+integer is accepted too."""
 
 
 def _no_data() -> Mapping[str, str]:

@@ -5,6 +5,8 @@
 # increases per boot across all processes of the container: a gap in the file means a lost
 # event, but a lost event can leave no gap (docs/log-contract.md, the seq row).
 
+bats_require_minimum_version 1.5.0
+
 setup() {
   : "${BROKERSRE_LIB:?set BROKERSRE_LIB to rootfs/usr/local/lib/brokersre}"
   export LOG_DIR="$(mktemp -d)"
@@ -944,6 +946,33 @@ phase_fn() { bash -c "source '${BROKERSRE_LIB}/log.sh'; phase_write \"\$@\"" _ "
   [ ! -e "${LOG_DIR}/state/phase" ]
 }
 
+@test "phase_write --only-from=A,B,C writes over each listed phase and over no other" {
+  # H4 (ADR 0020): the classifier and the watchdog act on an expired session from logged-in,
+  # login or restarting, and never over a phase that waits for a person.
+  mkdir -p "${LOG_DIR}/state"
+  for phase in logged-in login restarting; do
+    echo "${phase}" >"${LOG_DIR}/state/phase"
+    run phase_fn stopping --only-from=logged-in,login,restarting
+    [ "$status" -eq 0 ]
+    [ "$(cat "${LOG_DIR}/state/phase")" == "stopping" ]
+  done
+  # A listed name is matched whole, never as a part of another (logged-in is not login).
+  for phase in needs-human existing-session 2fa-pending stopping stopped exited test-mode starting log logged; do
+    echo "${phase}" >"${LOG_DIR}/state/phase"
+    run phase_fn login --only-from=logged-in,login,restarting
+    [ "$status" -eq 3 ]
+    [ "$(cat "${LOG_DIR}/state/phase")" == "${phase}" ]
+  done
+  # An empty phase file matches no listed phase, not even through an empty list item.
+  : >"${LOG_DIR}/state/phase"
+  run phase_fn login --only-from=logged-in,,login
+  [ "$status" -eq 3 ]
+  rm -f "${LOG_DIR}/state/phase"
+  run phase_fn login --only-from=logged-in,login,restarting
+  [ "$status" -eq 3 ]
+  [ ! -e "${LOG_DIR}/state/phase" ]
+}
+
 @test "the entrypoint's own write is never refused (it is the one that ends the gateway)" {
   mkdir -p "${LOG_DIR}/state"
   echo stopping >"${LOG_DIR}/state/phase"
@@ -978,6 +1007,19 @@ phase_fn() { bash -c "source '${BROKERSRE_LIB}/log.sh'; phase_write \"\$@\"" _ "
   [ "${samples}" -gt 0 ]
   [ "${bad}" -eq 0 ]
   [ -z "$(find "${LOG_DIR}/state" -name 'phase.tmp*')" ]
+}
+
+@test "a phase file that cannot be written returns 1 and says nothing on stderr" {
+  # The callers decide what a failed write means (the classifier goes on, the watchdog trips
+  # anyway); bash's own "Permission denied" for the redirect was noise on the container log.
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  mkdir -p "${LOG_DIR}/state"
+  echo logged-in >"${LOG_DIR}/state/phase"
+  chmod 0500 "${LOG_DIR}/state"
+  run --separate-stderr phase_fn login
+  [ "$status" -eq 1 ]
+  [ -z "$stderr" ] || { echo "stderr: ${stderr}"; false; }
+  [ "$(cat "${LOG_DIR}/state/phase")" == "logged-in" ]
 }
 
 @test "a state directory that cannot hold a lock file does not cost the phase" {

@@ -81,7 +81,7 @@ The essential part of [`compose/docker-compose.sidecar.yml`](../compose/docker-c
 ```yaml
 services:
   sidecar:
-    image: ghcr.io/rocketedge/brokersre-ib-gateway-sidecar:0.3.1   # pin by digest in production
+    image: ghcr.io/rocketedge/brokersre-ib-gateway-sidecar:0.3.2   # pin by digest in production
     restart: unless-stopped
     stop_grace_period: 20s   # stopping takes up to 13 s; Docker's default is 10 s
     read_only: true
@@ -311,8 +311,8 @@ in `ibgw_notify_failures_total`.
 | `existing_session` | error | The phase is `existing-session`, or the gateway reported `existing_session` in the last 15 minutes. The second covers the answer in which the gateway keeps its logged-in session and the other session is told to exit (IBC's scenario 5): the phase then stays `logged-in`, and the event is the only sign that someone else used the username. | Log out the other session or give this gateway its own username. |
 | `login_stalled` | error | The gateway reports `login_stalled` (its own `LOGIN_STALL_S`) and has not reported `login_resumed`. When the gateway gives up, exits or is stopped instead, the alert is handed over ("Superseded"). | Look at the gateway screen and log. |
 | `unknown_window` | warning | The gateway reported a window it does not recognise that stayed open, while not logged in. | Handle the dialog and report its title. |
-| `gateway_exited` | critical | The gateway's liveness watchdog is ending a Gateway whose API stopped answering (`api_unresponsive` in this start and no `shutdown_requested` after it; through the phases `stopping` and `exited`, after which the container exits 75 and its restart policy logs in again), or the phase is `exited` (IBC ended on its own), or the gateway's boot id changed without a `shutdown_requested` event (the container exited, was killed or crashed; reported for 15 minutes). | Read the container log, then start the container when it is safe (new login and 2FA). |
-| `gateway_stopped` | info | The phase is `stopped`, or `stopping` after a `shutdown_requested` event of this start: a shutdown was requested. `stopping` after the watchdog's `api_unresponsive` is `gateway_exited`; `stopping` before either event has been read decides nothing yet. | Nothing, if the stop was intended. |
+| `gateway_exited` | critical | The gateway's liveness watchdog is ending a Gateway whose API stopped answering or whose session IBKR expired (`api_unresponsive` or `session_expired_relogin` in this start and no `shutdown_requested` after the newer of them; through the phases `stopping` and `exited`, after which the container exits 75 and its restart policy logs in again), or the phase is `exited` (IBC ended on its own), or the gateway's boot id changed without a `shutdown_requested` event (the container exited, was killed or crashed; reported for 15 minutes). | Read the container log, then start the container when it is safe (new login and 2FA). |
+| `gateway_stopped` | info | The phase is `stopped`, or `stopping` after a `shutdown_requested` event of this start: a shutdown was requested. `stopping` after the watchdog's `api_unresponsive` or `session_expired_relogin` is `gateway_exited`; `stopping` before either event has been read decides nothing yet. | Nothing, if the stop was intended. |
 | `api_unhealthy` | error | The status has been `down`, `degraded` or `client_id_in_use` for 5 minutes. A lost IBKR link inside a [reset window](#ibkr-reset-windows) of `IBKR_REGION` is excused; a failed API handshake and a zombie gateway never are. | Read `/status` for the reason. Do not restart blindly. |
 | `restart_storm` | error | 3 or more gateway starts within 30 minutes. | Stop the restart loop and read the first error. |
 | `resource_alert` | error | The gateway reports `memory_high` (until `memory_ok`), or an `oom_kill` in the last 15 minutes. | Raise the memory limit or lower the Java heap. |

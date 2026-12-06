@@ -17,7 +17,9 @@ The gateway bounds such a loop itself with its restart budget
 exhausted"). So this alert can come first, and the hold follows when the loop fits five
 quick failures into the 30 minutes. A slower loop (a start every ten minutes, say) never
 does: this alert is then the only one. `RESTART_BUDGET=0` switches the budget off; then
-nothing in the image stops the loop.
+nothing in the image stops the loop. Re-logins after an expired session have a cap of their
+own, `RESTART_BUDGET_RELOGINS` (2) within 24 hours
+([ADR 0020](../../adr/0020-session-expired-relogin.md)), because each lived long.
 
 ## Check first
 
@@ -25,11 +27,11 @@ nothing in the image stops the loop.
   and `docker events --since 1h --filter container=<container>`.
 - The usual sources: Docker's restart policy after the gateway exits each time (status 75:
   IBC ended on its own, or the image's liveness watchdog ended a Gateway that hung after
-  its login); a tool that restarts unhealthy containers (the gateway is unhealthy on purpose
+  its login or whose session IBKR expired); a tool that restarts unhealthy containers (the gateway is unhealthy on purpose
   while it logs in); a deployment job that runs repeatedly; a host that reboots.
 - The first error of one start, not the last line of the last one:
   `docker compose ... logs --since 1h ib-gateway`. Look for `doctor_failed`, `ibc_exited`,
-  `api_unresponsive`, `oom_kill`, `dirs_not_writable`.
+  `api_unresponsive`, `session_expired_relogin`, `oom_kill`, `dirs_not_writable`.
 - How many quick failures the budget has on record (times and boot ids only):
   `docker compose ... exec ib-gateway cat //var/log/ibgateway/state/restart-budget`.
 

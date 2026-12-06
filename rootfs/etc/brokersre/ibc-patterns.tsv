@@ -1,6 +1,8 @@
 # IBC log classification (log contract v2). Tab-separated: event<TAB>extended-regex<TAB>phase<TAB>level
 # Lines starting with # are comments. The regex is matched against the whole IBC log line with
-# bash's [[ =~ ]] (POSIX ERE). Columns are separated by single tabs. Only the phase may be
+# bash's [[ =~ ]] (glibc's POSIX ERE, which also reads \s); write only what Python's re reads
+# the same way too, because the BrokerSRE agent compiles this table with it
+# (tests/bats/ci/ibc-patterns-python.bats). Columns are separated by single tabs. Only the phase may be
 # empty, meaning "no phase change"; the level is info, warn or error. The classifier skips a
 # row it cannot use and says so on stderr (classify-ibc-log.sh, table_row_problem).
 #
@@ -11,7 +13,14 @@
 #            paper logins, 2026-11-15 UTC, tests/fixtures/ibc-real-paper-login.log) and
 #            daily_restart (2026-12-05, tests/fixtures/ibc-real-paper-daily-restart.log).
 #   SOURCE = the exact text IBC 3.24.2's source code logs, not yet seen in a real log: every
-#            other row.
+#            other row but session_expired.
+#   SCREEN = session_expired (ADR 0020): IBKR's own words, read from a screenshot of the
+#            Gateway's "IBKR Gateway" dialog on the paper soak (IB Gateway 10.50.1j,
+#            2026-12-06, the weekly expiry of the session tokens). IBC 3.24.2 does not log
+#            them (tests/fixtures/ibc-real-session-expired.log: only the dialog's labels); the
+#            IBC fork 3.24.2-rocketedge.2 logs the dialog's text as one line
+#            "IBC: Gateway dialog text: ...", which is what this row is for. Not yet seen in a
+#            real log: the first expiry on the new IBC is the proof.
 # A window that IBC handles is classified from the line IBC's handler logs, not from the
 # window's title: IBC recognises its windows by a title that CONTAINS a text, without regard to
 # case (SwingUtils.titleContains), and the Gateway decorates some titles with the account id and
@@ -85,6 +94,26 @@
 #   twofa_dialog may never fire on Gateway 10.16 and later: there the login frame itself turns
 #     into the prompt and IBC logs only "Second Factor Authentication initiated"
 #     (AbstractLoginHandler.java). The prompt cap counts twofa_initiated only.
+#
+# session_expired (ADR 0020) is the first row, so that no later row takes a line that carries
+# IBKR's words. It matches them anywhere in a line, with any run of white space between the
+# words: the fork's one-line form, which is the one relied on, and the same words in a label echo
+# (older Gateways put the message in a label), on a continuation line (IBC prefixes only the
+# first line of a message with "IBC:") or in the Login Error handler's dump (HTML that Swing may
+# wrap inside the phrase; then it is missed). Case: the sentence case seen on 2026-12-06 (the
+# first letter in either case, every other letter as seen); an all-caps rendering of the message
+# would not match (docs/limitations.md L43). Any word may be "[USERNAME]": the fork shows that
+# in place of a configured user name, as a whole word in any case (SwingUtils.maskUserNames), so
+# a user name that equals a word of the phrase masks it there. White space is written \s, not
+# [[:space:]]: the BrokerSRE agent vendors this table and compiles each regex with Python's re,
+# which reads [[:space:]] as a set and a literal "]" and never matched this row (review nit,
+# tests/bats/ci/ibc-patterns-python.bats); glibc's regex, which bash uses here, reads \s too.
+# The row sets no phase: the classifier moves the phase to login only from logged-in, login or
+# restarting and leaves a marker for the liveness watchdog (classify-ibc-log.sh,
+# session_expired_request), so a state that waits for a person is never overwritten. A line
+# that merely quotes the words costs one extra login, bounded by the restart budget's daily cap
+# on such re-logins.
+session_expired	([Ss]ecurity|\[USERNAME\])\s+(tokens|\[USERNAME\])\s+(associated|\[USERNAME\])\s+(with|\[USERNAME\])\s+(your|\[USERNAME\])\s+(login|\[USERNAME\])\s+(credentials|\[USERNAME\])\s+(have|\[USERNAME\])\s+(expired|\[USERNAME\])		warn
 twofa_initiated	IBC: Second Factor Authentication initiated	2fa-pending	warn
 twofa_dialog	detected (dialog|frame) entitled: .*Second Factor Authentication.*; event=(Opened|Activated)	2fa-pending	warn
 twofa_timeout	IBC: Re-login after second factor authentication timeout in	login	warn

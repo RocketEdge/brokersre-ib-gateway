@@ -37,6 +37,31 @@ everything below is an addition a reader may ignore):
 - the container exits with **75** when IBC ended and nobody asked for it (it used to pass IBC's
   own status on, often 0); see "Container exit status".
 
+**Refined on 2026-12-06 without a new version** (a session IBKR expired,
+[ADR 0020](adr/0020-session-expired-relogin.md); no existing key, event, level, phase token or
+path changed, everything below is an addition a reader may ignore):
+
+- the new event `session_expired` (warn, source `ibc`), classified from the line the IBC fork
+  logs for the Gateway's dialog (`IBC: Gateway dialog text: ...`, IBC `3.24.2-rocketedge.2` and
+  later) when IBKR has expired the session's tokens; the classifier moves the phase to `login`
+  when it was `logged-in`, `login` or `restarting`;
+- the new event `session_expired_relogin` (warn, source `healthcheck`): the liveness watchdog
+  ends that Gateway so that the container's restart policy starts a new login with full
+  authentication; `ibc_exited` then has `cause` `session_expired`, and the restart budget
+  records the end with kind `session_expired`;
+- `needs_human` has the new `data.reason` `relogin_budget_exhausted` when IBKR
+  expired the session more often within 24 h than `RESTART_BUDGET_RELOGINS` allows re-logins
+  (`N` allows `N`; the start after the (N+1)-th expiry holds);
+- the watchdog now writes `stopping` over `login` and `restarting` too, for this trip only
+  (section "Phase file"); two run-directory markers, `session-expired` and `relogin-tripped`;
+- `config_rendered` and `config_custom` have the new `data` key `twofa_max_prompts`: the
+  second-factor prompt cap this start's classifier begins with, `TWOFA_MAX_PROMPTS` when it sets
+  one, else `3` when the restart budget's record holds a `session_expired` end within the last
+  24 h after the last requested stop (a re-login after an expired session, or a start that
+  follows one within the day), else `0` (no cap); an implicit `3` applies until the start's
+  first completed login only, then `TWOFA_MAX_PROMPTS` applies as set; the key is absent when
+  the entrypoint set no cap.
+
 **Refined again on 2026-12-05 without a new version** (window titles; no key, event, level,
 phase, path or meaning changed):
 
@@ -114,7 +139,9 @@ and events it does not know.
 ### Events of the entrypoint and its helpers
 
 `container_start` (data: versions, channel, mode, instance), `config_rendered` and
-`config_custom` (data: `config_hash`, a fingerprint of the non-secret configuration),
+`config_custom` (data: `config_hash`, a fingerprint of the non-secret configuration, and
+`twofa_max_prompts`, the second-factor prompt cap this start's classifier begins with; an
+implicit cap, set when `TWOFA_MAX_PROMPTS` sets none, applies until the first completed login),
 `config_missing`, `config_conflict`, `config_invalid`, `secret_unreadable`, `dirs_not_writable`,
 `jts_ini_written`, `jts_ini_kept` (jts.ini already has `TimeZone=` `TIME_ZONE`),
 `jts_ini_time_zone_set` (data: `from`, `to`; an existing jts.ini took the zone of this start;
@@ -132,7 +159,8 @@ minimal one), `xvfb_started`, `xvfb_failed`, `vnc_disabled`, `vnc_enabled`,
 
 Screenshots (opt-in, `SCREENSHOTS=yes`; source `xvfb`): `screenshot_saved` (info; data:
 `file` relative to the log volume, `reason`, `bytes`) for every picture of the Gateway's
-screen saved to `screens/`, taken after `unknown_window`, after `login_stalled` and on
+screen saved to `screens/`, taken after `unknown_window`, after `login_stalled`, at
+`session_expired` (reason `session_expired`, before the watchdog ends the Gateway) and on
 request; `screenshot_failed` (warn) when the copy could not be written;
 `screenshots_unavailable` (warn) when the framebuffer file could not be set up at start. No
 event ever carries the picture or a window title.
@@ -150,9 +178,10 @@ Self-healing ([ADR 0019](adr/0019-bounded-self-healing.md)):
 
 | Event | Level | Source | When and `data` |
 |---|---|---|---|
-| `ibc_exited` | warn | `ibc` | IBC ended (unchanged name, level and message). `data`: `ibc_status` (IBC's own exit status; 137 when the watchdog ended it), `phase` (the phase at that moment), `uptime_s` (seconds since this container start), `cause` (`ibc`: it ended by itself; `liveness`: the watchdog ended it) and, when the container then exits, `exit_code` (`75`). Without `exit_code` the phase was `needs-human` and the container is held |
+| `ibc_exited` | warn | `ibc` | IBC ended (unchanged name, level and message). `data`: `ibc_status` (IBC's own exit status; 137 when the watchdog ended it), `phase` (the phase at that moment), `uptime_s` (seconds since this container start), `cause` (`ibc`: it ended by itself; `liveness`: the watchdog ended a hung Gateway; `session_expired`: the watchdog ended a Gateway whose session IBKR expired, ADR 0020) and, when the container then exits, `exit_code` (`75`). Without `exit_code` the phase was `needs-human` and the container is held |
 | `api_unresponsive` | error | `healthcheck` | the liveness watchdog found a logged-in Gateway whose API missed `LIVENESS_FAILURES` handshakes in a row and is ending it. `data`: `failures`, `interval_s`, `port`. An `ibc_exited` with `cause` `liveness` follows |
-| `needs_human` | error | `entrypoint` | (one more use of the existing event) a start held by the restart budget: no login is attempted, phase `needs-human`, the container stays up. `data`: `reason` (`restart_budget_exhausted`), `quick_failures`, `budget`, `window_s`, `min_uptime_s`. A requested stop (`docker restart`) releases it |
+| `session_expired_relogin` | warn | `healthcheck` | the liveness watchdog read the classifier's `session_expired` marker and is ending the Gateway whose session IBKR expired ([ADR 0020](adr/0020-session-expired-relogin.md)), from phase `logged-in`, `login` or `restarting` (any other phase abandons the trip). An `ibc_exited` with `cause` `session_expired` follows, and the container exits 75 for a new login with full authentication |
+| `needs_human` | error | `entrypoint` | (one more use of the existing event) a start held by the restart budget: no login is attempted, phase `needs-human`, the container stays up. `data`: `reason` (`restart_budget_exhausted`), `quick_failures`, `budget`, `window_s`, `min_uptime_s`; or, when IBKR expired the session more often within 24 h than `RESTART_BUDGET_RELOGINS` allows re-logins (`N` allows `N`), `reason` (`relogin_budget_exhausted`), `relogins` (the `session_expired` ends counted, one more than `budget`), `budget` (the re-logins allowed), `window_s` (`86400`). A requested stop (`docker restart`) releases it |
 
 ### Events of the break-glass console (`src` = `vnc`)
 
@@ -178,6 +207,7 @@ can shape is echoed. The events carry no password and no username.
 
 | Event | Level | Phase set | Source line pattern | Evidence |
 |---|---|---|---|---|
+| `session_expired` | warn | `login`, set by the classifier and only over `logged-in`, `login` or `restarting` (no phase in the table) | any line that contains `security tokens associated with your login credentials have expired` (either case of the first letter and every other letter as seen on 2026-12-06, so an all-caps rendering does not match; any white space between the words; `[USERNAME]`, the fork's mask of a configured user name, in place of any one word): IBKR's text in the line the IBC fork logs for a Gateway dialog (`IBC: Gateway dialog text: Connection to server failed: The security tokens ...`, IBC `3.24.2-rocketedge.2` and later), and the same text in a label echo or a continuation line. H4 needs that IBC: with an older one only a label echo can match (a Gateway that puts the message in a label; Gateway 10.50 does not). Unless the prompt cap holds the start, it leaves the marker `/run/brokersre/session-expired` for the liveness watchdog (`session_expired_relogin`); IBC 3.24.2 itself logs only the dialog's labels, so its dialog stays an `unknown_window` | real log of the dialog, 10.50.1j (2026-12-06 UTC); the fork's line from its source |
 | `twofa_initiated` | warn | `2fa-pending` | `IBC: Second Factor Authentication initiated` | IBC source |
 | `twofa_dialog` | warn | `2fa-pending` | `detected dialog\|frame entitled: <title containing Second Factor Authentication>; event=Opened\|Activated` | IBC source |
 | `twofa_timeout` | warn | `login` | `IBC: Re-login after second factor authentication timeout in` | IBC source |
@@ -190,7 +220,7 @@ can shape is echoed. The events carry no password and no username.
 | `login_dialog` | info | `login` | `IBC: Login dialog WINDOW_OPENED` | real log, 10.50.1g |
 | `ibc_version` | info | `login` | `IBC: version: <number>` and nothing after it (Gateway text that IBC echoes after the `IBC:` prefix and that begins with `version` is no new IBC) | real log, 10.50.1g |
 | `unknown_window` | warn | (none) | a window whose title is in neither this table nor `known-windows.txt` has stayed open for `UNKNOWN_WINDOW_GRACE_S` seconds (default 10; `0`: reported the moment it opens). What ends the wait without an event: IBC reports the window closed (of several waiting windows with one title, the newest counts as the one that closed), a new IBC starts (its `version` line: the Gateway process was replaced), or IBC's output ends. A frame whose title ends with an ellipsis is a start-up step, never unknown | real: the paper-account `Warning` that IBC accepts after every paper login is gone after 0.3 s and is not reported (`tests/fixtures/ibc-real-paper-login.log`); the frame `<account id> Exit Session Setting` that the Gateway shows for about 4.5 minutes before its daily restart is a known window (`tests/fixtures/ibc-real-paper-daily-restart.log`), its `Restart in progress` dialog deliberately is not. The list holds only windows that may stay open past the grace period with nobody having to act (2026-12-05): a window IBC answers at once is never listed, so one IBC failed to answer is reported |
-| `needs_human` | error | `needs-human` | more than `TWOFA_MAX_PROMPTS` second-factor prompts without a login (off by default) | IBC source |
+| `needs_human` | error | `needs-human` | more than `TWOFA_MAX_PROMPTS` second-factor prompts without a login (off by default), or, when that sets no cap, more than 3 before the first completed login of a start within 24 h after a `session_expired` end with no requested end since (`config_rendered` `data.twofa_max_prompts`) | IBC source |
 
 "Real log" means the line was seen in this image's IBC output and is covered by
 `tests/fixtures/ibc-real-failed-login.log` (a rejected login, 2026-11-11) or
@@ -252,21 +282,22 @@ Each is emitted once when its condition starts and once when it ends.
 One token and a newline, written atomically (temporary file and rename). It has three
 writers, the entrypoint, the IBC classifier and the liveness watchdog; their writes are
 serialised (`phase_write` in `log.sh`, lock file `state/.phase.lock`), so a reader never sees
-an empty or mixed file. The watchdog writes only `stopping`, and only while the phase is
-`logged-in`: it reads and writes in one step under the lock, and any other phase abandons its
-trip. Once the phase is `stopping`, `stopped` or `exited` only the entrypoint changes it: a
+an empty or mixed file. The watchdog writes only `stopping`: for a hung API only while the
+phase is `logged-in`, for a session IBKR expired (ADR 0020) while it is `logged-in`, `login`
+or `restarting`. It reads and writes in one step under the lock, and any other phase abandons
+its trip. Once the phase is `stopping`, `stopped` or `exited` only the entrypoint changes it: a
 late line of IBC's output still becomes an event but no longer moves the phase.
 
 | Phase | Meaning |
 |---|---|
 | `starting` | container start, before IBC |
-| `login` | IBC is logging in (also after a second-factor timeout or a re-login request) |
+| `login` | IBC is logging in (also after a second-factor timeout or a re-login request, and after IBKR expired the session: `session_expired`) |
 | `2fa-pending` | IBKR waits for a second factor; a person must approve it |
 | `logged-in` | login completed; the API is expected to be usable |
 | `restarting` | daily restart in progress |
 | `existing-session` | another session of the same username exists, and this gateway is not logged in, gives its session up, or waits for a person (`manual`); a gateway that keeps its logged-in session (IBC's scenario 5) stays `logged-in` and reports only the event `existing_session`. In `manual` mode, and after IBC's scenario 3 following a re-login, the phase can stay here while the session works, until the next login ([limitations](limitations.md), L09) |
-| `needs-human` | nothing will change until a person acts: IBKR rejected the login (in this start, or in an earlier one with the same secret files: `login_rejected_latched`), the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts, or the restart budget is exhausted (`needs_human` with `data.reason` `restart_budget_exhausted`). The container stays up and unhealthy; it does not exit, so a restart policy cannot start another login |
-| `stopping`, `stopped` | graceful shutdown; `stopping` also while the liveness watchdog ends a hung Gateway |
+| `needs-human` | nothing will change until a person acts: IBKR rejected the login (in this start, or in an earlier one with the same secret files: `login_rejected_latched`), the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts (or after the implicit 3 at the first login of a start within 24 h after an expired session, no requested stop since), or the restart budget is exhausted (`needs_human` with `data.reason` `restart_budget_exhausted`, or `relogin_budget_exhausted` when IBKR expired the session more often than the re-logins allowed). The container stays up and unhealthy; it does not exit, so a restart policy cannot start another login |
+| `stopping`, `stopped` | graceful shutdown; `stopping` also while the liveness watchdog ends a hung Gateway or one whose session IBKR expired |
 | `exited` | IBC exited on its own, or the watchdog ended it; the container exits 75 |
 | `test-mode` | `IBC_LAUNCH=no` |
 
@@ -285,8 +316,10 @@ fires. Decide "a person is needed" from the events: a `twofa_initiated` without 
 |---|---|---|
 | `state/phase`, `state/boot_id` | entrypoint, classifier | see above (`state/.phase.lock` is the writers' lock; it carries no information) |
 | `state/login-rejected` | classifier; removed by the entrypoint or the classifier | present while a rejected login is on record: one line `v1 <fingerprint> <UTC time>`. The fingerprint is `files:<16 hex>` (from the modification times of the secret files), `env`, `none` or `unknown`; it holds no part of a credential |
-| `state/restart-budget` | entrypoint | the restart budget's record ([ADR 0019](adr/0019-bounded-self-healing.md)): one line per fact, oldest first, at most max(100, 2 × `RESTART_BUDGET` + 10): `v1 start <epoch> <boot_id>` and `v1 end <epoch> <boot_id> <kind>` with kind `requested`, `ibc`, `liveness` or `preflight`. `<epoch>` is UTC seconds, 1 to 12 digits without a leading zero (other lines are skipped). An end's epoch is when the start stopped being useful: the time of the end, except for `liveness`, where it is the last answered handshake (the start's own epoch when none was answered). Times and boot ids only |
+| `state/restart-budget` | entrypoint | the restart budget's record ([ADR 0019](adr/0019-bounded-self-healing.md)): one line per fact, oldest first, at most max(100, 2 × `RESTART_BUDGET` + 10, 2 × `RESTART_BUDGET_RELOGINS` + 10): `v1 start <epoch> <boot_id>` and `v1 end <epoch> <boot_id> <kind>` with kind `requested`, `ibc`, `liveness`, `preflight` or `session_expired`. `<epoch>` is UTC seconds, 1 to 12 digits without a leading zero (other lines are skipped). An end's epoch is when the start stopped being useful: the time of the end, except for `liveness`, where it is the last answered handshake (the start's own epoch when none was answered), and for `session_expired`, where it is the epoch of the watchdog's trip, read from `/run/brokersre/relogin-tripped`. Times and boot ids only |
 | `/run/brokersre/liveness-tripped` | liveness watchdog; read by the entrypoint | not on the log volume: present once the watchdog has tripped in this start. One line, the epoch of the last answered handshake or `never`; the entrypoint records it as the `liveness` end's epoch |
+| `/run/brokersre/session-expired` | classifier; read and removed by the liveness watchdog | not on the log volume: present from `session_expired` until the watchdog's next tick removes it, or a completed login does first. With `LIVENESS_ACTION=none` no watchdog runs: the marker stays, unread, until a completed login or the next start (the entrypoint removes it before IBC starts). A marker the watchdog cannot remove is acted on once (it remembers the epoch) and said once on its stderr. One line, the epoch of the event ([ADR 0020](adr/0020-session-expired-relogin.md)) |
+| `/run/brokersre/relogin-tripped` | liveness watchdog; read by the entrypoint | not on the log volume: present once the watchdog has ended an expired session in this start. One line, the epoch of the trip; the entrypoint records it as the `session_expired` end's epoch. The entrypoint removes all three markers before IBC starts |
 | `events/events.jsonl` | every component, through `log.sh` | the events, identical to stdout |
 | `metrics/metrics.jsonl` | `sampler.sh` | one resource sample per line (below) |
 | `screens/<UTC time>-<reason>.xwd` | `screenshot.sh`, only with `SCREENSHOTS=yes` | pictures of the Gateway's virtual screen in XWD format, mode 0600, the newest `SCREENSHOT_KEEP` kept. They can show the username and account information: a consumer must not ship or publish them |
@@ -370,8 +403,9 @@ TCP connection (4001 live, 4002 paper). `--start-period=300s`. With `IBC_LAUNCH=
 the relay listens. The health check itself acts on nothing. Separately, the liveness watchdog
 (`liveness.sh`, on unless `LIVENESS_ACTION=none`, [ADR 0019](adr/0019-bounded-self-healing.md))
 runs the handshake below every `LIVENESS_INTERVAL_S` while the phase is `logged-in` and ends a
-Gateway that misses `LIVENESS_FAILURES` in a row; nothing else in the image ends the Gateway
-unasked.
+Gateway that misses `LIVENESS_FAILURES` in a row. It also ends a Gateway whose session IBKR
+expired (`session_expired`, ADR 0020) at its next tick, so that a new login with full
+authentication follows; nothing else in the image ends the Gateway unasked.
 
 The stop sequence, used by the watchdog and by a requested stop (SIGTERM): SIGKILL to IBC's
 start script (`ibcstart.sh` traps TERM and, with an autorestart file present, starts a new
@@ -386,7 +420,7 @@ Gateway when the JVM ends), IBC's `STOP` through the command server, a wait for 
 |---|---|
 | 0 | a requested stop (SIGTERM or SIGINT: `docker stop`, `docker restart`, a re-create), and `IBC_LAUNCH=no` when the relay ends |
 | 1 | the start was stopped before IBC: a failed preflight (`doctor_failed`), an unwritable directory (`dirs_not_writable`), an invalid setting (`config_invalid`) and the other configuration errors |
-| 75 | IBC ended and nobody asked for it, or the liveness watchdog ended a hung Gateway (`ibc_exited` with `exit_code` `75`). Every restart policy, `on-failure` included, starts a new login; the restart budget bounds how often |
+| 75 | IBC ended and nobody asked for it, or the liveness watchdog ended a hung Gateway or one whose session IBKR expired (`ibc_exited` with `exit_code` `75`). Every restart policy, `on-failure` included, starts a new login; the restart budget bounds how often |
 
 A state that needs a person never exits: the container stays up in phase `needs-human`.
 

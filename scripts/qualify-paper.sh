@@ -139,10 +139,12 @@ expected_events="container_start ibc_starting login_dialog login_completed relay
 # The events that say the Gateway's session ended or waits for a person: IBC ended, the
 # entrypoint holds the container for a person, the liveness watchdog found the API dead
 # (api_unresponsive, from the self-healing change of ADR 0019; an image without it never
-# writes the event). A good run has none: the events are copied before the script's own stop.
+# writes the event), IBKR expired the session (session_expired from the classifier, and
+# session_expired_relogin when the watchdog ends the Gateway for a new login; ADR 0020).
+# A good run has none: the events are copied before the script's own stop.
 # The entrypoint can hold a container after IBC ended, so "it still runs" alone is no proof
 # that the Gateway stayed logged in (2026-12-05 review).
-ended_events="ibc_exited needs_human api_unresponsive"
+ended_events="ibc_exited needs_human api_unresponsive session_expired session_expired_relogin"
 settle_phase=""
 events_file="${out_dir}/events.jsonl"
 # The image reports a window nobody handles only once it has stayed open for its grace period

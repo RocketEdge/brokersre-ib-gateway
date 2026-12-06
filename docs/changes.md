@@ -5,6 +5,142 @@ Next step.
 
 ## Change History
 
+### 2026-12-06 — A Gateway whose session IBKR expired is ended for a fresh login (H4, ADR 0020)
+
+- **What changed:** the classifier turns IBKR's expiry text ("The security tokens associated
+  with your login credentials have expired", in the line the IBC fork `3.24.2-rocketedge.2`
+  logs for a Gateway dialog) into the event `session_expired`, moves the phase to `login` and
+  leaves `/run/brokersre/session-expired`, but only over `logged-in`, `login` or `restarting`
+  and not after the second-factor cap held the start. At its next tick the liveness watchdog
+  ends that Gateway like a hung one (phase `stopping`, event `session_expired_relogin`, IBC's
+  script first, the `autorestart` files with the expired tokens removed before and after the
+  stop); the container exits 75 with cause `session_expired`, and the restart policy logs in
+  with full authentication. A new cap, `RESTART_BUDGET_RELOGINS` (2 within 24 h), holds the
+  next start (`needs_human`, reason `relogin_budget_exhausted`), because such starts live long
+  and the quick-failure count never sees them. `LIVENESS_ACTION=none` switches H4 off with H3.
+  The doctor warns about the cap at 0 and about a live account without `TWOFA_MAX_PROMPTS`
+  (the weekly prompt then repeats about every 190 s). Sidecar 0.3.2 reports the trip as
+  `gateway_exited` and names the cap's hold. `detect-ibc-release.yml` pins through the new
+  `scripts/pin-ibc-release.sh`, which finds the fork's zips named after the tag.
+- **Result:** the 2026-12-06 soak outage (19 minutes logged out at IBKR's expiry dialog, with
+  the phase `logged-in`, a healthy container and answered handshakes) is now an event, a
+  phase change, an alert and an automatic full login, bounded. New tests: 15 classifier, 13
+  watchdog, 10 budget, 6 doctor, 2 `log.sh`, 9 `pin-ibc-release`, 2 `qualify-paper`, 14 sidecar
+  cases; container suite 27/27 (the H4 scenarios fail on the previous entrypoint).
+- **What did not work / what was learned:** IBC 3.24.2 echoes only a dialog's labels, and Gateway
+  10.50 puts the message in a text pane, so the stock IBC log never named the cause; the fork
+  had to log the pane's text. The handshake and the health check both succeed on a logged-out
+  Gateway, so no probe of the image could see the expiry. Bash reports a failed redirect on the
+  old stderr when `2>/dev/null` follows it (`cmd >file 2>/dev/null` opens `file` first): every
+  new quiet write groups the redirect in braces; ten older sites (seven writes, three reads) are
+  listed in the todo. The migration script's name list had to learn the new variable (its sync
+  test with the doctor caught it). The ADR index had no line for ADR 0019.
+- **Review round** (independent review of #75, 2026-12-06 and 07; every finding fixed test
+  first, a mutant as the red where a test had passed without the feature):
+  - **What changed:** `RESTART_BUDGET_RELOGINS=N` now allows N re-logins and holds the start
+    after the (N+1)-th expiry (it held at the N-th, so the default 2 allowed one; Y2). With
+    `TWOFA_MAX_PROMPTS` at 0, a start within 24 h of an expiry end runs its classifier with a
+    prompt cap of 3, reported in `config_rendered` (Y3); `TWOFA_MAX_PROMPTS` is read by one
+    function for the classifier, the budget and the doctor. The classifier saves a screenshot at
+    `session_expired`, in every phase, and the held start's advice points to it instead of to
+    a dialog the watchdog has closed (Y4). A container scenario puts stale `session-expired` and
+    `relogin-tripped` markers into a created container (Y5). `scripts/pin-ibc-release.sh` pins
+    the upstream zip only for `.1` (Y6). A completed login removes the marker before it writes
+    `logged-in` (G1); a marker the watchdog cannot remove is acted on once, and H3 goes on (G2);
+    the settings path is checked as given, then canonicalised, before any `find -delete` (G3);
+    three tests that passed without their feature were made to fail on the review's mutants
+    B5, L8 and L12 (G4 to G6). The windows are forgotten only when a trip is asked for, so a
+    dialog that stays open is still reported; the prompt cap's hold removes an older marker;
+    the doctor reports every self-healing problem on its own line; the entrypoint reads the trip
+    markers quietly (`liveness_marker_value`). The `session_expired` row accepts the fork's
+    `[USERNAME]` in place of any word and writes white space `\s`; a new CI test compiles every
+    row with Python's `re`. Docs: the IBC H4 needs (Y1), the record's real length, the marker's
+    lifetime with `LIVENESS_ACTION=none`, STOP behind the dialog as observed, one real
+    observation instead of a predictable hour, L43 and L42 (G7).
+  - **Result:** 30 new bats tests (four of them replace older ones): classify 5, liveness 7,
+    budget 8, doctor 1, render 2, screenshot 2, `start-ibc` 2 (new file), `pin-ibc-release` 1 and
+    the Python reader of the table 2 (new CI file); sidecar cases updated; two new container
+    checks (the expiry re-login's prompt cap, the stale markers). Killed on the final code: the
+    review's mutants B5, L8 and L12, a quiet-read mutant, and an image without the stale-marker
+    removal (the watchdog ended the fresh start 0.5 s in). Gates on an image built from the
+    round's last commit that changes `rootfs/`: unit suite 771/771 in the image (no skip),
+    self-healing container group 29/29, CI bats 488/488 (six skipped: they need Docker inside
+    the container, in `bake-env`, `build-context` and `dockerfile-stamp`, none touched), sidecar
+    1059 passed and 2 skipped at 97.13 % coverage with ruff, black and mypy clean, shellcheck
+    0.11.0 and shfmt 3.14.1 clean on the 16 changed shell files, the 10 Mermaid diagrams of the
+    touched files render (mermaid-cli 11.12.0), gitleaks 8.30.1 finds nothing in the changed
+    files.
+  - **What did not work / what was learned:** an off-by-one hid in a name: the budget compared
+    the count of expiry ends with the cap, but the first end is not a re-login. The
+    `[[:space:]]` class that bash reads is a set and a literal `]` to Python's `re`, so the row
+    compiled in the BrokerSRE agent's vendored-table test with eight FutureWarnings and never
+    matched there; nothing in this repository read the table with Python until now. Three tests
+    passed with their feature deleted because a neighbouring guard or a loose fixture did the
+    work (a relative path that named nothing, starts spaced under the minimum uptime, a stop
+    that ends the script anyway). A design that remembered every acted-on marker broke the
+    "abandoned trip, same epoch again" case; only an unremovable marker is remembered now. The
+    Y5 scenario first made `run_container` a `docker create` plus `docker start`, the same to
+    Docker but not to `build-image.bats`, whose docker stub expects the smoke test's
+    `run -d --name ibgw-test`: a run without curl skipped that file and hid it; with curl it
+    failed, and `run_container` keeps `docker run -d` (one `test_container` builds both).
+- **IBC pin** (2026-12-06, in this pull request so that H4 is live when it merges, review Y1):
+  RocketEdge/ibc#1 merged as `b35bfe0` and released as `3.24.2-rocketedge.2` by the fork's
+  `release.yml` (signed, with provenance). `scripts/pin-ibc-release.sh 3.24.2-rocketedge.2`
+  pinned `IBCLinux-3.24.2-rocketedge.2.zip` (SHA-256 `1d8319c3…573a`, computed from the
+  downloaded bytes); the README table follows. Its files equal the 3.24.2 install except
+  `IBC.jar` and `version`, and that jar holds the same entries, byte for byte, as the jar built
+  with `ant clean dist` from the tree of the fork's head `e4299ef` (equal to the merge's tree)
+  that ran the BrokerSRE paper soak's Gateway from 2026-12-06 15:34 UTC: paper login in 6.9 s,
+  `IBC: version: 3.24.2-rocketedge.2` logged, no exception. A new CI test
+  (`tests/bats/ci/ibc-pin.bats`) fails while `versions.json` pins a fork release before
+  `rocketedge.2` or upstream's zip (red on `3.24.2-rocketedge.1`, green on the pin).
+- **Re-review round** (re-review of #75 at `9218241`, 2026-12-07; no red finding; F1 and F2 as
+  decided in the re-review, N4 needs no action):
+  - **What changed:** the implicit second-factor cap of 3 now ends at the start's first
+    completed login (F1). `start_ibc` hands the classifier the operator's `TWOFA_MAX_PROMPTS`
+    unchanged and the start's cap apart, as the internal `BROKERSRE_FIRST_LOGIN_PROMPT_CAP`
+    (always set, so the container's environment never reaches it; not a setting); the classifier
+    applies it only while `TWOFA_MAX_PROMPTS` sets no cap and puts the operator's cap back at
+    `login_completed`. An explicit cap is unaffected; which starts get the implicit one is
+    unchanged (a start after an `ibc`, `liveness` or `preflight` end within the day too, the
+    re-review's probe 1, as intended); `config_rendered` still reports the cap a start begins
+    with. Every text that said "capped at 3 for 24 h" (README, env-vars, the doctor, the spec,
+    both runbooks, the log contract, the event schema, ADR 0020, L43) states this rule. The
+    `session_expired` screenshot waits 1 s in its background job, so that IBKR's dialog is drawn
+    (F2; L43 calls the second a reasoned margin, not a measured one); with screenshots off no job
+    is started. The README's `SCREENSHOTS` row names `session_expired` (N1). ADR 0020 and
+    `restart_budget_keep_lines` no longer claim that the record never cuts a large re-login cap
+    short (N2). The doctor's live warning says "unset, 0 or not a whole number of 1 to 9 digits
+    (no cap)", as the shared reading does, and so does the env-vars row (N3).
+  - **Result:** new bats tests: classify 3, `start-ibc` 1 (two more rewritten), screenshot 1,
+    doctor 1 (one more changed). Reds: F1 the re-review's probe 2 through `start_ibc` and the
+    real classifier (`needs_human` after a completed login), F2 a picture taken at once (3 of 3
+    runs), N3 and the F1 doctor text the old wording; the classify tests that passed on the old
+    code kill the mutants F1a to F1d. Gates on an image built from this round's last code commit
+    over `soak-ibc-rc2`: unit suite 777/777 (no skip) in the image, self-healing container group
+    29/29, CI bats 490/490 on a clone of the round's last code commit (the same six skipped,
+    needing Docker inside the container), shellcheck 0.11.0 and shfmt 3.14.1 clean on the 8
+    changed shell files, gitleaks 8.30.1 finds nothing in the 23 changed files; no touched file
+    holds a Mermaid diagram.
+  - **What did not work / what was learned:** Y3 handed the start's cap to the classifier as its
+    `TWOFA_MAX_PROMPTS`, so the classifier could not tell the image's cap from the operator's
+    and kept it for the start's whole life; the round's tests checked the cap's value at the
+    start, never its lifetime. A cap the operator sets and one the image sets need two names.
+    The record-length claim was false and is now measured: with the defaults, 47 other ends
+    between the first and the third expiry of a day still hold the start and 48 let it log in;
+    no code change (a re-login more, whose prompts the implicit cap still bounds).
+- **Verification round** (of `de47835`, 2026-12-07; no red or yellow): the N2 text now says any
+  48 unrequested ends (quick failures too, no time bound); a relaunch test kills mutant m5; the
+  F2 test holds the copy's `sleep 1` in a stand-in until it releases it (m7 killed 10/10
+  unloaded, under load and after a slow start, which let m7 pass HEAD's test 10/10; a check of
+  event timestamps failed the real code under load); every summary of the implicit cap adds "no
+  requested stop since"; runbook item 4 and the `BROKERSRE_FIRST_LOGIN_PROMPT_CAP` comments say
+  which cap.
+- **Next hypothesis / next step:** rebuild the soak image from merged main with
+  `SCREENSHOTS=yes` before 2026-12-13 01:00 America/New_York (06:00 UTC, 14:00 SGT) and
+  confirm the real `Gateway dialog text` line at the first expiry; then decide on a scheduled
+  weekly login (owner).
+
 ### 2026-12-06 — Two relay tests wait for the stand-in's first start record
 
 - **What changed:** `relay.bats` "a relay that dies while it is wanted is started again" and

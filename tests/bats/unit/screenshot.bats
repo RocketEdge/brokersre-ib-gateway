@@ -183,6 +183,105 @@ files() {
   [ ! -s "${EVENTS}" ]
 }
 
+@test "classifier: an expired session is photographed, whatever the phase, with or without a trip" {
+  # Review Y4: by the time a person looks (a held start, an alert), the watchdog has ended the
+  # Gateway and its dialog is gone; the picture is what is left of what IBKR said. Its background
+  # job is started first in session_expired_request, before the marker that makes the watchdog
+  # end the windows (it copies 1 s later, re-review F2), and also where no trip is asked for (a
+  # pending second factor, a stop).
+  local expiry phase
+  expiry='2026-12-06 07:18:18:745 IBC: Gateway dialog text: Connection to server failed: The security tokens associated with your login credentials have expired (routinely) in accordance with our security protocols. Please manually enter your username and password to access IBKR Gateway.'
+  export SCREENSHOTS=yes SCREENSHOT_NOW=1794441600 SCREENSHOT_MIN_INTERVAL_S=0
+  for phase in logged-in 2fa-pending stopping; do
+    rm -rf "${SCREENS}" "${LOG_DIR}/events" "${RUN_DIR}/session-expired"
+    mkdir -p "${LOG_DIR}/state"
+    printf '%s\n' "${phase}" >"${LOG_DIR}/state/phase"
+    printf '%s\n' "${expiry}" \
+      | IBC_PATTERNS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/ibc-patterns.tsv" \
+        IBC_KNOWN_WINDOWS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/known-windows.txt" \
+        "${BROKERSRE_LIB}/classify-ibc-log.sh" >/dev/null
+    for _ in $(seq 1 50); do
+      if [ -n "$(files)" ] && grep -q '"event":"screenshot_saved"' "${EVENTS}" 2>/dev/null; then break; fi
+      sleep 0.1
+    done
+    [ "$(files)" == "20261112T000000Z-session_expired.xwd" ] || { echo "${phase}: $(files)"; false; }
+    jq -e 'select(.event == "screenshot_saved") | .data.reason == "session_expired"' "${EVENTS}" >/dev/null
+  done
+}
+
+@test "classifier: an expired session is photographed a second after its line, when IBKR's dialog is drawn" {
+  # Re-review F2: IBC logs the dialog's text from its window handler, and the Gateway paints the
+  # dialog after the handler returns; a copy taken the instant the classifier reads the line can
+  # show the screen without the dialog. The copy waits 1 s (a reasoned margin, not a measured
+  # one: L43). The wait is the classifier's `sleep 1`; here a stand-in for sleep, on the
+  # classifier's PATH only, holds a wait of exactly 1 s until the test lets it go, so the order
+  # is fixed whatever the host's load or clock (the verification round's mutant m7, no wait,
+  # survived a test that slept 0.5 s from the launch, and a check of the two events' timestamps
+  # failed the real code under CPU load). Every other duration goes to the real sleep. When
+  # session_expired is in the events, the copy's job waits in the stand-in and no picture
+  # exists; once released, the picture comes.
+  local expiry='2026-12-06 07:18:18:745 IBC: Gateway dialog text: Connection to server failed: The security tokens associated with your login credentials have expired (routinely)'
+  local gate="${WORK}/sleep-gate" real_sleep
+  real_sleep="$(command -v sleep)"
+  mkdir -p "${gate}/bin"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'if [ "$*" = 1 ]; then' \
+    '  : >"${SLEEP_GATE}/waiting"' \
+    '  for _ in $(seq 1 100); do' \
+    '    if [ -e "${SLEEP_GATE}/release" ]; then exit 0; fi' \
+    '    "${REAL_SLEEP}" 0.1' \
+    '  done' \
+    '  exit 0' \
+    'fi' \
+    'exec "${REAL_SLEEP}" "$@"' >"${gate}/bin/sleep"
+  chmod +x "${gate}/bin/sleep"
+  export SCREENSHOTS=yes SCREENSHOT_NOW=1794441600
+  mkdir -p "${LOG_DIR}/state"
+  printf '%s\n' logged-in >"${LOG_DIR}/state/phase"
+  {
+    printf '%s\n' "${expiry}"
+    sleep 3
+  } | PATH="${gate}/bin:${PATH}" SLEEP_GATE="${gate}" REAL_SLEEP="${real_sleep}" \
+    IBC_PATTERNS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/ibc-patterns.tsv" \
+    IBC_KNOWN_WINDOWS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/known-windows.txt" \
+    "${BROKERSRE_LIB}/classify-ibc-log.sh" >/dev/null &
+  classifier_pid=$!
+  for _ in $(seq 1 250); do
+    if grep -q '"event":"session_expired"' "${EVENTS}" 2>/dev/null; then break; fi
+    sleep 0.02
+  done
+  grep -q '"event":"session_expired"' "${EVENTS}"
+  # The copy's job either waits in the stand-in or, without the wait, copies at once.
+  for _ in $(seq 1 250); do
+    if [ -e "${gate}/waiting" ] || [ -n "$(files)" ]; then break; fi
+    sleep 0.02
+  done
+  [ -z "$(files)" ] || { echo "taken at once: $(files)"; false; }
+  [ -e "${gate}/waiting" ] || { echo "the copy did not wait 1 s"; false; }
+  : >"${gate}/release"
+  # Not a bare `wait`: bats keeps jobs of its own in this shell.
+  wait "${classifier_pid}"
+  for _ in $(seq 1 50); do
+    if [ -n "$(files)" ] && grep -q '"event":"screenshot_saved"' "${EVENTS}" 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+  [ "$(files)" == "20261112T000000Z-session_expired.xwd" ]
+  jq -e 'select(.event == "screenshot_saved") | .data.reason == "session_expired"' "${EVENTS}" >/dev/null
+}
+
+@test "classifier: with SCREENSHOTS off an expired session is an event only" {
+  printf '%s\n' logged-in >"${LOG_DIR}/state-phase.tmp"
+  mkdir -p "${LOG_DIR}/state"
+  mv "${LOG_DIR}/state-phase.tmp" "${LOG_DIR}/state/phase"
+  printf '%s\n' '2026-12-06 07:18:18:745 IBC: Gateway dialog text: Connection to server failed: The security tokens associated with your login credentials have expired (routinely)' \
+    | IBC_PATTERNS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/ibc-patterns.tsv" \
+      IBC_KNOWN_WINDOWS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/known-windows.txt" \
+      "${BROKERSRE_LIB}/classify-ibc-log.sh" >/dev/null
+  sleep 0.5
+  [ -z "$(files)" ]
+  [ "$(jq -r .event "${EVENTS}" | tr '\n' ' ')" == "session_expired " ]
+}
+
 @test "classifier: with SCREENSHOTS off an unknown window is an event only" {
   export UNKNOWN_WINDOW_GRACE_S=0
   printf '%s\n' '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Hunter2 Promo Offer 12345; event=Opened' \

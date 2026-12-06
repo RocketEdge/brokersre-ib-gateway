@@ -8,17 +8,21 @@
 # times, then makes the next start hold for a person (phase needs-human) instead of logging in.
 #
 # Record: ${LOG_DIR}/state/restart-budget on the log volume (next to the login latch), one line
-# per fact, oldest first, at most max(100, 2 x RESTART_BUDGET + 10) lines:
+# per fact, oldest first, at most max(100, 2 x RESTART_BUDGET + 10, 2 x RESTART_BUDGET_RELOGINS
+# + 10) lines (restart_budget_keep_lines):
 #     v1 start <epoch> <boot_id>            written by every start, before anything reaches IBKR
 #     v1 end <epoch> <boot_id> <kind>       written by an end the entrypoint sees; kind is
 #                                           requested (SIGTERM/SIGINT), ibc (IBC ended unasked),
-#                                           liveness (the watchdog stopped a hung Gateway) or
-#                                           preflight (the preflight failed). The epoch is when
-#                                           the start stopped being useful: the end itself, but
-#                                           for liveness the Gateway's last answered handshake
-#                                           (the start's own epoch when it never answered), so
-#                                           the minutes the watchdog needs to see a hang never
-#                                           count as a healthy life.
+#                                           liveness (the watchdog stopped a hung Gateway),
+#                                           preflight (the preflight failed) or session_expired
+#                                           (the watchdog ended a Gateway whose session IBKR
+#                                           expired, ADR 0020). The epoch is when the start
+#                                           stopped being useful: the end itself, but for
+#                                           liveness the Gateway's last answered handshake (the
+#                                           start's own epoch when it never answered), so the
+#                                           minutes the watchdog needs to see a hang never count
+#                                           as a healthy life, and for session_expired the
+#                                           moment of the watchdog's trip.
 # A kill (OOM, SIGKILL, a host crash) writes nothing: that start's life ends at the next start.
 # Epochs are plain whole numbers without a leading zero.
 #
@@ -34,6 +38,12 @@
 # window and a budget of 5, a failure that recurred more than 360 s apart was never held, and
 # every watchdog trip takes longer than that (review of 2026-12-05, C1). In a streak the window
 # only bounds the gap between two starts, so a cycle of any length below it is caught.
+# Second rule, re-logins (ADR 0020): a session_expired end counts in the streak like any end,
+# but a start that lived long before IBKR expired its session ends no streak of quick failures.
+# So the session_expired ends after the last requested end and within the last 24 h are counted
+# on their own: RESTART_BUDGET_RELOGINS=N allows N automatic re-logins, and the start after the
+# (N+1)-th such end holds too (restart_budget_relogins_exhausted). IBKR expires a session once
+# a week.
 # A line that cannot be read is skipped, and a record that cannot be read never holds a start
 # (a start is held only on positive evidence). Nothing derived from a credential is written.
 #
@@ -44,6 +54,9 @@
 #                                the newest to now, seconds (default 1800, at least 1)
 #   RESTART_BUDGET_MIN_UPTIME_S  a start that lived this long is not a failure (default 600,
 #                                at least 1)
+#   RESTART_BUDGET_RELOGINS      automatic re-logins after session_expired ends within 24 h after
+#                                the last requested end; one more such end holds the next start
+#                                (default 2; 0 = off; apart from RESTART_BUDGET)
 # Test hook: RESTART_BUDGET_NOW (epoch seconds used instead of the clock).
 # Requires BOOT_ID (the entrypoint exports it). Defines functions only.
 
@@ -74,12 +87,27 @@ restart_budget_setting() {
   fi
 }
 
+# twofa_max_prompts_setting: print the second-factor prompt cap TWOFA_MAX_PROMPTS sets, as a
+# decimal whole number when it is one to nine ASCII digits (leading zeros allowed), else 0 (no
+# cap; unset and empty too). The one reading of the setting, for the classifier, the doctor and
+# the entrypoint: the classifier accepted any number of digits while the doctor took nine, so
+# 0000000001 was a cap of 1 to one and none to the other, and bash's test builtin cannot compare
+# a number of 19 or more digits (it printed an error at every prompt).
+twofa_max_prompts_setting() {
+  local value="${TWOFA_MAX_PROMPTS:-}"
+  if [[ "${value}" =~ ^[0-9]{1,9}$ ]]; then
+    printf '%s' "$((10#${value}))"
+  else
+    printf '0'
+  fi
+}
+
 # restart_budget_invalid_settings: print the names of the settings that are set to something
 # other than a valid value (space separated, in a fixed order; empty when all are valid or
 # unset). The preflight reports them; the budget itself uses their defaults.
 restart_budget_invalid_settings() {
   local out="" spec name min value
-  for spec in RESTART_BUDGET:0 RESTART_BUDGET_WINDOW_S:1 RESTART_BUDGET_MIN_UPTIME_S:1; do
+  for spec in RESTART_BUDGET:0 RESTART_BUDGET_WINDOW_S:1 RESTART_BUDGET_MIN_UPTIME_S:1 RESTART_BUDGET_RELOGINS:0; do
     name="${spec%%:*}"
     min="${spec##*:}"
     value="${!name:-}"
@@ -123,7 +151,7 @@ restart_budget_quick_failures() {
         start_boots=()
         end_epochs=()
         ;;
-      end:ibc | end:liveness | end:preflight)
+      end:ibc | end:liveness | end:preflight | end:session_expired)
         end_epochs["${boot}"]="${epoch}"
         ;;
     esac
@@ -163,12 +191,96 @@ restart_budget_exhausted() {
   [ "${RESTART_BUDGET_COUNT}" -ge "${RESTART_BUDGET_LIMIT}" ]
 }
 
+# restart_budget_relogins: print how many session_expired ends (H4, ADR 0020: the watchdog ended
+# a Gateway whose session IBKR expired) the record holds after its last requested end and within
+# the last 86400 s, counting an end exactly 86400 s old. An end recorded after now (a clock that
+# was stepped back) does not count. Prints 0 when the record is missing or not a readable file.
+# Always returns 0.
+restart_budget_relogins() {
+  local file now v kind epoch boot extra
+  local -i count=0
+  file="$(restart_budget_file)"
+  now="$(restart_budget_now)"
+  if [ ! -f "${file}" ] || [ ! -r "${file}" ]; then
+    printf '0'
+    return 0
+  fi
+  while read -r v kind epoch boot extra; do
+    [ "${v}" = "v1" ] || continue
+    [[ "${epoch}" =~ ^[1-9][0-9]{0,11}$ ]] || continue
+    [[ "${boot}" =~ ^[0-9a-z]{1,32}$ ]] || continue
+    case "${kind}:${extra}" in
+      end:requested) count=0 ;;
+      end:session_expired)
+        if [ "${epoch}" -le "${now}" ] && [ $((now - epoch)) -le 86400 ]; then count+=1; fi
+        ;;
+    esac
+  done <"${file}" 2>/dev/null
+  printf '%s' "${count}"
+}
+
+# restart_budget_relogins_exhausted: return 0 when this start must not log in because IBKR
+# expired the session more often than RESTART_BUDGET_RELOGINS allows re-logins (default 2, 0 =
+# off): RESTART_BUDGET_RELOGINS=N lets the starts after N session_expired ends log in, and holds
+# the start after the (N+1)-th; 1 otherwise. Each counted end was followed by one start, so the
+# count is also the number of the re-login this start would be. Why a cap of its own: each such
+# start lived long, so the streak never counts it, yet IBKR expires a session once a week; more
+# in a day mean something else (IBKR's maintenance invalidating again, a false match), and every
+# re-login of a live account pushes a second factor to a phone. Independent of RESTART_BUDGET
+# (which may be 0). Sets RESTART_BUDGET_RELOGIN_COUNT (the session_expired ends counted) and
+# RESTART_BUDGET_RELOGIN_LIMIT (the re-logins allowed) for the entrypoint's message.
+# shellcheck disable=SC2034  # RESTART_BUDGET_RELOGIN_COUNT and _LIMIT are read by entrypoint.sh
+restart_budget_relogins_exhausted() {
+  RESTART_BUDGET_RELOGIN_LIMIT="$(restart_budget_setting RESTART_BUDGET_RELOGINS 2 0)"
+  RESTART_BUDGET_RELOGIN_COUNT=0
+  [ "${RESTART_BUDGET_RELOGIN_LIMIT}" -gt 0 ] || return 1
+  RESTART_BUDGET_RELOGIN_COUNT="$(restart_budget_relogins)"
+  [ "${RESTART_BUDGET_RELOGIN_COUNT}" -gt "${RESTART_BUDGET_RELOGIN_LIMIT}" ]
+}
+
+# restart_budget_prompt_cap: print the second-factor prompt cap the classifier of this start
+# begins with (reviews Y3 and F1, ADR 0020): twofa_max_prompts_setting when it sets a cap (above
+# 0), else 3 when the record holds a session_expired end within the last 86400 s after its last
+# requested end (restart_budget_relogins above 0: this start re-logs in after an expired session,
+# or follows one within a day, whatever ended the starts between), else 0, no cap. The implicit 3
+# holds only until the start's first completed login: the classifier then applies
+# TWOFA_MAX_PROMPTS as set (classify-ibc-log.sh). Why: such a re-login authenticates in full, so
+# a live account's phone is asked for a second factor, and with no cap IBC asks again about every
+# 190 s without end; nobody asked for this start, so nobody may be there to answer. The weekly
+# prompts after that login are the operator's to cap. Why 3: the cap the docs suggest for
+# TWOFA_MAX_PROMPTS, about ten minutes of prompts. Apart from RESTART_BUDGET_RELOGINS (which may
+# be 0): that cap bounds the re-logins, this one the prompts of each. No variable of its own: the
+# operator's TWOFA_MAX_PROMPTS still decides when it is set.
+restart_budget_prompt_cap() {
+  local setting
+  setting="$(twofa_max_prompts_setting)"
+  if [ "${setting}" -gt 0 ]; then
+    printf '%s' "${setting}"
+  elif [ "$(restart_budget_relogins)" -gt 0 ]; then
+    printf '3'
+  else
+    printf '0'
+  fi
+}
+
 # restart_budget_keep_lines: print how many lines the record keeps: 100, or more when the budget
-# needs it (two lines per counted start, plus room), so that any RESTART_BUDGET can be reached.
+# or the re-login cap needs it (two lines per counted start, plus room: RESTART_BUDGET starts and
+# RESTART_BUDGET_RELOGINS + 1 ends need at most 2 x N + 2 lines). Any RESTART_BUDGET can be
+# reached: its streak is unbroken, so no other line sits between its starts. The re-login cap's
+# ends are not: every other end that was not requested (a quick failure as well as a start that
+# lived longer) adds two lines between them, and enough of them push the day's earliest expiries
+# out, so the cap then counts fewer (with the default caps, any 48 such ends between the first
+# and the third expiry of a day let the start after the third log in, as long as the restart
+# budget does not hold first; re-review N2 and its verification). Not worth a longer record:
+# that is 48 failed starts within one day, and the cost is a re-login more, whose prompts the
+# implicit cap still bounds.
 restart_budget_keep_lines() {
-  local limit
+  local limit relogins keep=100
   limit="$(restart_budget_setting RESTART_BUDGET 5 0)"
-  if [ $((2 * limit + 10)) -gt 100 ]; then printf '%s' $((2 * limit + 10)); else printf '100'; fi
+  relogins="$(restart_budget_setting RESTART_BUDGET_RELOGINS 2 0)"
+  if [ $((2 * limit + 10)) -gt "${keep}" ]; then keep=$((2 * limit + 10)); fi
+  if [ $((2 * relogins + 10)) -gt "${keep}" ]; then keep=$((2 * relogins + 10)); fi
+  printf '%s' "${keep}"
 }
 
 # restart_budget_append LINE: append LINE to the record, keeping its last
@@ -202,16 +314,17 @@ restart_budget_record_start() {
 }
 
 # restart_budget_record_end KIND [USEFUL_UNTIL]: record how this start ended. KIND is requested,
-# ibc, liveness or preflight; any other kind writes nothing and returns 1. USEFUL_UNTIL (epoch
-# seconds) is when the start stopped being useful, for the watchdog: its last answered handshake,
-# or RESTART_BUDGET_STARTED_AT when the API never answered. It is used only when it is a plain
+# ibc, liveness, preflight or session_expired; any other kind writes nothing and returns 1.
+# USEFUL_UNTIL (epoch seconds) is when the start stopped being useful, for the watchdog: its last
+# answered handshake, or RESTART_BUDGET_STARTED_AT when the API never answered (H3), or the
+# moment of its relogin trip (H4). It is used only when it is a plain
 # whole number between this start (when known) and now; anything else means now, which can only
 # make the life longer (fails open: a start is held only on positive evidence). Returns 0 when
 # recorded.
 restart_budget_record_end() {
   local kind="${1:-}" until="${2:-}" now
   case "${kind}" in
-    requested | ibc | liveness | preflight) ;;
+    requested | ibc | liveness | preflight | session_expired) ;;
     *) return 1 ;;
   esac
   now="$(restart_budget_now)"

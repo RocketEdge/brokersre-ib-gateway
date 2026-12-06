@@ -228,6 +228,46 @@ def test_a_budget_hold_without_its_counts_still_names_the_budget() -> None:
     )
 
 
+# RESTART_BUDGET_RELOGINS=2 allows two re-logins; the start after the third expiry holds, and
+# the gateway writes the expiries it counted (3) and the re-logins allowed (2).
+RELOGIN_HOLD = {"reason": "relogin_budget_exhausted", "relogins": "3", "budget": "2"}
+
+
+def test_a_start_the_relogin_cap_holds_names_the_expired_sessions() -> None:
+    # ADR 0020: RESTART_BUDGET_RELOGINS=N allows N re-logins within 24 h; the start after the
+    # (N+1)-th expiry holds with needs_human and data.reason relogin_budget_exhausted. Each of
+    # those starts lived long, so the restart budget's quick-failure text would send the person
+    # after a crash loop.
+    events = {
+        "needs_human": gateway_event("needs_human", T0 - timedelta(seconds=5), data=RELOGIN_HOLD)
+    }
+    gateway = {"phase": "needs-human", "last_events": events}
+    assert evaluate(gateway=gateway)[AlertClass.NEEDS_HUMAN] is ACTIVE
+    assert details(gateway=gateway)[AlertClass.NEEDS_HUMAN] == (
+        "gateway phase is needs-human: IBKR expired the session again after the image's re-login "
+        "(3 expiries within 24 h, 2 re-logins allowed), so this start does not log in; "
+        "look at the session_expired events and, with SCREENSHOTS=yes, the screenshot taken "
+        "when the session expired (the watchdog has ended that Gateway), "
+        "then a docker restart releases it with a fresh budget"
+    )
+
+
+def test_a_relogin_hold_without_its_counts_still_names_the_expired_sessions() -> None:
+    events = {
+        "needs_human": gateway_event(
+            "needs_human", T0 - timedelta(seconds=5), data={"reason": "relogin_budget_exhausted"}
+        )
+    }
+    gateway = {"phase": "needs-human", "last_events": events}
+    assert details(gateway=gateway)[AlertClass.NEEDS_HUMAN] == (
+        "gateway phase is needs-human: IBKR expired the session again after the image's re-login, "
+        "so this start does not log in; "
+        "look at the session_expired events and, with SCREENSHOTS=yes, the screenshot taken "
+        "when the session expired (the watchdog has ended that Gateway), "
+        "then a docker restart releases it with a fresh budget"
+    )
+
+
 def test_a_budget_hold_after_an_older_rejected_login_names_the_budget() -> None:
     # The rejection belongs to an earlier start; the newest event names the cause.
     events = {
@@ -614,6 +654,91 @@ def test_stopping_without_the_event_that_says_why_is_not_decided_yet() -> None:
         "quiet_for_s": None,
     }
     assert evaluate(gateway=without_feeds)[AlertClass.GATEWAY_STOPPED] is ACTIVE
+
+
+# --- a re-login after IBKR expired the session (H4, ADR 0020) -----------------------------
+#
+# IBKR's weekly token expiry: the classifier moves the phase to `login`, the watchdog writes
+# `stopping`, emits session_expired_relogin, ends the Gateway, and the entrypoint emits
+# ibc_exited with cause session_expired; the container exits 75 and the restart policy logs in
+# again with full authentication. Nobody asked for that stop either.
+
+RELOGIN = (
+    "IBKR expired the Gateway's session and the image's liveness watchdog ended the Gateway; "
+    "the container exits 75 and the restart policy logs in again with full authentication "
+    "(a live account is asked for its second factor)"
+)
+
+
+@pytest.mark.parametrize(
+    ("phase", "events_at"),
+    [
+        ("login", {"session_expired_relogin": timedelta(seconds=1)}),
+        ("stopping", {"session_expired_relogin": timedelta(seconds=30)}),
+        (
+            "exited",
+            {"session_expired_relogin": timedelta(seconds=95), "ibc_exited": timedelta(seconds=1)},
+        ),
+    ],
+)
+def test_a_relogin_after_an_expired_session_is_an_unexpected_exit_not_a_requested_stop(
+    phase: str, events_at: dict[str, timedelta]
+) -> None:
+    # Before: in `stopping` nothing said why, so gateway_stopped stayed unknown for the whole
+    # trip, and the exit was told as "IBC ended on its own".
+    gateway = events_ago(phase, **events_at)
+    states = evaluate(gateway=gateway)
+    assert states[AlertClass.GATEWAY_EXITED] is ACTIVE
+    assert states[AlertClass.GATEWAY_STOPPED] is INACTIVE
+    assert details(gateway=gateway)[AlertClass.GATEWAY_EXITED] == RELOGIN
+
+
+@pytest.mark.parametrize("phase", ["stopping", "stopped"])
+def test_a_stop_requested_during_a_relogin_trip_is_a_requested_stop(phase: str) -> None:
+    gateway = events_ago(
+        phase,
+        session_expired_relogin=timedelta(seconds=60),
+        shutdown_requested=timedelta(seconds=5),
+    )
+    states = evaluate(gateway=gateway)
+    assert states[AlertClass.GATEWAY_STOPPED] is ACTIVE
+    assert states[AlertClass.GATEWAY_EXITED] is INACTIVE
+
+
+def test_a_relogin_trip_of_an_earlier_boot_says_nothing_about_this_one() -> None:
+    old_trip = gateway_event(
+        "session_expired_relogin", T0 - timedelta(minutes=40), boot=EARLIER_BOOT
+    )
+    logged_in = {"phase": "logged-in", "last_events": {"session_expired_relogin": old_trip}}
+    assert evaluate(gateway=logged_in)[AlertClass.GATEWAY_EXITED] is INACTIVE
+
+
+@pytest.mark.parametrize(
+    ("older", "newer", "detail"),
+    [
+        ("api_unresponsive", "session_expired_relogin", RELOGIN),
+        ("session_expired_relogin", "api_unresponsive", WATCHDOG),
+    ],
+)
+def test_the_newest_trip_of_this_boot_tells_why_the_gateway_is_ended(
+    older: str, newer: str, detail: str
+) -> None:
+    # One boot holds at most one trip (each ends the container), but the feed keeps the newest
+    # event per name: the detail follows the newer one, whatever the other's age.
+    gateway = events_ago("stopping", **{older: timedelta(seconds=40), newer: timedelta(seconds=2)})
+    assert evaluate(gateway=gateway)[AlertClass.GATEWAY_EXITED] is ACTIVE
+    assert details(gateway=gateway)[AlertClass.GATEWAY_EXITED] == detail
+
+
+def test_a_stop_requested_between_two_trips_counts_only_against_the_older_one() -> None:
+    gateway = events_ago(
+        "stopping",
+        api_unresponsive=timedelta(seconds=60),
+        shutdown_requested=timedelta(seconds=30),
+        session_expired_relogin=timedelta(seconds=2),
+    )
+    assert evaluate(gateway=gateway)[AlertClass.GATEWAY_EXITED] is ACTIVE
+    assert details(gateway=gateway)[AlertClass.GATEWAY_EXITED] == RELOGIN
 
 
 def test_a_second_factor_or_a_stalled_login_is_handed_over_to_the_exit_on_a_trip() -> None:

@@ -26,7 +26,7 @@ setup() {
     STRICT_ENV DOCTOR_STRICT DOCTOR_TCP DOCTOR_RESULT_FILE TZ VNC_SERVER_PASSWORD VNC_SERVER_PASSWORD_FILE \
     LOGIN_LATCH LOGIN_CRED_FINGERPRINT RESTART_BUDGET RESTART_BUDGET_WINDOW_S RESTART_BUDGET_MIN_UPTIME_S \
     LIVENESS_ACTION LIVENESS_INTERVAL_S LIVENESS_FAILURES LIVENESS_GRACE_S LIVENESS_TIMEOUT_S \
-    LIVENESS_STOP_GRACE_S LIVENESS_KILL_GRACE_S
+    LIVENESS_STOP_GRACE_S LIVENESS_KILL_GRACE_S RESTART_BUDGET_RELOGINS TWOFA_MAX_PROMPTS
   RESULT="${RUN_DIR}/doctor.result"
   REAL_PATH="${PATH}"
   stub_df
@@ -1389,9 +1389,99 @@ record_rejection() {
   [ "${#lines[@]}" -eq 2 ]
 }
 
+@test "self_healing: the PASS detail names the re-login after an expired session and its cap (H4)" {
+  run check self_healing
+  one_result PASS self_healing
+  [[ "$(detail)" == *"a Gateway whose session IBKR expired is ended the same way, for a new login"* ]]
+  # RESTART_BUDGET_RELOGINS=N allows N re-logins; the start after the (N+1)-th expiry holds.
+  [[ "$(detail)" == *"up to 2 times in 24 h; the start after one more expiry waits for a person" ]]
+  RESTART_BUDGET_RELOGINS=5 run check self_healing
+  one_result PASS self_healing
+  [[ "$(detail)" == *"up to 5 times in 24 h; the start after one more expiry waits for a person" ]]
+}
+
+@test "self_healing: WARN naming RESTART_BUDGET_RELOGINS when it is not a whole number" {
+  RESTART_BUDGET_RELOGINS=two run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"not valid, so the default is used: RESTART_BUDGET_RELOGINS"* ]]
+}
+
+@test "self_healing: WARN when RESTART_BUDGET_RELOGINS=0 lifts the cap on re-logins" {
+  RESTART_BUDGET_RELOGINS=0 run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"RESTART_BUDGET_RELOGINS=0"* ]]
+  [[ "$(detail)" == *"second factor"* ]]
+  [[ "$(fix)" == *"remove RESTART_BUDGET_RELOGINS"* ]]
+}
+
+@test "self_healing: a live account without a second-factor cap is warned about the weekly re-login" {
+  TRADING_MODE=live run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"TRADING_MODE=live"* ]]
+  [[ "$(detail)" == *"TWOFA_MAX_PROMPTS"* ]]
+  # The image caps the first login of a start after an expiry itself (review Y3), and only that
+  # login: the classifier drops the implicit cap at the start's first completed login (review F1).
+  [[ "$(detail)" == *"the image caps only the first login of a start within 24 h after an expired session (no requested stop since), at 3 second-factor prompts; every later prompt and any other login asks the account's phone again about every 190 s without end while nobody answers"* ]]
+  [[ "$(fix)" == *"TWOFA_MAX_PROMPTS"* ]]
+  TRADING_MODE=live TWOFA_MAX_PROMPTS=0 run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"TWOFA_MAX_PROMPTS"* ]]
+  # The classifier reads a value that is not a whole number of at most nine digits as 0 (no cap).
+  local value
+  for value in three 0000000003 99999999999999999999; do
+    TRADING_MODE=live TWOFA_MAX_PROMPTS="${value}" run check self_healing
+    one_result WARN self_healing
+    [[ "$(detail)" == *"TWOFA_MAX_PROMPTS"* ]] || { echo "${value}: $(detail)"; false; }
+  done
+  TRADING_MODE=live TWOFA_MAX_PROMPTS=000000003 run check self_healing
+  one_result PASS self_healing
+}
+
+@test "self_healing: the live warning says what TWOFA_MAX_PROMPTS reads as no cap, not only unset or 0" {
+  # Re-review N3: "+3" is no cap to the shared reading (twofa_max_prompts_setting), and an
+  # operator who set it must not read a warning about a setting that is "unset or 0".
+  TRADING_MODE=live TWOFA_MAX_PROMPTS=+3 run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == "TRADING_MODE=live with TWOFA_MAX_PROMPTS unset, 0 or not a whole number of 1 to 9 digits (no cap):"* ]]
+}
+
+@test "self_healing: an invalid setting hides no other warning; each problem has its own line" {
+  # Review nit: the invalid-settings WARN returned at once, so a mistyped RESTART_BUDGET hid the
+  # test hooks, RESTART_BUDGET_RELOGINS=0 and the live account without a second-factor cap.
+  RESTART_BUDGET=many RESTART_BUDGET_RELOGINS=0 TRADING_MODE=live RESTART_BUDGET_NOW=1 run check self_healing
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 4 ] || { printf '%s\n' "${lines[@]}"; false; }
+  [[ "${lines[0]}" == "WARN|self_healing|not valid, so the default is used: RESTART_BUDGET|"* ]]
+  [[ "${lines[1]}" == "WARN|self_healing|test hooks are set"* ]]
+  [[ "${lines[2]}" == "WARN|self_healing|RESTART_BUDGET_RELOGINS=0:"* ]]
+  [[ "${lines[3]}" == "WARN|self_healing|TRADING_MODE=live with TWOFA_MAX_PROMPTS"* ]]
+  # An invalid setting alone is one WARN and no PASS: the operator did not choose the default.
+  RESTART_BUDGET=many run check self_healing
+  one_result WARN self_healing
+}
+
+@test "self_healing: no second-factor warning for paper, for a cap, or when the watchdog is off" {
+  TRADING_MODE=live TWOFA_MAX_PROMPTS=3 run check self_healing
+  one_result PASS self_healing
+  TRADING_MODE=paper run check self_healing
+  one_result PASS self_healing
+  # With LIVENESS_ACTION=none the image never logs in again on its own: only the switch is warned about.
+  TRADING_MODE=live LIVENESS_ACTION=none run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"LIVENESS_ACTION=none"* ]]
+  [[ "$(detail)" != *"TWOFA_MAX_PROMPTS"* ]]
+}
+
+@test "self_healing: the watchdog-off warning names the expired session too (H4 shares the switch)" {
+  LIVENESS_ACTION=none run check self_healing
+  one_result WARN self_healing
+  [[ "$(detail)" == *"a Gateway whose session IBKR expired is not ended either"* ]]
+  [[ "$(fix)" == *"an expired session"* ]]
+}
+
 @test "self_healing: its variables are known, and a misspelt one gets the closest name" {
   local name
-  for name in RESTART_BUDGET RESTART_BUDGET_WINDOW_S RESTART_BUDGET_MIN_UPTIME_S RESTART_BUDGET_NOW \
+  for name in RESTART_BUDGET RESTART_BUDGET_WINDOW_S RESTART_BUDGET_MIN_UPTIME_S RESTART_BUDGET_RELOGINS RESTART_BUDGET_NOW \
     LIVENESS_ACTION LIVENESS_INTERVAL_S LIVENESS_FAILURES LIVENESS_GRACE_S LIVENESS_TIMEOUT_S \
     LIVENESS_STOP_GRACE_S LIVENESS_KILL_GRACE_S LIVENESS_NOW LIVENESS_HANDSHAKE LIVENESS_IBC_CMD \
     LIVENESS_PGREP LIVENESS_PKILL LIVENESS_IBC_PID; do

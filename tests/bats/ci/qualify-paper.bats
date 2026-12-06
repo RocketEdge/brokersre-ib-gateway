@@ -207,6 +207,15 @@ ended_event_fails() {
   ended_event_fails api_unresponsive "the API did not answer 3 handshakes in a row"
 }
 
+@test "a session_expired event fails stays_up although the container runs and the phase reads logged-in" {
+  # ADR 0020: IBKR expired the session; with LIVENESS_ACTION=none it is the only event.
+  ended_event_fails session_expired "session_expired"
+}
+
+@test "a session_expired_relogin event fails stays_up although the container runs and the phase reads logged-in" {
+  ended_event_fails session_expired_relogin "IBKR expired the Gateway's session"
+}
+
 @test "each run has a name of its own: epoch seconds and a random part, not the process id" {
   printf 'needs-human\n' >"${QSTATE}/phase"
   before="$(date +%s)"

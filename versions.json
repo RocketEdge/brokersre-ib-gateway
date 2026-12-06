@@ -7,10 +7,10 @@
     "digest": "sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c"
   },
   "ibc": {
-    "version": "3.24.2",
-    "release_tag": "3.24.2-rocketedge.1",
+    "version": "3.24.2-rocketedge.2",
+    "release_tag": "3.24.2-rocketedge.2",
     "repo": "RocketEdge/ibc",
-    "sha256": "cc097ca1dfa75413a5fbe02e4743050af15f3308eb6a97c769b3cff9850c80c5"
+    "sha256": "1d8319c34380f5331b3f63c51d0200b5ae0e24ef3ff08338bada5e6cea13573a"
   },
   "channels": {
     "stable": {

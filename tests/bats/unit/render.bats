@@ -429,3 +429,29 @@ config_hash() {
   [[ "$output" != *"dummyuser"* ]]
   [[ "$output" != *"hunter2hunter2"* ]]
 }
+
+# twofa_max_prompts (reviews Y3 and F1): the second-factor prompt cap the classifier of this
+# start begins with. The entrypoint sets EFFECTIVE_PROMPT_CAP (a shell variable, never exported)
+# before render_config: TWOFA_MAX_PROMPTS when it sets a cap, 3 within 24 h after an expiry with
+# no requested stop since, else 0; the implicit 3 lasts until the start's first completed login
+# (classify.bats). Without it the key is left out rather than guessed.
+rendered_prompt_cap() {
+  bash -c "set -euo pipefail; source '${BROKERSRE_LIB}/common.sh'; source '${BROKERSRE_LIB}/render-config.sh'; $1 render_config" \
+    | jq -r 'select(.event == "config_rendered") | .data | if has("twofa_max_prompts") then .twofa_max_prompts else "absent" end'
+}
+
+@test "config_rendered carries the start's effective second-factor prompt cap, and no guess without one" {
+  export TWS_USERID_FILE="${SECRETS}/u" TWS_PASSWORD_FILE="${SECRETS}/p"
+  [ "$(rendered_prompt_cap 'EFFECTIVE_PROMPT_CAP=3;')" == "3" ]
+  [ "$(rendered_prompt_cap 'EFFECTIVE_PROMPT_CAP=0;')" == "0" ]
+  [ "$(rendered_prompt_cap '')" == "absent" ]
+  [ "$(rendered_prompt_cap 'EFFECTIVE_PROMPT_CAP=three;')" == "absent" ]
+}
+
+@test "config_hash does not depend on the effective prompt cap, only on the operator's setting" {
+  export TWS_USERID_FILE="${SECRETS}/u" TWS_PASSWORD_FILE="${SECRETS}/p"
+  a="$(config_hash)"
+  b="$(bash -c "set -euo pipefail; source '${BROKERSRE_LIB}/common.sh'; source '${BROKERSRE_LIB}/render-config.sh'; EFFECTIVE_PROMPT_CAP=3 render_config" \
+    | jq -r 'select(.event == "config_rendered") | .data.config_hash')"
+  [ "${a}" == "${b}" ]
+}

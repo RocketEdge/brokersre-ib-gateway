@@ -11,7 +11,9 @@ message is information, not an alarm: the dead-man ping continues while only thi
 active.
 
 The image's liveness watchdog writes `stopping` too, while it ends a Gateway whose API
-stopped answering (`api_unresponsive`, [ADR 0019](../../adr/0019-bounded-self-healing.md)).
+stopped answering (`api_unresponsive`, [ADR 0019](../../adr/0019-bounded-self-healing.md))
+or whose session IBKR expired (`session_expired_relogin`,
+[ADR 0020](../../adr/0020-session-expired-relogin.md)).
 Nobody requested that stop, so it is [gateway_exited](../gateway_exited/README.md), not this
 alert. While the phase says `stopping` and neither event has been read yet, the sidecar
 waits for the event instead of guessing.
