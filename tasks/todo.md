@@ -318,12 +318,22 @@
   `scripts/build-image.sh --channel stable --strict` from a clean checkout of `8e1cc5c` since 2026-12-06 19:29 UTC
   (IBC `3.24.2-rocketedge.2`, `SCREENSHOTS=yes`, paper login in 6 s). Open: watch the first real expiry on it and
   record the real `Gateway dialog text` line
-- [ ] Other opens whose failure reaches stderr despite `2>/dev/null` (bash opens left to right; group the
+- [x] Other opens whose failure reaches stderr despite `2>/dev/null` (bash opens left to right; group the
   redirect in braces first, as `log.sh` and `liveness_marker_value` do now). Writes: `login-latch.sh:80`,
   `restart-budget.sh:300` (the record), `rotating-append.sh:79`, `screenshot.sh:86`, `start-socat.sh:75` and
   `:106`, `tail-gateway-logs.sh:73`. Reads: `login-latch.sh:120` (guarded by `[ -e ]` only, so an
   unreadable latch file prints bash's error), `restart-budget.sh:158` and `:218` (the `done <file 2>/dev/null`
   of both loops; the `[ -r ]` guard before each leaves only a race). The entrypoint's
-  marker reads were fixed in the H4 review round (2026-12-06)
+  marker reads were fixed in the H4 review round (2026-12-06). Done 2026-12-07 (branch
+  `fix/quiet-failed-redirects`): seven sites grouped; the two loops and the mirror's background `tail` put
+  `2>/dev/null` first instead (a backgrounded group is a subshell with the tail as its child, so `$!` would
+  not be the tail: measured, a kill of `$!` left the tail running); a test for each site (the two loops share
+  one), each red before the fix
+- [ ] Reads guarded by `[ -r ]` alone and without any `2>/dev/null`: a directory at the path passes the guard and
+  `read` prints `read: 0: read error: Is a directory` (the image's bash 5.3.9), a FIFO blocks the read.
+  `common.sh:112` (`current_phase`), `liveness.sh:167`, `log.sh:59` and `:65`, `screenshot.sh:75`,
+  `tail-gateway-logs.sh:57` and `entrypoint.sh:201` read files on the log or run volume; `doctor.sh:823` and
+  `java-env.sh:36` read cgroup files. Decide per site (a regular-file check and a grouped read, as `log.sh`
+  reads `state/boot_id`); found 2026-12-07, not in the list above
 - [ ] A scheduled weekly login (the design review's primary fix, H4 its safety net) and a runbook for the weekly
   re-authentication of a live account: owner decision
