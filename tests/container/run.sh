@@ -391,7 +391,8 @@ self_healing() {
     fail "H4 cap" "running/restarts: ${restarts}; needs_human: $(event_lines needs_human)"
   fi
   # Review Y3: TWOFA_MAX_PROMPTS is unset here, so the first start runs without a prompt cap and
-  # each re-login after an expiry with a cap of 3 (the held start renders no configuration).
+  # each re-login after an expiry begins with a cap of 3, until its first completed login (review
+  # F1, classify.bats); the held start renders no configuration.
   if events_match '[.[] | select(.event == "config_rendered") | .data.twofa_max_prompts] == ["0", "3", "3"]'; then
     pass "H4: a re-login after an expired session runs with a second-factor prompt cap of 3 (config_rendered twofa_max_prompts 0, 3, 3)"
   else

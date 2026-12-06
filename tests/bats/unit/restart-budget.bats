@@ -529,7 +529,8 @@ relogin_end() {
 # A re-login after an expired session authenticates in full, so a live account's phone is asked
 # for a second factor, and with TWOFA_MAX_PROMPTS unset or 0 IBC asks again about every 190 s
 # without end. A start whose record holds a session_expired end within the last 24 h (after the
-# last requested stop) therefore runs with a prompt cap of 3 unless TWOFA_MAX_PROMPTS sets one.
+# last requested stop) therefore begins with a prompt cap of 3 unless TWOFA_MAX_PROMPTS sets one;
+# the classifier drops that cap at the start's first completed login (review F1, classify.bats).
 
 @test "after an expiry re-login within 24 h the prompt cap is 3 when TWOFA_MAX_PROMPTS sets none" {
   unset TWOFA_MAX_PROMPTS

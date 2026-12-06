@@ -954,6 +954,63 @@ ANSWERED_AT_ONCE=(
   [[ "$output" != *"needs_human"* ]]
 }
 
+# The implicit prompt cap of a start after an expired session (ADR 0020, review Y3 and F1):
+# start_ibc hands the classifier the cap the entrypoint computed for this start in
+# BROKERSRE_FIRST_LOGIN_PROMPT_CAP (internal, not a setting). It applies only when
+# TWOFA_MAX_PROMPTS sets no cap, and only until the start's first completed login: from then on
+# the classifier applies TWOFA_MAX_PROMPTS as set (0, no cap). The re-review's probe 2: a capped
+# start logged in, and the weekly prompts of the next week ended in needs_human.
+@test "the implicit prompt cap holds the start's first login only, never the prompts after it" {
+  local prompt='IBC: Second Factor Authentication initiated'
+  unset TWOFA_MAX_PROMPTS
+  export BROKERSRE_FIRST_LOGIN_PROMPT_CAP=3 IBC_CMD=/bin/true
+  run classify \
+    "2026-12-06 07:20:00:000 ${prompt}" \
+    '2026-12-06 07:20:30:000 IBC: Login has completed' \
+    "2026-12-13 06:00:00:000 ${prompt}" \
+    "2026-12-13 06:03:10:000 ${prompt}" \
+    "2026-12-13 06:06:20:000 ${prompt}" \
+    "2026-12-13 06:09:30:000 ${prompt}"
+  [ "$output" == $'twofa_initiated\nlogin_completed\ntwofa_initiated\ntwofa_initiated\ntwofa_initiated\ntwofa_initiated' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "2fa-pending" ]
+  # Before the first completed login the implicit cap holds the start at the fourth prompt.
+  rm -rf "${LOG_DIR}/state"
+  run classify "2026-12-13 06:00:00:000 ${prompt}" "2026-12-13 06:03:10:000 ${prompt}" \
+    "2026-12-13 06:06:20:000 ${prompt}" "2026-12-13 06:09:30:000 ${prompt}"
+  [ "$output" == $'twofa_initiated\ntwofa_initiated\ntwofa_initiated\ntwofa_initiated\nneeds_human' ]
+  [ "$(cat "${LOG_DIR}/state/phase")" == "needs-human" ]
+}
+
+@test "a TWOFA_MAX_PROMPTS that sets a cap applies before and after a completed login, whatever the implicit cap" {
+  local prompt='IBC: Second Factor Authentication initiated'
+  export BROKERSRE_FIRST_LOGIN_PROMPT_CAP=3 IBC_CMD=/bin/true
+  TWOFA_MAX_PROMPTS=3 run classify \
+    "2026-12-06 07:20:00:000 ${prompt}" \
+    '2026-12-06 07:20:30:000 IBC: Login has completed' \
+    "2026-12-13 06:00:00:000 ${prompt}" \
+    "2026-12-13 06:03:10:000 ${prompt}" \
+    "2026-12-13 06:06:20:000 ${prompt}" \
+    "2026-12-13 06:09:30:000 ${prompt}"
+  [ "$output" == $'twofa_initiated\nlogin_completed\ntwofa_initiated\ntwofa_initiated\ntwofa_initiated\ntwofa_initiated\nneeds_human' ]
+  # The operator's cap, not the implicit one, holds the first login too.
+  rm -rf "${LOG_DIR}/state"
+  TWOFA_MAX_PROMPTS=5 run classify "2026-12-13 06:00:00:000 ${prompt}" "2026-12-13 06:03:10:000 ${prompt}" \
+    "2026-12-13 06:06:20:000 ${prompt}" "2026-12-13 06:09:30:000 ${prompt}"
+  [[ "$output" != *"needs_human"* ]]
+}
+
+@test "an implicit prompt cap that is not one to nine digits with no leading zero is no cap" {
+  local prompt='IBC: Second Factor Authentication initiated' value
+  unset TWOFA_MAX_PROMPTS
+  export IBC_CMD=/bin/true
+  for value in '' 0 03 three '3 ' 1000000000; do
+    rm -rf "${LOG_DIR}/state"
+    BROKERSRE_FIRST_LOGIN_PROMPT_CAP="${value}" run classify "2026-12-13 06:00:00:000 ${prompt}" \
+      "2026-12-13 06:03:10:000 ${prompt}" "2026-12-13 06:06:20:000 ${prompt}" "2026-12-13 06:09:30:000 ${prompt}"
+    [[ "$output" != *"needs_human"* ]] || { echo "[${value}] capped"; false; }
+  done
+}
+
 @test "TWOFA_MAX_PROMPTS is read as the doctor reads it: ten or more digits are no cap, said nowhere" {
   # One reading for the classifier, the doctor and the entrypoint (twofa_max_prompts_setting):
   # the doctor warned that 0000000001 meant no cap while the classifier capped at 1, and bash's

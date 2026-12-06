@@ -41,14 +41,21 @@
 #     reported although it closed (the start-up frame does that, which is why its titles are on
 #     the list). No more than 32 windows wait at a time; a further one is not followed.
 #   - second-factor cap (off by default): when TWOFA_MAX_PROMPTS is a positive number (one to
-#     nine digits, twofa_max_prompts_setting; start_ibc passes the entrypoint's effective cap,
-#     3 after an expiry re-login when the operator set none) and more
+#     nine digits, twofa_max_prompts_setting) and more
 #     than that many `twofa_initiated` events arrive without a `login_completed` between them,
 #     the classifier emits `needs_human`, sets the phase `needs-human` and asks IBC to STOP
 #     (through ${IBC_CMD:-ibc-cmd.sh}, in the background so IBC's output pipe never waits).
 #     The entrypoint keeps the container up in that phase, so a restart policy cannot loop
 #     through further logins. This never answers or bypasses a second factor: it only stops
 #     asking.
+#   - implicit cap of a start after an expired session (ADR 0020, reviews Y3 and F1): when
+#     TWOFA_MAX_PROMPTS sets no cap, BROKERSRE_FIRST_LOGIN_PROMPT_CAP (one to nine digits, no
+#     leading zero; anything else is none) is the cap until the first `login_completed` of this
+#     classifier, and from then on there is none. It is internal, not a setting: start_ibc always
+#     sets it, from the cap the entrypoint computed for this start (restart_budget_prompt_cap: 3
+#     within 24 h after an expiry, else 0). Why only the first login: that one re-login was not
+#     asked for by a person, so nobody may be there to answer; the weekly prompts after it are
+#     the ones the operator chose to leave uncapped with TWOFA_MAX_PROMPTS=0.
 #   - the classifier never moves the phase out of stopping, stopped or exited (write_phase):
 #     the event is still emitted, the phase stays with the entrypoint.
 #   - rejected-login latch (login-latch.sh): IBKR's rejection (`login_failed_dialog`) is
@@ -83,7 +90,13 @@ IBC_CMD="${IBC_CMD:-${LIB}/ibc-cmd.sh}"
 mkdir -p "${LOG_DIR}/state"
 
 # The doctor reads the setting the same way (twofa_max_prompts_setting): 1 to 9 digits, else 0.
-max_prompts="$(twofa_max_prompts_setting)"
+# configured_prompts is the operator's cap; max_prompts the one in force, which is the implicit
+# cap only while the operator set none and no login has completed (see the header).
+configured_prompts="$(twofa_max_prompts_setting)"
+max_prompts="${configured_prompts}"
+if [ "${max_prompts}" -eq 0 ] && [[ "${BROKERSRE_FIRST_LOGIN_PROMPT_CAP:-}" =~ ^[1-9][0-9]{0,8}$ ]]; then
+  max_prompts="${BROKERSRE_FIRST_LOGIN_PROMPT_CAP}"
+fi
 prompts=0
 held=0
 
@@ -397,6 +410,9 @@ after_event() {
       ;;
     login_completed)
       prompts=0
+      # The implicit cap bounds the prompts of the login nobody asked for, not those of the
+      # weeks after it (review F1): from here on the operator's cap applies (0, no cap).
+      max_prompts="${configured_prompts}"
       # These credentials work: a rejection recorded earlier no longer applies.
       login_latch_clear ibc "a login completed"
       ;;

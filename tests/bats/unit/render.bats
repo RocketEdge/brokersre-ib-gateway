@@ -430,10 +430,11 @@ config_hash() {
   [[ "$output" != *"hunter2hunter2"* ]]
 }
 
-# twofa_max_prompts (review Y3): the second-factor prompt cap the classifier of this start runs
-# with. The entrypoint sets EFFECTIVE_PROMPT_CAP (a shell variable, never exported) before
-# render_config: TWOFA_MAX_PROMPTS when it sets a cap, 3 after an expiry re-login within 24 h,
-# else 0. Without it the key is left out rather than guessed.
+# twofa_max_prompts (reviews Y3 and F1): the second-factor prompt cap the classifier of this
+# start begins with. The entrypoint sets EFFECTIVE_PROMPT_CAP (a shell variable, never exported)
+# before render_config: TWOFA_MAX_PROMPTS when it sets a cap, 3 within 24 h after an expiry, else
+# 0; the implicit 3 lasts until the start's first completed login (classify.bats). Without it the
+# key is left out rather than guessed.
 rendered_prompt_cap() {
   bash -c "set -euo pipefail; source '${BROKERSRE_LIB}/common.sh'; source '${BROKERSRE_LIB}/render-config.sh'; $1 render_config" \
     | jq -r 'select(.event == "config_rendered") | .data | if has("twofa_max_prompts") then .twofa_max_prompts else "absent" end'

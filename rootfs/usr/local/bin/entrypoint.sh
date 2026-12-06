@@ -176,10 +176,13 @@ if [ "${IBC_LAUNCH}" != "no" ]; then
   fi
   restart_budget_record_start || true
 fi
-# Second-factor prompt cap of this start (review Y3, ADR 0020): TWOFA_MAX_PROMPTS when it sets
-# one, else 3 after an expiry re-login within 24 h, else 0. Not exported: start_ibc hands it to
-# the classifier only, and render_config reports it (config_rendered data.twofa_max_prompts);
-# the operator's TWOFA_MAX_PROMPTS and the configuration fingerprint stay as set.
+# Second-factor prompt cap this start begins with (reviews Y3 and F1, ADR 0020):
+# TWOFA_MAX_PROMPTS when it sets one, else 3 when the start follows a session_expired end within
+# 24 h with no requested end since, else 0. The implicit 3 lasts until the start's first
+# completed login; then the classifier applies TWOFA_MAX_PROMPTS as set. Not exported: start_ibc
+# hands it to the classifier only, as BROKERSRE_FIRST_LOGIN_PROMPT_CAP, and render_config reports
+# it (config_rendered data.twofa_max_prompts); the operator's TWOFA_MAX_PROMPTS and the
+# configuration fingerprint stay as set.
 # shellcheck disable=SC2034  # read by start_ibc (start-ibc.sh) and config_data (render-config.sh)
 EFFECTIVE_PROMPT_CAP="$(restart_budget_prompt_cap)"
 

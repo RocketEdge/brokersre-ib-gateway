@@ -8,14 +8,15 @@
 #
 # IBC's output goes through rotating-append.sh (the size-capped writer of ibc/ibc.log, see
 # LOG_MAX_BYTES and LOG_KEEP) and from there, line by line, into the classifier. The classifier
-# gets EFFECTIVE_PROMPT_CAP as its TWOFA_MAX_PROMPTS when the entrypoint set one (review Y3: 3
-# after an expiry re-login when the operator set no cap); this shell's TWOFA_MAX_PROMPTS is left
-# as the operator set it.
+# gets TWOFA_MAX_PROMPTS as the operator set it and, apart from it, the prompt cap the entrypoint
+# computed for this start (EFFECTIVE_PROMPT_CAP, empty when unset) as the internal
+# BROKERSRE_FIRST_LOGIN_PROMPT_CAP: the implicit cap of a start after an expired session (review
+# Y3), which the classifier applies only while TWOFA_MAX_PROMPTS sets none and only until the
+# start's first completed login (review F1). Always set here, so a value in the container's
+# environment never reaches the classifier: it is not a setting.
 start_ibc() {
-  local -a classify=("${BROKERSRE_LIB:-/usr/local/lib/brokersre}/classify-ibc-log.sh")
-  if [ -n "${EFFECTIVE_PROMPT_CAP:-}" ]; then
-    classify=(env "TWOFA_MAX_PROMPTS=${EFFECTIVE_PROMPT_CAP}" "${classify[@]}")
-  fi
+  local -a classify=(env "BROKERSRE_FIRST_LOGIN_PROMPT_CAP=${EFFECTIVE_PROMPT_CAP:-}"
+    "${BROKERSRE_LIB:-/usr/local/lib/brokersre}/classify-ibc-log.sh")
   mkdir -p "${LOG_DIR}/ibc"
   set_phase login
   log_event ibc info ibc_starting "IBC ${IBC_VERSION} starting IB Gateway ${IB_GATEWAY_VERSION} (${IB_GATEWAY_CHANNEL}, ${TRADING_MODE}); command server port ${IBC_COMMAND_SERVER_PORT}"

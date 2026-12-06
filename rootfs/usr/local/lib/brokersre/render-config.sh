@@ -90,9 +90,10 @@ config_fingerprint() {
 }
 
 # config_data: the `data` object of the config_rendered / config_custom event. twofa_max_prompts
-# is the second-factor prompt cap the classifier of this start runs with (EFFECTIVE_PROMPT_CAP,
-# set by the entrypoint: review Y3); it is left out when the entrypoint set none, rather than
-# reported as 0 (no cap) without evidence.
+# is the second-factor prompt cap the classifier of this start begins with (EFFECTIVE_PROMPT_CAP,
+# set by the entrypoint: review Y3); an implicit cap (TWOFA_MAX_PROMPTS sets none) applies until
+# the start's first completed login only (review F1, classify-ibc-log.sh). It is left out when
+# the entrypoint set none, rather than reported as 0 (no cap) without evidence.
 config_data() {
   local -a prompt_cap=()
   if [[ "${EFFECTIVE_PROMPT_CAP:-}" =~ ^[0-9]{1,9}$ ]]; then
