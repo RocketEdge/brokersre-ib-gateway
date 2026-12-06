@@ -15,6 +15,8 @@
 # longer than that (review of 2026-12-05, C1).
 # A record that cannot be read never holds a start. The clock is the RESTART_BUDGET_NOW hook.
 
+bats_require_minimum_version 1.5.0
+
 setup() {
   : "${BROKERSRE_LIB:?set BROKERSRE_LIB to rootfs/usr/local/lib/brokersre}"
   WORK="$(mktemp -d)"
@@ -336,6 +338,30 @@ ended_starts_every() {
   [ -d "${RECORD}" ]
 }
 
+@test "a record whose temporary file cannot be created fails softly and says nothing on stderr" {
+  # bash opens a redirect's file before a later 2>/dev/null applies: `{ ...; } >tmp
+  # 2>/dev/null` put bash's own "Permission denied" into the container's output (JSON only).
+  if [ "$(id -u)" -eq 0 ]; then skip "root ignores directory permissions"; fi
+  starts_every 60 2 1000000
+  cp "${RECORD}" "${WORK}/before"
+  chmod 0500 "${LOG_DIR}/state"
+  run --separate-stderr restart_budget_record_start
+  local start_status="${status}" start_stderr="${stderr}"
+  run --separate-stderr restart_budget_record_end ibc
+  chmod 0700 "${LOG_DIR}/state"
+  [ "${start_status}" -eq 1 ]
+  [ -z "${start_stderr}" ] || {
+    echo "stderr of record_start: ${start_stderr}"
+    false
+  }
+  [ "${status}" -eq 1 ]
+  [ -z "${stderr}" ] || {
+    echo "stderr of record_end: ${stderr}"
+    false
+  }
+  cmp "${WORK}/before" "${RECORD}"
+}
+
 @test "without a clock hook the real clock is used" {
   restart_budget_record_start
   read -r _ _ epoch _ <"${RECORD}"
@@ -452,6 +478,53 @@ relogin_end() {
   export RESTART_BUDGET_NOW=1050000
   run restart_budget_relogins
   [ "${output}" = "1" ]
+}
+
+# revoke_after_read_check: shadow the test builtin `[` in this shell so that the record turns
+# unreadable (mode 0000) right after restart-budget.sh checked `[ ! -r <record> ]`: the race
+# that check leaves open (the record replaced, or its mode changed, before the loop opens it),
+# made deterministic. Every other `[` behaves as the builtin. Remove it with `unset -f '['`.
+revoke_after_read_check() {
+  [() {
+    local rc=0
+    builtin [ "$@" || rc=$?
+    if builtin [ "$#" -eq 4 ] && builtin [ "$1 $2 $3" = "! -r ${RECORD}" ]; then chmod 0000 "${RECORD}"; fi
+    return "${rc}"
+  }
+}
+
+@test "a record that turns unreadable after its check holds nothing and says nothing on stderr" {
+  # Both loops read the record with `done <file 2>/dev/null`: bash opens the file before the
+  # later 2>/dev/null applies, so a record that could not be opened put bash's own "Permission
+  # denied" into the container's output (JSON only).
+  if [ "$(id -u)" -eq 0 ]; then skip "root reads a file of mode 0000"; fi
+  local i quick_output quick_stderr
+  for i in 1 2 3 4 5; do
+    relogin_end "b00000000000000${i}" $((1000000 + i * 700)) $((1000001 + i * 700))
+  done
+  export RESTART_BUDGET_NOW=$((1000000 + 6 * 700))
+  # Readable, the record holds five quick failures and five re-logins.
+  run restart_budget_quick_failures
+  [ "${output}" = "5" ]
+  run restart_budget_relogins
+  [ "${output}" = "5" ]
+  revoke_after_read_check
+  run --separate-stderr restart_budget_quick_failures
+  quick_output="${output}" quick_stderr="${stderr}"
+  chmod 0600 "${RECORD}"
+  run --separate-stderr restart_budget_relogins
+  unset -f '['
+  chmod 0600 "${RECORD}"
+  [ "${quick_output}" = "0" ]
+  [ -z "${quick_stderr}" ] || {
+    echo "stderr of quick_failures: ${quick_stderr}"
+    false
+  }
+  [ "${output}" = "0" ]
+  [ -z "${stderr}" ] || {
+    echo "stderr of relogins: ${stderr}"
+    false
+  }
 }
 
 @test "RESTART_BUDGET_RELOGINS=0 never holds, a larger cap holds later, and it is apart from RESTART_BUDGET" {
