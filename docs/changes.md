@@ -5,6 +5,46 @@ Next step.
 
 ## Change History
 
+### 2026-12-07 — The piped classifier tests wait for the reported event, not for a fixed time
+
+- **What changed:** in `tests/bats/unit/classify.bats` the writer of each piped test that
+  asserts a report keeps the classifier's input open until the classifier has emitted it:
+  `record_events` tees the classifier's output into a file of that pipeline, and
+  `await_event EVENT [COUNT]` polls it (at most 60 s; then it says so on stderr and returns, so
+  the assertion fails on the real output instead of hanging). Twenty-one tests converted. Where an
+  extra report is the failure a test looks for (once, 28 not 29, 30 not 31, one of two), a
+  short hold follows the await; where a test bounds how LATE a report may come (the default
+  10 s, a stream of lines, a due time kept, the first due reported first) the timeline starts
+  at the marker's event, so the bound counts from a classifier that is already reading, and
+  the expected output gains that leading `twofa_timeout`. Fixed sleeps stay where a test
+  asserts absence or "not before". No production code changed. The agent contract's
+  grace-period gotcha, which prescribed the fixed sleep, states the rule.
+- **Result:** with the classifier's start delayed by 6 s (a wrapper that sleeps, then execs
+  it, in the soak image, one CPU), the old file failed 19 of 104 tests, each as on the host
+  (suite test 44 printed exactly `twofa_timeout login_completed daily_restart`, suite test 39
+  nothing); the new file passes 104 of 104 with the start delayed by 6 s, by 3 s and not at
+  all (code on the NTFS mount), and the whole unit suite passes 788 of 788 in the image
+  (`tests/bats/run-in-image.sh`, 10 min, beside three other bats containers). Three mutants of
+  a scratch copy of the classifier show the converted tests kept their power: titles compared
+  as a pattern (both title tests fail), a due window reported again every grace period ("once"
+  tests fail, so the holds work), a grace 5 s too long (the four bound tests fail).
+- **What did not work / what was learned:** root cause, proven: the grace period starts when
+  the classifier READS a window's line, while each writer's timeline ran on the wall clock
+  from the pipeline's start. A classifier whose start-up (sourcing the libraries, reading the
+  table and the list) took longer than the writer's open window minus the grace read the
+  lines and the end of input together and left its read loop before any report (by design it
+  reports nothing at end of input); a late start also collapsed a timeline's steps into one
+  read, which reordered events (suite test 44 printed `twofa_timeout login_completed
+  daily_restart` without `unknown_window`). It showed on the Windows host, where the code is
+  bind-mounted from NTFS through Docker Desktop's file share, and never on CI's Linux runner.
+  The 2026-12-06 attempts to reproduce it with a CPU limit or readers of the mount as load
+  passed, because neither delayed the start by seconds; a wrapper that sleeps before it execs
+  the classifier makes the start late on purpose and reproduces the flake every time. A wait
+  for an event cannot prove that something is NOT reported: the tests that keep a fixed sleep
+  pass falsely (never fail) when the start is late, listed in `tasks/todo.md`.
+- **Next step:** the absence tests could start at the marker's event too (todo); Linux CI on
+  the pull request.
+
 ### 2026-12-07 — A file that cannot be opened behind `2>/dev/null` no longer prints bash's error (ten sites)
 
 - **What changed:** the ten redirects the H4 entry left in the todo (seven writes, three reads)

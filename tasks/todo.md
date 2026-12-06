@@ -224,19 +224,31 @@
   record, with which, without the waits, "dies" fails 20 of 20 and "closes" 18 of 20 (19 of 20 in the review's runs; it
   passes when the record lands before the relay's next 0.2 s poll). The three checks the delay weakened look at the
   stand-in's process (review of #74; `docs/changes.md`)
-- [ ] `classify.bats` "a title is compared as text: a closing window titled * closes no other" failed once in a full run and
-  passed 3 of 3 alone with this branch's `log.sh` and 3 of 3 with `main`'s. Hypothesis: the input stays open 5 s for a
-  1 s grace, and a classifier slowed by load has not reported when the input closes. Prove it the same way, then find which of the classifier tests
-  share the fixed window, and keep the input open until the report arrives (with a bound) instead
-  2026-12-06, still unexplained: under a 0.1-CPU limit the classifier starts in about 0.2 s and the test passes, and
-  the pipeline gave the expected output 20 of 20 times. The failing runs bind-mounted the code from NTFS, where one
-  classifier run took 71 to 880 ms (median 87, 40 runs) against 21 to 30 ms from a copy inside the container (CI
-  bind-mounts its checkout too, through `tests/bats/run-in-image.sh`, but from the Linux runner's own file system, not
-  from NTFS through Docker Desktop's file share); yet with four readers of the mount as load the test passed 15 of 15
-  from the mount and 15 of 15 from the copy. It failed once together with tests 30, 35, 36 and 67 (all timed by the
-  grace period). Those runs called bats directly, without `--print-output-on-failure`, so the failing output is
-  unknown: run the suite with `tests/bats/run-in-image.sh` (it passes the flag) and quote the output here before the
-  next hypothesis
+- [x] `classify.bats` timing tests failed in full runs on the Windows host and never on CI: first "a title is compared as
+  text: a closing window titled * closes no other", later suite tests 30, 35, 36, 39, 40, 44, 48 and 67 (classify tests
+  21, 26, 27, 30, 31, 35, 39, 58), each missing `unknown_window` or reporting it out of order (suite test 44 printed
+  `twofa_timeout login_completed daily_restart`). 2026-12-07: root cause proven and fixed (`e7c006c`). The grace period
+  starts when the classifier READS a window's line, while each writer kept the input open for a fixed time from the
+  pipeline's start; a classifier whose start-up took longer than that window minus the grace read the lines and the end
+  of input together and left its read loop before any report (by design it reports nothing at end of input), and a
+  late start collapsed a timeline's steps into one read, which reordered events. A CPU limit and readers of the mount
+  (2026-12-06) never delayed the start by seconds, hence no reproduction. Proof: a wrapper that sleeps before it execs
+  the classifier; with a 6 s delay 19 of 104 tests failed, each the way the host did (suite test 44 printed the same
+  three events), all of them tests whose writer slept to give the classifier time to report. Fix: the writer awaits the event the test asserts (`record_events`, `await_event`); a short hold
+  follows where an extra report is the failure; the four tests that bound how late a report comes start their timeline
+  at the marker's event; absence and "not before" checks keep their fixed sleeps. After: 104 of 104 with the start
+  delayed by 6 s, by 3 s and not at all; full unit suite 788 of 788 in the image (`docs/changes.md`)
+- [ ] The `classify.bats` tests that keep a fixed sleep (they assert absence or "not before") pass falsely, never fail,
+  when the classifier starts late: the lines and the end of input are read together, so a window the classifier wrongly
+  kept waiting is not reported either. Affected: "a window that closes within the grace period is not reported", "a
+  window is not reported before the grace period is over" (its "not before"), "a new IBC ends the wait", "a title full
+  of pattern characters closes the window of exactly that title", "a pause of the classifier does not turn an answered
+  window into an unknown one" (the pause may come before the window was read), the leading-zero test's "not at 3 s",
+  the REAL paper-login and daily-restart replays, "a competing session counts whatever the dialog's title says", the
+  answered halves of the Re-login and answered-at-once tests, the fork's expiry line and the logged-in half of "an
+  expiry that asks for no trip", and the UTF-8 test's byte-wise arrival (with a late start the line is whole in the
+  pipe). Proposal: start each at the marker's event as the four bound tests do (one more leading `twofa_timeout` in
+  the expected output; the pause test awaits it in its output file)
 
 ## Follow-ups from the review of #73 (2026-12-06)
 
