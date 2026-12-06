@@ -8,7 +8,8 @@
 # times, then makes the next start hold for a person (phase needs-human) instead of logging in.
 #
 # Record: ${LOG_DIR}/state/restart-budget on the log volume (next to the login latch), one line
-# per fact, oldest first, at most max(100, 2 x RESTART_BUDGET + 10) lines:
+# per fact, oldest first, at most max(100, 2 x RESTART_BUDGET + 10, 2 x RESTART_BUDGET_RELOGINS
+# + 10) lines (restart_budget_keep_lines):
 #     v1 start <epoch> <boot_id>            written by every start, before anything reaches IBKR
 #     v1 end <epoch> <boot_id> <kind>       written by an end the entrypoint sees; kind is
 #                                           requested (SIGTERM/SIGINT), ibc (IBC ended unasked),

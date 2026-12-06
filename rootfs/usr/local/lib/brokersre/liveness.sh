@@ -391,7 +391,9 @@ liveness_remove_autorestart() {
 # that ended by itself while the removal ran would be started again until the stop below ends
 # the script; liveness_stop_gateway sends the same SIGKILL again to a script that is gone); the
 # autorestart files removed; the Gateway stopped as for H3 (STOP, TERM, KILL; behind IBKR's
-# modal dialog STOP may never complete, so TERM is the expected path); the autorestart files
+# modal dialog STOP was seen to start the Gateway's shutdown, tests/fixtures/
+# ibc-real-session-expired.log lines 14 to 25, a log that ends before the Gateway exited, so
+# TERM and KILL remain for a shutdown that does not finish); the autorestart files
 # removed again (the removal before the stop covers a watchdog killed during it, the one after
 # it a file the Gateway wrote while it stopped).
 liveness_relogin_trip() {

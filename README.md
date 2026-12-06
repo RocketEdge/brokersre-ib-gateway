@@ -985,7 +985,7 @@ Full reference with defaults and rationale: [docs/env-vars.md](docs/env-vars.md)
 | `LOGIN_LATCH` | `on` | After IBKR rejects the credentials, later starts with the same secret files do not log in again until a file is rewritten. `clear` removes the record once (for credentials passed as variables); `off` disables it. |
 | `RESTART_BUDGET` | `5` | Crash-loop breaker: after this many quick failures in a row (starts that lived under `RESTART_BUDGET_MIN_UPTIME_S`, 600 s, each at most `RESTART_BUDGET_WINDOW_S`, 1800 s, after the one before) the next start does not log in and waits for a person (phase `needs-human`); `docker restart` releases it, so do not let a tool restart unhealthy containers. `0` turns it off. |
 | `RESTART_BUDGET_RELOGINS` | `2` | How many automatic re-logins after an expired session the image makes within 24 h (IBKR expires a session weekly); the start after one more expiry does not log in and waits for a person (phase `needs-human`); `docker restart` releases it. `0` turns the cap off. |
-| `LIVENESS_ACTION` | `exit` | Hang watchdog: a logged-in Gateway whose API misses `LIVENESS_FAILURES` (6) handshakes `LIVENESS_INTERVAL_S` (30 s) apart is ended and the container exits 75 for its restart policy; so is a Gateway whose session IBKR expired, for a new login with full authentication. `none` (or `off`, `no`) turns both off. Tuning: [docs/env-vars.md](docs/env-vars.md). |
+| `LIVENESS_ACTION` | `exit` | Hang watchdog: a logged-in Gateway whose API misses `LIVENESS_FAILURES` (6) handshakes `LIVENESS_INTERVAL_S` (30 s) apart is ended and the container exits 75 for its restart policy; so is a Gateway whose session IBKR expired, for a new login with full authentication (needs IBC `3.24.2-rocketedge.2` or later, which logs IBKR's words; with an older IBC the expired Gateway waits at its dialog). `none` (or `off`, `no`) turns both off. Tuning: [docs/env-vars.md](docs/env-vars.md). |
 | `SCREENSHOTS` | `no` | `yes`: save a picture of the Gateway's screen to the log volume when an unknown window stays open or the login stalls. The picture can show the username. |
 | `RELAY_MODE` | `gated` | `gated`: the relay on 4003/4004 listens only while the Gateway is logged in. `always`: it listens from container start. |
 | `JAVA_HEAP_MB` | unset (768) | Gateway heap in megabytes, set at run time; `auto` takes half of the container memory limit (768 to 4096). |
@@ -1033,8 +1033,15 @@ answering (event `api_unresponsive`, then the same exit 75), and one whose sessi
 expired (IBKR does that weekly; events `session_expired`, then `session_expired_relogin`, then
 the same exit 75; [ADR 0020](docs/adr/0020-session-expired-relogin.md)), so that the new login
 authenticates in full. On a live account that login asks for the second factor: set
-`TWOFA_MAX_PROMPTS` so that an unanswered prompt stops, and expect the prompt at the hour IBKR
-expires the session (Sunday, US/Eastern night). Every start is counted: after
+`TWOFA_MAX_PROMPTS` so that an unanswered prompt stops (after an expiry the image caps the
+prompts at 3 for 24 h when it is 0). The prompt comes when the Gateway authenticates again after
+IBKR has expired the session, not at a planned hour: in the one real observation so far (Sunday
+2026-12-06, paper) the expiry dialog appeared at a reconnect at 07:17 US/Eastern (12:17 UTC), and
+the full re-authentication came after it, when the gateway was restarted at 07:36. H4 needs
+IBC `3.24.2-rocketedge.2` or later, whose `Gateway dialog text:` line carries IBKR's words;
+with an older IBC only a label echo can match (a Gateway that puts the message in a label;
+Gateway 10.50 does not), and otherwise the expired Gateway waits at its dialog, reported as
+`unknown_window`. Every start is counted: after
 `RESTART_BUDGET` (5) starts in a row that each failed within ten minutes, the next start does
 not log in and holds in phase `needs-human` (event `needs_human`, `data.reason`
 `restart_budget_exhausted`); after the

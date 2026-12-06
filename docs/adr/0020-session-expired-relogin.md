@@ -23,6 +23,9 @@ text pane), and the image had no rule for it.
    before a word, a fixed `unreadable` line instead of any exception (an exception in a window
    handler ends IBC). IBC's own decision stays on the labels, so IBC keeps leaving the dialog
    open: its cold restart has no bound and the same prefix carries reasons a login cannot fix.
+   H4 therefore needs IBC 3.24.2-rocketedge.2 or later. With an older IBC only a label echo can
+   match (a Gateway that puts the message in a label; Gateway 10.50 does not), so on Gateway
+   10.50 the expired Gateway waits at its dialog as before, reported as `unknown_window`.
 2. The classifier turns IBKR's expiry text, in any line of IBC's output, into
    `session_expired` (warn). Only from `logged-in`, `login` or `restarting` does it move the
    phase to `login` and leave a marker for the watchdog; a state that waits for a person
@@ -37,7 +40,9 @@ text pane), and the image had no rule for it.
    `RESTART_BUDGET_RELOGINS` (default 2) automatic re-logins within 24 h after the last
    requested stop; the start after one more expiry holds: IBKR expires a session weekly, so
    repeated expiries in a day need a person,
-   and every re-login of a live account pushes a second factor to a phone.
+   and every re-login of a live account pushes a second factor to a phone. The record keeps
+   max(100, 2 × `RESTART_BUDGET` + 10, 2 × `RESTART_BUDGET_RELOGINS` + 10) lines, so a large
+   cap is never cut short by the record (this extends ADR 0019's record).
 5. `LIVENESS_ACTION=none` switches it off with H3.
 
 Invariant 6 now reads: nothing in this image restarts the Gateway on its own, except that the
@@ -71,9 +76,12 @@ Negative:
   other login's unanswered prompt repeats about every 190 s (the doctor warns). A
   scheduled weekly login, recommended by the design review as the primary fix with H4 as the
   safety net, is a follow-up for the owner.
-- It depends on IBKR's English wording and on the Gateway keeping the text in a Swing text
-  component; a reworded message or a browser-rendered dialog goes back to `unknown_window` only.
-  The first real expiry on the new image is the proof.
+- It depends on IBKR's English wording, in the sentence case seen on 2026-12-06 (an all-caps
+  rendering would not match), and on the Gateway keeping the text in a Swing text component;
+  a reworded message or a browser-rendered dialog goes back to `unknown_window` only. A user
+  name equal to a word of the message is masked by the fork as `[USERNAME]`, which the pattern
+  accepts in place of any word. The first real expiry on the new image is the proof
+  ([docs/limitations.md](../limitations.md) L43).
 - One more IBC line per `Gateway` dialog in `ibc.log`: Gateway text with the configured user
   names masked, which can still name an account (the log volume's existing exposure, redacted
   on shipping; the events carry fixed text only).

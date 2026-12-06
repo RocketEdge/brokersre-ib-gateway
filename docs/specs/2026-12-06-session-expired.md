@@ -157,9 +157,13 @@ watchdog to use it, with its own end cause and its own daily cap.
      Gateway without authentication into the same dialog. On 2026-12-06 the file was gone after
      a STOP; the removal before the stop covers a watchdog killed by the entrypoint's cap or by
      Docker's grace period, the one after it the TERM and KILL paths.
-   - STOP is IBC's File > Close; behind the modal dialog it may never complete (IBC retries a
-     disabled menu item), so expect TERM after `LIVENESS_STOP_GRACE_S` (60 s) and the end
-     within about 105 s, inside the entrypoint's cap. Not yet observed on a real dialog.
+   - STOP is IBC's File > Close. The real log of 2026-12-06
+     (`tests/fixtures/ibc-real-session-expired.log`, lines 14 to 25) shows it working behind the
+     open dialog: `Login has completed: exiting via [File, Close] menu`, then the Gateway's
+     `Shutdown progress` dialog, while the `IBKR Gateway` dialog was still open. The fixture ends
+     there, so the Gateway's exit is not recorded; TERM after `LIVENESS_STOP_GRACE_S` (60 s) and
+     KILL cover a shutdown that does not finish, and the end comes within about 105 s at most,
+     inside the entrypoint's cap.
    No grace period: the dialog is IBKR's own statement that the session is over.
 5. **End** (`entrypoint.sh`): before IBC starts it removes stale `session-expired` and
    `relogin-tripped` markers, as it does `liveness-tripped` (without a tmpfs, `/run/brokersre`
@@ -221,7 +225,7 @@ usual, constraint C2).
 | A login completes between the event and the tick | `login_completed` removed the marker: no trip. Residual race: a login that completes in the milliseconds between the watchdog's removal of the marker and its phase write is ended (one extra login, bounded by the cap) |
 | The phase file cannot be written (full log volume) | the marker is still written (it is on `RUN_DIR`) and the trip still runs |
 | Marker cannot be removed (read-only `RUN_DIR`) | the trip still runs once: the phase guard can succeed only once per start |
-| The stop's STOP is refused, or never completes behind the dialog | TERM, then KILL, as in H3 |
+| The stop's STOP is refused, or the shutdown it starts behind the dialog does not finish | TERM, then KILL, as in H3 |
 | `TWS_SETTINGS_PATH` unset, relative, `/`, not a directory, or the removal fails | nothing removed (a warning names the path problem); a relaunch into the dialog is caught by the next trip and bounded by the cap |
 | IBC's own cold restart on an older Gateway (the phrase in a label) races H4 | one or two logins, both bounded (`login_completed` usually cancels H4 first) |
 | The new start's login fails | the existing paths (`login_failed_dialog` and the latch, the second-factor cap, the budget) |

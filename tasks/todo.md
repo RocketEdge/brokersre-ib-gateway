@@ -279,9 +279,9 @@
   (= 06:00 UTC = 14:00 SGT, UTC+8); watch the first real expiry on it and record the real `Gateway dialog text` line
 - [ ] Other opens whose failure reaches stderr despite `2>/dev/null` (bash opens left to right; group the
   redirect in braces first, as `log.sh` and `liveness_marker_value` do now). Writes: `login-latch.sh:80`,
-  `restart-budget.sh:290` (the record), `rotating-append.sh:79`, `screenshot.sh:86`, `start-socat.sh:75` and
+  `restart-budget.sh:291` (the record), `rotating-append.sh:79`, `screenshot.sh:86`, `start-socat.sh:75` and
   `:106`, `tail-gateway-logs.sh:73`. Reads: `login-latch.sh:120` (guarded by `[ -e ]` only, so an
-  unreadable latch file prints bash's error), `restart-budget.sh:157` and `:217` (the `done <file 2>/dev/null`
+  unreadable latch file prints bash's error), `restart-budget.sh:158` and `:218` (the `done <file 2>/dev/null`
   of both loops; the `[ -r ]` guard before each leaves only a race). The entrypoint's
   marker reads were fixed in the H4 review round (2026-12-06)
 - [ ] A scheduled weekly login (the design review's primary fix, H4 its safety net) and a runbook for the weekly
