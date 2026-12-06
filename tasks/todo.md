@@ -275,12 +275,14 @@
 - [x] Independent review of #75 (Y1 to Y6, G1 to G7, nits) fixed test first, one commit per finding; the review's
   mutants B5, L8 and L12 and the stale-marker removal (Y5) killed; probes A, B, E, G, H and I re-run
   (`docs/changes.md`, the H4 entry's review round)
-- [ ] IBC `3.24.2-rocketedge.2` (RocketEdge/ibc#1) merged and released; its Linux zip compared with upstream's (only
-  `IBC.jar` and the version file may differ); pin it with `scripts/pin-ibc-release.sh 3.24.2-rocketedge.2`
+- [x] IBC `3.24.2-rocketedge.2` (RocketEdge/ibc#1) merged (`b35bfe0`) and released; its Linux zip differs from
+  upstream's 3.24.2 files in `IBC.jar` and `version` only, and that jar holds the entries of the jar the paper soak
+  ran on 2026-12-06; pinned in this pull request with `scripts/pin-ibc-release.sh 3.24.2-rocketedge.2`, guarded by
+  `tests/bats/ci/ibc-pin.bats`
 - [ ] Linux CI on the pushed fix round; a re-review of the round; merge (the local gates passed on 2026-12-07:
   lint, full unit suite in the image, the touched CI bats, the self-healing container group, sidecar)
-- [ ] Soak image rebuilt from merged main with `SCREENSHOTS=yes` before 2026-12-13 01:00 US/Eastern
-  (= 06:00 UTC = 14:00 SGT, UTC+8); watch the first real expiry on it and record the real `Gateway dialog text` line
+- [ ] Soak image rebuilt from merged main with `SCREENSHOTS=yes` before 2026-12-13 01:00 America/New_York
+  (EST, UTC-5; = 06:00 UTC = 14:00 SGT, UTC+8); watch the first real expiry on it and record the real `Gateway dialog text` line
 - [ ] Other opens whose failure reaches stderr despite `2>/dev/null` (bash opens left to right; group the
   redirect in braces first, as `log.sh` and `liveness_marker_value` do now). Writes: `login-latch.sh:80`,
   `restart-budget.sh:291` (the record), `rotating-append.sh:79`, `screenshot.sh:86`, `start-socat.sh:75` and

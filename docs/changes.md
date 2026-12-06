@@ -83,9 +83,21 @@ Next step.
     Docker but not to `build-image.bats`, whose docker stub expects the smoke test's
     `run -d --name ibgw-test`: a run without curl skipped that file and hid it; with curl it
     failed, and `run_container` keeps `docker run -d` (one `test_container` builds both).
-- **Next hypothesis / next step:** merge and release IBC `3.24.2-rocketedge.2`, pin it, rebuild
-  the soak image before 2026-12-13 01:00 US/Eastern and confirm the real `Gateway dialog text`
-  line at the first expiry; then decide on a scheduled weekly login (owner).
+- **IBC pin** (2026-12-06, in this pull request so that H4 is live when it merges, review Y1):
+  RocketEdge/ibc#1 merged as `b35bfe0` and released as `3.24.2-rocketedge.2` by the fork's
+  `release.yml` (signed, with provenance). `scripts/pin-ibc-release.sh 3.24.2-rocketedge.2`
+  pinned `IBCLinux-3.24.2-rocketedge.2.zip` (SHA-256 `1d8319c3…573a`, computed from the
+  downloaded bytes); the README table follows. Its files equal the 3.24.2 install except
+  `IBC.jar` and `version`, and that jar holds the same entries, byte for byte, as the jar built
+  with `ant clean dist` from the tree of the fork's head `e4299ef` (equal to the merge's tree)
+  that ran the BrokerSRE paper soak's Gateway from 2026-12-06 15:34 UTC: paper login in 6.9 s,
+  `IBC: version: 3.24.2-rocketedge.2` logged, no exception. A new CI test
+  (`tests/bats/ci/ibc-pin.bats`) fails while `versions.json` pins a fork release before
+  `rocketedge.2` or upstream's zip (red on `3.24.2-rocketedge.1`, green on the pin).
+- **Next hypothesis / next step:** rebuild the soak image from merged main with
+  `SCREENSHOTS=yes` before 2026-12-13 01:00 America/New_York (06:00 UTC, 14:00 SGT) and
+  confirm the real `Gateway dialog text` line at the first expiry; then decide on a scheduled
+  weekly login (owner).
 
 ### 2026-12-06 — An event `seq` is no longer given twice in one boot, and a cut line no longer swallows the next event
 

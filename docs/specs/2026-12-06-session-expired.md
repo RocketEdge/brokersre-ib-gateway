@@ -66,7 +66,9 @@ watchdog to use it, with its own end cause and its own daily cap.
 
 ### L1: IBC fork 3.24.2-rocketedge.2 logs the dialog's text (RocketEdge/ibc#1)
 
-- `SwingUtils.getReadOnlyTexts(Container, String... userNames)`: the document text of every
+- `SwingUtils.getMessageTexts(Container, String... userNames)` (`getReadOnlyTexts` until the
+  fork's review renamed it: editor panes are read whether editable or not; released in
+  `3.24.2-rocketedge.2`, which `versions.json` pins): the document text of every
   `JTextComponent` in the window that is not a `JTextField` (so never a `JPasswordField` or a
   `JFormattedTextField`, which hold what a person types) and is either not editable or an editor
   pane (a message pane; that the Gateway marks it read-only is the third party's reading, not
