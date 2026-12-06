@@ -55,10 +55,12 @@ path changed, everything below is an addition a reader may ignore):
 - the watchdog now writes `stopping` over `login` and `restarting` too, for this trip only
   (section "Phase file"); two run-directory markers, `session-expired` and `relogin-tripped`;
 - `config_rendered` and `config_custom` have the new `data` key `twofa_max_prompts`: the
-  second-factor prompt cap this start's classifier runs with, `TWOFA_MAX_PROMPTS` when it sets
+  second-factor prompt cap this start's classifier begins with, `TWOFA_MAX_PROMPTS` when it sets
   one, else `3` when the restart budget's record holds a `session_expired` end within the last
-  24 h after the last requested stop (a re-login after an expired session), else `0` (no cap);
-  the key is absent when the entrypoint set no cap.
+  24 h after the last requested stop (a re-login after an expired session, or a start that
+  follows one within the day), else `0` (no cap); an implicit `3` applies until the start's
+  first completed login only, then `TWOFA_MAX_PROMPTS` applies as set; the key is absent when
+  the entrypoint set no cap.
 
 **Refined again on 2026-12-05 without a new version** (window titles; no key, event, level,
 phase, path or meaning changed):
@@ -138,7 +140,8 @@ and events it does not know.
 
 `container_start` (data: versions, channel, mode, instance), `config_rendered` and
 `config_custom` (data: `config_hash`, a fingerprint of the non-secret configuration, and
-`twofa_max_prompts`, the second-factor prompt cap this start's classifier runs with),
+`twofa_max_prompts`, the second-factor prompt cap this start's classifier begins with; an
+implicit cap, set when `TWOFA_MAX_PROMPTS` sets none, applies until the first completed login),
 `config_missing`, `config_conflict`, `config_invalid`, `secret_unreadable`, `dirs_not_writable`,
 `jts_ini_written`, `jts_ini_kept` (jts.ini already has `TimeZone=` `TIME_ZONE`),
 `jts_ini_time_zone_set` (data: `from`, `to`; an existing jts.ini took the zone of this start;
@@ -217,7 +220,7 @@ can shape is echoed. The events carry no password and no username.
 | `login_dialog` | info | `login` | `IBC: Login dialog WINDOW_OPENED` | real log, 10.50.1g |
 | `ibc_version` | info | `login` | `IBC: version: <number>` and nothing after it (Gateway text that IBC echoes after the `IBC:` prefix and that begins with `version` is no new IBC) | real log, 10.50.1g |
 | `unknown_window` | warn | (none) | a window whose title is in neither this table nor `known-windows.txt` has stayed open for `UNKNOWN_WINDOW_GRACE_S` seconds (default 10; `0`: reported the moment it opens). What ends the wait without an event: IBC reports the window closed (of several waiting windows with one title, the newest counts as the one that closed), a new IBC starts (its `version` line: the Gateway process was replaced), or IBC's output ends. A frame whose title ends with an ellipsis is a start-up step, never unknown | real: the paper-account `Warning` that IBC accepts after every paper login is gone after 0.3 s and is not reported (`tests/fixtures/ibc-real-paper-login.log`); the frame `<account id> Exit Session Setting` that the Gateway shows for about 4.5 minutes before its daily restart is a known window (`tests/fixtures/ibc-real-paper-daily-restart.log`), its `Restart in progress` dialog deliberately is not. The list holds only windows that may stay open past the grace period with nobody having to act (2026-12-05): a window IBC answers at once is never listed, so one IBC failed to answer is reported |
-| `needs_human` | error | `needs-human` | more than `TWOFA_MAX_PROMPTS` second-factor prompts without a login (off by default) | IBC source |
+| `needs_human` | error | `needs-human` | more than `TWOFA_MAX_PROMPTS` second-factor prompts without a login (off by default), or, when that sets no cap, more than 3 before the first completed login of a start within 24 h after a `session_expired` end (`config_rendered` `data.twofa_max_prompts`) | IBC source |
 
 "Real log" means the line was seen in this image's IBC output and is covered by
 `tests/fixtures/ibc-real-failed-login.log` (a rejected login, 2026-11-11) or
@@ -293,7 +296,7 @@ late line of IBC's output still becomes an event but no longer moves the phase.
 | `logged-in` | login completed; the API is expected to be usable |
 | `restarting` | daily restart in progress |
 | `existing-session` | another session of the same username exists, and this gateway is not logged in, gives its session up, or waits for a person (`manual`); a gateway that keeps its logged-in session (IBC's scenario 5) stays `logged-in` and reports only the event `existing_session`. In `manual` mode, and after IBC's scenario 3 following a re-login, the phase can stay here while the session works, until the next login ([limitations](limitations.md), L09) |
-| `needs-human` | nothing will change until a person acts: IBKR rejected the login (in this start, or in an earlier one with the same secret files: `login_rejected_latched`), the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts, or the restart budget is exhausted (`needs_human` with `data.reason` `restart_budget_exhausted`, or `relogin_budget_exhausted` when IBKR expired the session more often than the re-logins allowed). The container stays up and unhealthy; it does not exit, so a restart policy cannot start another login |
+| `needs-human` | nothing will change until a person acts: IBKR rejected the login (in this start, or in an earlier one with the same secret files: `login_rejected_latched`), the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts (or after the implicit 3 at the first login of a start after an expired session), or the restart budget is exhausted (`needs_human` with `data.reason` `restart_budget_exhausted`, or `relogin_budget_exhausted` when IBKR expired the session more often than the re-logins allowed). The container stays up and unhealthy; it does not exit, so a restart policy cannot start another login |
 | `stopping`, `stopped` | graceful shutdown; `stopping` also while the liveness watchdog ends a hung Gateway or one whose session IBKR expired |
 | `exited` | IBC exited on its own, or the watchdog ended it; the container exits 75 |
 | `test-mode` | `IBC_LAUNCH=no` |

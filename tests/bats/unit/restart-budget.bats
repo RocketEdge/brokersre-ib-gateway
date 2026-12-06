@@ -532,7 +532,7 @@ relogin_end() {
 # last requested stop) therefore begins with a prompt cap of 3 unless TWOFA_MAX_PROMPTS sets one;
 # the classifier drops that cap at the start's first completed login (review F1, classify.bats).
 
-@test "after an expiry re-login within 24 h the prompt cap is 3 when TWOFA_MAX_PROMPTS sets none" {
+@test "a start within 24 h after an expiry begins with a prompt cap of 3 when TWOFA_MAX_PROMPTS sets none" {
   unset TWOFA_MAX_PROMPTS
   relogin_end b000000000000001 1000000 1036000
   export RESTART_BUDGET_NOW=1036060

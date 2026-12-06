@@ -930,7 +930,9 @@ without limit. Each time the phase passes through `login` for a few seconds (eve
 person must look at the events ("a prompt without a completed login since"), not at how long
 one phase value has lasted. `TWOFA_MAX_PROMPTS` sets a limit,
 after which the gateway stops asking and waits in phase `needs-human` until someone restarts
-the container.
+the container. When it sets none, only one login is limited, to 3 prompts: the first login of a
+start within 24 h after IBKR expired the session (no requested stop since), which nobody asked
+for; the prompts after that login are not.
 
 Plan it: decide who approves the prompt and when, and make sure that person learns that it is
 waiting.
@@ -981,7 +983,7 @@ Full reference with defaults and rationale: [docs/env-vars.md](docs/env-vars.md)
 | `AUTO_RESTART_TIME` | empty | IBC `AutoRestartTime` in the Gateway's time zone, with a two-digit hour, e.g. `11:45 PM` or `01:05 AM`; keep it outside the IBKR reset windows. A value IBC would not apply stops the start. |
 | `TIME_ZONE` | `Etc/UTC` | IANA zone written to `jts.ini` on every start (the Gateway's other settings there are kept). |
 | `TWOFA_TIMEOUT_ACTION` / `RELOGIN_AFTER_TWOFA_TIMEOUT` / `TWOFA_EXIT_INTERVAL` | `restart` / `yes` / `60` | 2FA retry behaviour: re-prompt instead of giving up. |
-| `TWOFA_MAX_PROMPTS` | `0` (no limit) | After this many unanswered second-factor prompts the gateway stops asking and waits for a person (phase `needs-human`). It never answers a prompt itself. With `0`, a re-login after an expired session is still capped at 3 prompts for 24 h; other logins are not. |
+| `TWOFA_MAX_PROMPTS` | `0` (no limit) | After this many unanswered second-factor prompts the gateway stops asking and waits for a person (phase `needs-human`). It never answers a prompt itself. With `0`, a start within 24 h after an expired session (no requested stop since) is still capped at 3 prompts until its first completed login; the prompts after that login, and other starts, are not. |
 | `LOGIN_LATCH` | `on` | After IBKR rejects the credentials, later starts with the same secret files do not log in again until a file is rewritten. `clear` removes the record once (for credentials passed as variables); `off` disables it. |
 | `RESTART_BUDGET` | `5` | Crash-loop breaker: after this many quick failures in a row (starts that lived under `RESTART_BUDGET_MIN_UPTIME_S`, 600 s, each at most `RESTART_BUDGET_WINDOW_S`, 1800 s, after the one before) the next start does not log in and waits for a person (phase `needs-human`); `docker restart` releases it, so do not let a tool restart unhealthy containers. `0` turns it off. |
 | `RESTART_BUDGET_RELOGINS` | `2` | How many automatic re-logins after an expired session the image makes within 24 h (IBKR expires a session weekly); the start after one more expiry does not log in and waits for a person (phase `needs-human`); `docker restart` releases it. `0` turns the cap off. |
@@ -1033,9 +1035,10 @@ answering (event `api_unresponsive`, then the same exit 75), and one whose sessi
 expired (IBKR does that weekly; events `session_expired`, then `session_expired_relogin`, then
 the same exit 75; [ADR 0020](docs/adr/0020-session-expired-relogin.md)), so that the new login
 authenticates in full. On a live account that login asks for the second factor: set
-`TWOFA_MAX_PROMPTS` so that an unanswered prompt stops (after an expiry the image caps the
-prompts at 3 for 24 h when it is 0). The prompt comes when the Gateway authenticates again after
-IBKR has expired the session, not at a planned hour: in the one real observation so far (Sunday
+`TWOFA_MAX_PROMPTS` so that an unanswered prompt stops (when it is 0 the image caps only the
+first login of a start within 24 h after an expiry, at 3 prompts; later prompts are not capped).
+The prompt comes when the Gateway authenticates again after IBKR has expired the session, not at
+a planned hour: in the one real observation so far (Sunday
 2026-12-06, paper) the expiry dialog appeared at a reconnect at 07:17 US/Eastern (12:17 UTC), and
 the full re-authentication came after it, when the gateway was restarted at 07:36. H4 needs
 IBC `3.24.2-rocketedge.2` or later, whose `Gateway dialog text:` line carries IBKR's words;
@@ -1059,7 +1062,7 @@ The finer lifecycle lives in `/var/log/ibgateway/state/phase`:
 | `logged-in` | login completed, API available | nothing |
 | `restarting` | the daily restart | wait; clients retry |
 | `existing-session` | the username is logged in elsewhere | close the other session |
-| `needs-human` | nothing will change until a person acts (IBKR rejected the login, now or at an earlier start with the same secret files, the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts, or the restart budget or the re-login cap is exhausted) | fix the cause, then restart the container |
+| `needs-human` | nothing will change until a person acts (IBKR rejected the login, now or at an earlier start with the same secret files, the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts, or after 3 at the first login following an expired session, or the restart budget or the re-login cap is exhausted) | fix the cause, then restart the container |
 | `stopping`, `stopped`, `exited`, `test-mode` | shutting down, stopped, IBC ended, offline test | |
 
 **Events.** Every event is one JSON object on one line (`ts`, `src`, `level`, `event`, `msg`,

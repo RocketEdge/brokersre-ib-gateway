@@ -191,11 +191,13 @@ watchdog to use it, with its own end cause and its own daily cap.
    Gateway on its own"; a separate switch is a later option). **Owner decision**: H4 on by
    default, like H3.
 8. **Doctor** (`check_self_healing`): WARN when `RESTART_BUDGET_RELOGINS` is invalid or 0, and
-   when `TRADING_MODE=live`, H4 is on and `TWOFA_MAX_PROMPTS` is 0 (the default): the
-   prompts of an expiry re-login are capped at 3 for 24 h (review Y3: a start whose budget
-   record holds a `session_expired` end within 24 h after the last requested stop runs its
-   classifier with a cap of 3 unless `TWOFA_MAX_PROMPTS` sets one; `config_rendered` reports it
-   as `twofa_max_prompts`), but any other login asks again about every 190 s without end. The
+   when `TRADING_MODE=live`, H4 is on and `TWOFA_MAX_PROMPTS` is 0 (the default): only the
+   first login of a start within 24 h after an expiry is capped, at 3 prompts (review Y3: a
+   start whose budget record holds a `session_expired` end within 24 h after the last requested
+   stop begins with a cap of 3 unless `TWOFA_MAX_PROMPTS` sets one, whatever ended the starts
+   between; re-review F1: the classifier drops that cap at the start's first completed login;
+   `config_rendered` reports the cap the start begins with as `twofa_max_prompts`), and every
+   later prompt and any other login asks again about every 190 s without end. The
    `LIVENESS_ACTION=none` warning names the expired session too; the PASS text names H4 and the
    cap. Every warning that applies is its own line: an invalid setting no longer hides the
    others (review nit; the checks after it judge the default it falls back to).
