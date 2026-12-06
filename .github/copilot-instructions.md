@@ -269,6 +269,16 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   rule and the runbook left behind). The loader skips a row it cannot use with a line on
   stderr and never exits (it reads IBC's output pipe); `classify.bats` checks that the
   shipped table loads without one.
+- Write every `ibc-patterns.tsv` regex so that bash (glibc's ERE) and Python's `re` read it
+  alike: the agent vendors the table and compiles each row with Python, which reads
+  `[[:space:]]` as a set and a literal `]` (write `\s`; glibc reads it too).
+  `tests/bats/ci/ibc-patterns-python.bats` compiles every row with warnings as errors. The IBC
+  fork shows a configured user name as `[USERNAME]` (whole word, any case) in its
+  `Gateway dialog text:` line, so a row on IBKR's words accepts it in place of any word.
+- Bash opens a redirect's file before a later `2>/dev/null` applies, so `read x <file
+  2>/dev/null` and `cmd >file 2>/dev/null` print bash's own error when the open fails (the
+  container's output is JSON events only): group it, `{ read -r x <file; } 2>/dev/null`. The
+  sites not yet grouped are listed in `tasks/todo.md`.
 - `tests/container/run.sh` needs ~4 minutes: the IBC smoke test waits for the Gateway JVM.
 - JVM options: `ibcstart.sh` drops every `-D` line of `ibgateway.vmoptions` and clears
   `JAVA_TOOL_OPTIONS`; only `_JAVA_OPTIONS` reaches the Gateway JVM (`java-env.sh`). Check what
