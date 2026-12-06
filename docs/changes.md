@@ -5,6 +5,35 @@ Next step.
 
 ## Change History
 
+### 2026-12-06 — Two relay tests wait for the stand-in's first start record
+
+- **What changed:** `relay.bats` "a relay that dies while it is wanted is started again" and
+  "the relay closes when the Gateway leaves logged-in" wait for the socat stand-in's first
+  start record before they stop it. The stand-in records its start 0.3 s after its process
+  appears, on purpose (a builtin read, so it still has no child process). Three checks that
+  the delay weakened now look at the stand-in's process (review of #74): "an invalid
+  RELAY_ALLOW_CIDR … and no relay starts" waits 1 s, then checks that no stand-in runs and
+  nothing was recorded; "the relay opens when the phase becomes logged-in" also checks that no
+  stand-in runs during `2fa-pending`; "the stand-in socat starts no child" looks for a child
+  every 0.05 s from the launch on, through the delay.
+- **Result:** measured in the image (`soak-f344a15`), 20 runs each. Without the two waits,
+  with the 0.3 s delay: "dies" failed 20 of 20, "closes" 18 of 20 (19 of 20 in the review's
+  runs; it passes when the record lands before the relay's next 0.2 s poll stops the
+  stand-in). With the record delayed by 1 s: both failed 20 of 20 without the waits and
+  passed 20 of 20 with them. Each of the three reworked checks caught a mutant its old form
+  missed, 20 of 20 runs, and passes 20 of 20 on the real code: the supervisor started
+  before RELAY_ALLOW_CIDR is validated (with the event-order check removed, which alone
+  caught it 19 of 20), a relay wanted during `2fa-pending` with the record delayed by 1 s,
+  and the delay written as an external `sleep 0.3` (a child).
+- **What did NOT work / root cause:** the tests stopped the stand-in as soon as its process
+  appeared, but the stand-in records its start a moment later; stopped in between, that start
+  never counts and the awaited start count stays one short. Seen once in a full unit run on a
+  loaded host (verifying #73); a test-timing race, not a relay defect. The first version of
+  this fix added the delay without reworking the checks that read the record early, so the
+  RELAY_ALLOW_CIDR test's record check could no longer fail (review of #74).
+- **Next step:** the classifier's unknown-window flake stays open in `tasks/todo.md`; rerun
+  the suite with `tests/bats/run-in-image.sh` to capture its output.
+
 ### 2026-12-06 — An event `seq` is no longer given twice in one boot, and a cut line no longer swallows the next event
 
 - **What changed:** `log_event_persist` (`log.sh`) takes the next `seq` from the larger of the
