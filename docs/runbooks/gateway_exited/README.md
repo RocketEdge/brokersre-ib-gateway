@@ -69,10 +69,12 @@ also when it comes while the watchdog is ending the Gateway.
    (a host under load), raise `LIVENESS_FAILURES` or `LIVENESS_TIMEOUT_S`.
 4. **IBKR expired the session** (`session_expired_relogin`). Expected once a week. The new
    start authenticates in full: on a live account approve the second factor
-   ([twofa_pending](../twofa_pending/README.md)); `TWOFA_MAX_PROMPTS` stops an unanswered
-   prompt from repeating about every 190 seconds. More than once a day means IBKR expired the
-   session again (its weekend maintenance) or a line quoted IBKR's text; the cap then holds
-   the gateway ([needs_human](../needs_human/README.md)).
+   ([twofa_pending](../twofa_pending/README.md)). `TWOFA_MAX_PROMPTS` stops an unanswered
+   prompt from repeating about every 190 seconds; when it sets no cap, this start still stops
+   after 3 unanswered prompts (the implicit cap, until its first completed login; phase
+   `needs-human`). More than once a day means IBKR expired the session again (its weekend
+   maintenance) or a line quoted IBKR's text; the re-login cap (`RESTART_BUDGET_RELOGINS`)
+   then holds the gateway ([needs_human](../needs_human/README.md)).
 5. **IBC ended on its own** (`ibc_exited`, cause `ibc`). Read the raw IBC log of that start
    for its last lines (the commands are in the [index](../README.md#commands-the-pages-use)).
 6. If the container does not run, remove the cause and start it when it is safe:
