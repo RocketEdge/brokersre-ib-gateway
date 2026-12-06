@@ -32,9 +32,57 @@ Next step.
   had to log the pane's text. The handshake and the health check both succeed on a logged-out
   Gateway, so no probe of the image could see the expiry. Bash reports a failed redirect on the
   old stderr when `2>/dev/null` follows it (`cmd >file 2>/dev/null` opens `file` first): every
-  new quiet write groups the redirect in braces; seven older sites are listed in the todo. The
-  migration script's name list had to learn the new variable (its sync test with the doctor
-  caught it). The ADR index had no line for ADR 0019.
+  new quiet write groups the redirect in braces; ten older sites (seven writes, three reads) are
+  listed in the todo. The migration script's name list had to learn the new variable (its sync
+  test with the doctor caught it). The ADR index had no line for ADR 0019.
+- **Review round** (independent review of #75, 2026-12-06 and 07; every finding fixed test
+  first, a mutant as the red where a test had passed without the feature):
+  - **What changed:** `RESTART_BUDGET_RELOGINS=N` now allows N re-logins and holds the start
+    after the (N+1)-th expiry (it held at the N-th, so the default 2 allowed one; Y2). With
+    `TWOFA_MAX_PROMPTS` at 0, a start within 24 h of an expiry end runs its classifier with a
+    prompt cap of 3, reported in `config_rendered` (Y3); `TWOFA_MAX_PROMPTS` is read by one
+    function for the classifier, the budget and the doctor. The classifier saves a screenshot at
+    `session_expired`, in every phase, and the held start's advice points to it instead of to
+    a dialog the watchdog has closed (Y4). A container scenario puts stale `session-expired` and
+    `relogin-tripped` markers into a created container (Y5). `scripts/pin-ibc-release.sh` pins
+    the upstream zip only for `.1` (Y6). A completed login removes the marker before it writes
+    `logged-in` (G1); a marker the watchdog cannot remove is acted on once, and H3 goes on (G2);
+    the settings path is checked as given, then canonicalised, before any `find -delete` (G3);
+    three tests that passed without their feature were made to fail on the review's mutants
+    B5, L8 and L12 (G4 to G6). The windows are forgotten only when a trip is asked for, so a
+    dialog that stays open is still reported; the prompt cap's hold removes an older marker;
+    the doctor reports every self-healing problem on its own line; the entrypoint reads the trip
+    markers quietly (`liveness_marker_value`). The `session_expired` row accepts the fork's
+    `[USERNAME]` in place of any word and writes white space `\s`; a new CI test compiles every
+    row with Python's `re`. Docs: the IBC H4 needs (Y1), the record's real length, the marker's
+    lifetime with `LIVENESS_ACTION=none`, STOP behind the dialog as observed, one real
+    observation instead of a predictable hour, L43 and L42 (G7).
+  - **Result:** 30 new bats tests (four of them replace older ones): classify 5, liveness 7,
+    budget 8, doctor 1, render 2, screenshot 2, `start-ibc` 2 (new file), `pin-ibc-release` 1 and
+    the Python reader of the table 2 (new CI file); sidecar cases updated; two new container
+    checks (the expiry re-login's prompt cap, the stale markers). Killed on the final code: the
+    review's mutants B5, L8 and L12, a quiet-read mutant, and an image without the stale-marker
+    removal (the watchdog ended the fresh start 0.5 s in). Gates on an image built from the
+    round's last commit that changes `rootfs/`: unit suite 771/771 in the image (no skip),
+    self-healing container group 29/29, CI bats 488/488 (six skipped: they need Docker inside
+    the container, in `bake-env`, `build-context` and `dockerfile-stamp`, none touched), sidecar
+    1059 passed and 2 skipped at 97.13 % coverage with ruff, black and mypy clean, shellcheck
+    0.11.0 and shfmt 3.14.1 clean on the 16 changed shell files, the 10 Mermaid diagrams of the
+    touched files render (mermaid-cli 11.12.0), gitleaks 8.30.1 finds nothing in the changed
+    files.
+  - **What did not work / what was learned:** an off-by-one hid in a name: the budget compared
+    the count of expiry ends with the cap, but the first end is not a re-login. The
+    `[[:space:]]` class that bash reads is a set and a literal `]` to Python's `re`, so the row
+    compiled in the BrokerSRE agent's vendored-table test with eight FutureWarnings and never
+    matched there; nothing in this repository read the table with Python until now. Three tests
+    passed with their feature deleted because a neighbouring guard or a loose fixture did the
+    work (a relative path that named nothing, starts spaced under the minimum uptime, a stop
+    that ends the script anyway). A design that remembered every acted-on marker broke the
+    "abandoned trip, same epoch again" case; only an unremovable marker is remembered now. The
+    Y5 scenario first made `run_container` a `docker create` plus `docker start`, the same to
+    Docker but not to `build-image.bats`, whose docker stub expects the smoke test's
+    `run -d --name ibgw-test`: a run without curl skipped that file and hid it; with curl it
+    failed, and `run_container` keeps `docker run -d` (one `test_container` builds both).
 - **Next hypothesis / next step:** merge and release IBC `3.24.2-rocketedge.2`, pin it, rebuild
   the soak image before 2026-12-13 01:00 US/Eastern and confirm the real `Gateway dialog text`
   line at the first expiry; then decide on a scheduled weekly login (owner).

@@ -116,22 +116,27 @@ watchdog to use it, with its own end cause and its own daily cap.
    split there; only the new one-line form is relied on. The phrase is IBKR's statement that the
    session is over; a line that merely quotes it is the accepted risk (one extra login, bounded
    by the daily cap). The event's message is fixed text.
-3. **Request** (`classify-ibc-log.sh`, `after_event session_expired`):
-   - stop waiting for the windows already open (the `IBKR Gateway` dialog would otherwise be
-     reported as `unknown_window` 10 s later, every week);
+3. **Request** (`classify-ibc-log.sh`, `after_event session_expired`, `session_expired_request`):
+   - first, in every phase, a screenshot (`SCREENSHOTS=yes` only, in the background; review
+     Y4): the watchdog soon ends the Gateway and its dialog;
    - `phase_write login --only-from=logged-in,login,restarting` (`--only-from` now takes a
      comma-separated list): the Gateway is logged out, so the relay closes and the health check
      is honest again;
-   - when that wrote the phase (0) or could not write the file (1), write
+   - when that wrote the phase (0) or could not write the file (1), stop waiting for the
+     windows already open (the watchdog ends them; the `IBKR Gateway` dialog would otherwise be
+     reported as `unknown_window` 10 s later, every week) and write
      `${RUN_DIR}/session-expired` (the epoch of the event); when the phase was anything else (3:
      `needs-human`, `existing-session`, `2fa-pending`, a stop, the test mode), nothing more: a
-     state that waits for a person is never turned into an exit (invariant 6), and a pending
-     second factor is never interrupted.
-   - `after_event login_completed` removes the marker: a login that completed after the expiry
-     (a person at the console, IBC's own cold restart on an older Gateway) cancels the request.
+     state that waits for a person is never turned into an exit (invariant 6), a pending
+     second factor is never interrupted, and the dialog, which stays open, is reported as
+     `unknown_window` (review nit: the windows were forgotten before the phase check at first).
+   - a completed login removes the marker before it writes `logged-in` (`before_phase
+     login_completed`, review G1): a login that completed after the expiry (a person at the
+     console, IBC's own cold restart on an older Gateway) cancels the request.
    - when the second-factor cap has already held this start (`TWOFA_MAX_PROMPTS`, the
-     classifier's `held`), nothing but the event and forgetting the open windows: the start
-     waits for a person and must not be turned into an exit (added in the implementation).
+     classifier's `held`), nothing but the event, and a marker an earlier expiry left is
+     removed (the hold may have failed to write `needs-human`): the start waits for a person
+     and must not be turned into an exit (added in the implementation).
    - a marker that cannot be written prints one line on the classifier's stderr naming the
      path; a phase file that cannot be written is silent (`phase_write` returns 1 without
      printing: bash reports a failed redirect on the old stderr when `2>/dev/null` follows the
@@ -190,7 +195,8 @@ watchdog to use it, with its own end cause and its own daily cap.
    classifier with a cap of 3 unless `TWOFA_MAX_PROMPTS` sets one; `config_rendered` reports it
    as `twofa_max_prompts`), but any other login asks again about every 190 s without end. The
    `LIVENESS_ACTION=none` warning names the expired session too; the PASS text names H4 and the
-   cap.
+   cap. Every warning that applies is its own line: an invalid setting no longer hides the
+   others (review nit; the checks after it judge the default it falls back to).
 9. **Consumers** (log contract invariant 3: every consumer moves with the contract): the
    sidecar's `gateway_exited` rule takes `session_expired_relogin` as a watchdog trip like
    `api_unresponsive`, with its own detail text (`notify/rules.py`; sidecar 0.3.2), so a Sunday
