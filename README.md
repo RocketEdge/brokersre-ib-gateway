@@ -1036,7 +1036,8 @@ expired (IBKR does that weekly; events `session_expired`, then `session_expired_
 the same exit 75; [ADR 0020](docs/adr/0020-session-expired-relogin.md)), so that the new login
 authenticates in full. On a live account that login asks for the second factor: set
 `TWOFA_MAX_PROMPTS` so that an unanswered prompt stops (when it is 0 the image caps only the
-first login of a start within 24 h after an expiry, at 3 prompts; later prompts are not capped).
+first login of a start within 24 h after an expiry with no requested stop since, at 3 prompts;
+later prompts are not capped).
 The prompt comes when the Gateway authenticates again after IBKR has expired the session, not at
 a planned hour: in the one real observation so far (Sunday
 2026-12-06, paper) the expiry dialog appeared at a reconnect at 07:17 US/Eastern (12:17 UTC), and
@@ -1062,7 +1063,7 @@ The finer lifecycle lives in `/var/log/ibgateway/state/phase`:
 | `logged-in` | login completed, API available | nothing |
 | `restarting` | the daily restart | wait; clients retry |
 | `existing-session` | the username is logged in elsewhere | close the other session |
-| `needs-human` | nothing will change until a person acts (IBKR rejected the login, now or at an earlier start with the same secret files, the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts, or after 3 at the first login following an expired session, or the restart budget or the re-login cap is exhausted) | fix the cause, then restart the container |
+| `needs-human` | nothing will change until a person acts (IBKR rejected the login, now or at an earlier start with the same secret files, the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts, or after 3 at the first login of a start within 24 h after an expired session with no requested stop since, or the restart budget or the re-login cap is exhausted) | fix the cause, then restart the container |
 | `stopping`, `stopped`, `exited`, `test-mode` | shutting down, stopped, IBC ended, offline test | |
 
 **Events.** Every event is one JSON object on one line (`ts`, `src`, `level`, `event`, `msg`,

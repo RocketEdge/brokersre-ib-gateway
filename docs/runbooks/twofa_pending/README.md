@@ -40,7 +40,7 @@ on the escalation channels 10 and 30 minutes after the first prompt (`ESCALATE_A
 If nobody can approve for a long time, the prompts continue. With `TWOFA_MAX_PROMPTS` set
 the gateway stops asking after that many prompts and waits in phase `needs-human`
 ([env-vars](../../env-vars.md)). Without it, only the first login of a start within 24 h after
-IBKR expired the session stops, after 3 prompts; once that login completes, later prompts
+IBKR expired the session (no requested stop since) stops, after 3 prompts; once that login completes, later prompts
 continue without limit ([ADR 0020](../../adr/0020-session-expired-relogin.md)).
 
 ## When it clears

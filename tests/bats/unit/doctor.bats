@@ -1421,7 +1421,7 @@ record_rejection() {
   [[ "$(detail)" == *"TWOFA_MAX_PROMPTS"* ]]
   # The image caps the first login of a start after an expiry itself (review Y3), and only that
   # login: the classifier drops the implicit cap at the start's first completed login (review F1).
-  [[ "$(detail)" == *"the image caps only the first login of a start within 24 h after an expired session, at 3 second-factor prompts; every later prompt and any other login asks the account's phone again about every 190 s without end while nobody answers"* ]]
+  [[ "$(detail)" == *"the image caps only the first login of a start within 24 h after an expired session (no requested stop since), at 3 second-factor prompts; every later prompt and any other login asks the account's phone again about every 190 s without end while nobody answers"* ]]
   [[ "$(fix)" == *"TWOFA_MAX_PROMPTS"* ]]
   TRADING_MODE=live TWOFA_MAX_PROMPTS=0 run check self_healing
   one_result WARN self_healing

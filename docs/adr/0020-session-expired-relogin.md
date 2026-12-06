@@ -82,9 +82,9 @@ Negative:
 - On a live account the login asks for a second factor at whatever hour IBKR's reconnect
   happens (Sunday, often during IBKR's maintenance), not at a planned hour; with the default
   `TWOFA_MAX_PROMPTS=0` the image caps the first login of a start within 24 h after an expiry
-  at 3 prompts, and only until that login completes; every later prompt and any other login's
-  unanswered prompt repeats about every 190 s (the doctor warns). A
-  scheduled weekly login, recommended by the design review as the primary fix with H4 as the
+  (no requested stop since) at 3 prompts, and only until that login completes; every later
+  prompt and any other login's unanswered prompt repeats about every 190 s (the doctor warns).
+  A scheduled weekly login, recommended by the design review as the primary fix with H4 as the
   safety net, is a follow-up for the owner.
 - It depends on IBKR's English wording, in the sentence case seen on 2026-12-06 (an all-caps
   rendering would not match), and on the Gateway keeping the text in a Swing text component;
