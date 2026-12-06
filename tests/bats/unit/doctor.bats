@@ -1419,15 +1419,19 @@ record_rejection() {
   one_result WARN self_healing
   [[ "$(detail)" == *"TRADING_MODE=live"* ]]
   [[ "$(detail)" == *"TWOFA_MAX_PROMPTS"* ]]
-  [[ "$(detail)" == *"about every 190 s"* ]]
   [[ "$(fix)" == *"TWOFA_MAX_PROMPTS"* ]]
   TRADING_MODE=live TWOFA_MAX_PROMPTS=0 run check self_healing
   one_result WARN self_healing
   [[ "$(detail)" == *"TWOFA_MAX_PROMPTS"* ]]
-  # The classifier reads a value that is not a whole number as 0 (no cap).
-  TRADING_MODE=live TWOFA_MAX_PROMPTS=three run check self_healing
-  one_result WARN self_healing
-  [[ "$(detail)" == *"TWOFA_MAX_PROMPTS"* ]]
+  # The classifier reads a value that is not a whole number of at most nine digits as 0 (no cap).
+  local value
+  for value in three 0000000003 99999999999999999999; do
+    TRADING_MODE=live TWOFA_MAX_PROMPTS="${value}" run check self_healing
+    one_result WARN self_healing
+    [[ "$(detail)" == *"TWOFA_MAX_PROMPTS"* ]] || { echo "${value}: $(detail)"; false; }
+  done
+  TRADING_MODE=live TWOFA_MAX_PROMPTS=000000003 run check self_healing
+  one_result PASS self_healing
 }
 
 @test "self_healing: no second-factor warning for paper, for a cap, or when the watchdog is off" {

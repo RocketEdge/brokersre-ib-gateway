@@ -954,6 +954,29 @@ ANSWERED_AT_ONCE=(
   [[ "$output" != *"needs_human"* ]]
 }
 
+@test "TWOFA_MAX_PROMPTS is read as the doctor reads it: ten or more digits are no cap, said nowhere" {
+  # One reading for the classifier, the doctor and the entrypoint (twofa_max_prompts_setting):
+  # the doctor warned that 0000000001 meant no cap while the classifier capped at 1, and bash's
+  # test builtin cannot compare a number of 20 digits (it printed an error at every prompt).
+  local value prompts=(
+    '2026-11-11 23:30:00:000 IBC: Second Factor Authentication initiated'
+    '2026-11-11 23:33:00:000 IBC: Second Factor Authentication initiated'
+    '2026-11-11 23:36:00:000 IBC: Second Factor Authentication initiated'
+  )
+  export IBC_CMD=/bin/true
+  for value in 0000000001 99999999999999999999; do
+    rm -rf "${LOG_DIR}/state"
+    printf '%s\n' "${prompts[@]}" \
+      | TWOFA_MAX_PROMPTS="${value}" "${BROKERSRE_LIB}/classify-ibc-log.sh" >"${LOG_DIR}/out" 2>"${LOG_DIR}/err"
+    ! grep -q needs_human "${LOG_DIR}/out" || { echo "${value} capped"; false; }
+    [ ! -s "${LOG_DIR}/err" ] || { echo "${value}: $(cat "${LOG_DIR}/err")"; false; }
+  done
+  # Up to nine digits, leading zeros included, are a cap.
+  rm -rf "${LOG_DIR}/state"
+  TWOFA_MAX_PROMPTS=000000002 run classify "${prompts[@]}"
+  [ "$output" == $'twofa_initiated\ntwofa_initiated\ntwofa_initiated\nneeds_human' ]
+}
+
 @test "the real fixtures are labelled as real and hold only IBC lines" {
   for name in ibc-real-failed-login.log ibc-real-paper-login.log; do
     REAL="${BATS_TEST_DIRNAME}/../../fixtures/${name}"

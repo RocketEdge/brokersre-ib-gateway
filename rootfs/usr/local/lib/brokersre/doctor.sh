@@ -1049,9 +1049,9 @@ check_self_healing() {
   window="$(restart_budget_setting RESTART_BUDGET_WINDOW_S 1800 1)"
   min_uptime="$(restart_budget_setting RESTART_BUDGET_MIN_UPTIME_S 600 1)"
   relogins="$(restart_budget_setting RESTART_BUDGET_RELOGINS 2 0)"
-  # The classifier reads anything but a whole number as 0 (no cap), so the doctor does too.
-  max_prompts="${TWOFA_MAX_PROMPTS:-0}"
-  [[ "${max_prompts}" =~ ^[0-9]{1,9}$ ]] || max_prompts=0
+  # The classifier's own reading (twofa_max_prompts_setting): anything but one to nine digits is
+  # 0, no cap.
+  max_prompts="$(twofa_max_prompts_setting)"
   liveness_read_settings
   if [ "${limit}" -eq 0 ]; then
     warned=1
@@ -1067,7 +1067,7 @@ check_self_healing() {
     warned=1
     doctor_result WARN "${name}" "LIVENESS_ACTION=none: a Gateway whose API stops answering is never ended, and only HEALTHCHECK_API=handshake reports it (unhealthy); a Gateway whose session IBKR expired is not ended either and waits at its login dialog for a person" \
       "remove LIVENESS_ACTION unless something else acts on an unresponsive API and on an expired session"
-  elif [ "${TRADING_MODE:-}" = "live" ] && [ "$((10#${max_prompts}))" -eq 0 ]; then
+  elif [ "${TRADING_MODE:-}" = "live" ] && [ "${max_prompts}" -eq 0 ]; then
     warned=1
     doctor_result WARN "${name}" "TRADING_MODE=live with TWOFA_MAX_PROMPTS unset or 0: after IBKR expires the session (weekly), the new login asks the account's phone for a second factor, and an unanswered prompt is asked again about every 190 s without end" \
       "set TWOFA_MAX_PROMPTS (for example 3) so that unanswered prompts stop and hold the gateway for a person, or make sure someone answers the weekly prompt; see docs/env-vars.md"

@@ -86,6 +86,21 @@ restart_budget_setting() {
   fi
 }
 
+# twofa_max_prompts_setting: print the second-factor prompt cap TWOFA_MAX_PROMPTS sets, as a
+# decimal whole number when it is one to nine ASCII digits (leading zeros allowed), else 0 (no
+# cap; unset and empty too). The one reading of the setting, for the classifier, the doctor and
+# the entrypoint: the classifier accepted any number of digits while the doctor took nine, so
+# 0000000001 was a cap of 1 to one and none to the other, and bash's test builtin cannot compare
+# a number of 19 or more digits (it printed an error at every prompt).
+twofa_max_prompts_setting() {
+  local value="${TWOFA_MAX_PROMPTS:-}"
+  if [[ "${value}" =~ ^[0-9]{1,9}$ ]]; then
+    printf '%s' "$((10#${value}))"
+  else
+    printf '0'
+  fi
+}
+
 # restart_budget_invalid_settings: print the names of the settings that are set to something
 # other than a valid value (space separated, in a fixed order; empty when all are valid or
 # unset). The preflight reports them; the budget itself uses their defaults.

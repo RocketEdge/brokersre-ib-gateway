@@ -70,6 +70,9 @@ source "${LIB}/log.sh"
 source "${LIB}/login-latch.sh"
 # shellcheck source=/dev/null
 source "${LIB}/screenshot.sh"
+# For twofa_max_prompts_setting only (functions, no side effect when sourced).
+# shellcheck source=/dev/null
+source "${LIB}/restart-budget.sh"
 
 LOG_DIR="${LOG_DIR:-/var/log/ibgateway}"
 PATTERNS_FILE="${IBC_PATTERNS:-/etc/brokersre/ibc-patterns.tsv}"
@@ -77,8 +80,8 @@ KNOWN_WINDOWS_FILE="${IBC_KNOWN_WINDOWS:-/etc/brokersre/known-windows.txt}"
 IBC_CMD="${IBC_CMD:-${LIB}/ibc-cmd.sh}"
 mkdir -p "${LOG_DIR}/state"
 
-max_prompts="${TWOFA_MAX_PROMPTS:-0}"
-[[ "${max_prompts}" =~ ^[0-9]+$ ]] || max_prompts=0
+# The doctor reads the setting the same way (twofa_max_prompts_setting): 1 to 9 digits, else 0.
+max_prompts="$(twofa_max_prompts_setting)"
 prompts=0
 held=0
 

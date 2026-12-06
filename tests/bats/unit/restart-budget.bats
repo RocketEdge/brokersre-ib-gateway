@@ -508,3 +508,19 @@ relogin_end() {
   run restart_budget_relogins_exhausted
   [ "${status}" -eq 0 ]
 }
+
+# --- TWOFA_MAX_PROMPTS, read one way by the classifier, the doctor and the entrypoint ---------
+
+@test "TWOFA_MAX_PROMPTS is read one way: one to nine digits as a decimal number, anything else 0" {
+  local value expected pair
+  for pair in "3:3" "03:3" "000000003:3" "999999999:999999999" "0:0" ":0" "0000000003:0" \
+    "1234567890:0" "99999999999999999999:0" "x:0" "-1:0" " 3:0" "3 :0" "2.5:0" "+3:0"; do
+    value="${pair%:*}"
+    expected="${pair##*:}"
+    TWOFA_MAX_PROMPTS="${value}" run twofa_max_prompts_setting
+    [ "${output}" = "${expected}" ] || { echo "'${value}': ${output}"; false; }
+  done
+  unset TWOFA_MAX_PROMPTS
+  run twofa_max_prompts_setting
+  [ "${output}" = "0" ]
+}
