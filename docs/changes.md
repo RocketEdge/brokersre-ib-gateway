@@ -75,8 +75,9 @@ Next step.
   the oldest deleted while a lower path is free, the temporary path's removal skipping a
   dangling symlink, and a counter write that does not check that the temporary path is gone,
   or that follows a symlink there; `LOG_MAX_BYTES` or `LOG_KEEP` without a length bound or
-  with one a place wider or narrower, `LOG_KEEP` read as octal, and a `LOG_KEEP` with a
-  leading zero refused. Before the fix,
+  with one a place wider or narrower, a `LOG_KEEP` bound of 18 digits (the seventh round's
+  only widened `LOG_KEEP` mutant; the eighth added the one a place wider), `LOG_KEEP` read as
+  octal, and a `LOG_KEEP` with a leading zero refused. Before the fix,
   7 of the 11 tests its first review added failed
   on the first version of this change (a cut append, a cut line after a rotation, the
   temporary file, both `LOG_KEEP=0` rotation tests, NUL bytes, the lock file), the rotation
