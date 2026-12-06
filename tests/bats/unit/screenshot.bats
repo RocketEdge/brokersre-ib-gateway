@@ -183,11 +183,12 @@ files() {
   [ ! -s "${EVENTS}" ]
 }
 
-@test "classifier: an expired session is photographed, whatever the phase, before the trip is asked for" {
+@test "classifier: an expired session is photographed, whatever the phase, with or without a trip" {
   # Review Y4: by the time a person looks (a held start, an alert), the watchdog has ended the
-  # Gateway and its dialog is gone; the picture is what is left of what IBKR said. It is taken
-  # first in session_expired_request, before the marker that makes the watchdog end the windows,
-  # and also where no trip is asked for (a pending second factor, a stop).
+  # Gateway and its dialog is gone; the picture is what is left of what IBKR said. Its background
+  # job is started first in session_expired_request, before the marker that makes the watchdog
+  # end the windows (it copies 1 s later, re-review F2), and also where no trip is asked for (a
+  # pending second factor, a stop).
   local expiry phase
   expiry='2026-12-06 07:18:18:745 IBC: Gateway dialog text: Connection to server failed: The security tokens associated with your login credentials have expired (routinely) in accordance with our security protocols. Please manually enter your username and password to access IBKR Gateway.'
   export SCREENSHOTS=yes SCREENSHOT_NOW=1794441600 SCREENSHOT_MIN_INTERVAL_S=0
@@ -206,6 +207,33 @@ files() {
     [ "$(files)" == "20261112T000000Z-session_expired.xwd" ] || { echo "${phase}: $(files)"; false; }
     jq -e 'select(.event == "screenshot_saved") | .data.reason == "session_expired"' "${EVENTS}" >/dev/null
   done
+}
+
+@test "classifier: an expired session is photographed a second after its line, when IBKR's dialog is drawn" {
+  # Re-review F2: IBC logs the dialog's text from its window handler, and the Gateway paints the
+  # dialog after the handler returns; a copy taken the instant the classifier reads the line can
+  # show the screen without the dialog. The copy waits 1 s (a reasoned margin, not a measured
+  # one: L43). Half a second after the line there is no picture yet.
+  local expiry='2026-12-06 07:18:18:745 IBC: Gateway dialog text: Connection to server failed: The security tokens associated with your login credentials have expired (routinely)'
+  export SCREENSHOTS=yes SCREENSHOT_NOW=1794441600
+  mkdir -p "${LOG_DIR}/state"
+  printf '%s\n' logged-in >"${LOG_DIR}/state/phase"
+  {
+    printf '%s\n' "${expiry}"
+    sleep 3
+  } | IBC_PATTERNS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/ibc-patterns.tsv" \
+    IBC_KNOWN_WINDOWS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/known-windows.txt" \
+    "${BROKERSRE_LIB}/classify-ibc-log.sh" >/dev/null &
+  classifier_pid=$!
+  sleep 0.5
+  [ -z "$(files)" ] || { echo "taken at once: $(files)"; false; }
+  # Not a bare `wait`: bats keeps jobs of its own in this shell.
+  wait "${classifier_pid}"
+  for _ in $(seq 1 50); do
+    if [ -n "$(files)" ]; then break; fi
+    sleep 0.1
+  done
+  [ "$(files)" == "20261112T000000Z-session_expired.xwd" ]
 }
 
 @test "classifier: with SCREENSHOTS off an expired session is an event only" {

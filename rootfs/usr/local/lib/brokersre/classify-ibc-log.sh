@@ -363,11 +363,20 @@ set_overdue() {
 # First of all, in every phase, a picture of the screen (only with SCREENSHOTS=yes; beside this
 # loop, like report_unknown_window's, so IBC's output pipe never waits): the watchdog ends the
 # Gateway and its dialog soon after the marker, and a person who looks later (a held start, an
-# alert) has the events and this picture of what IBKR said (review Y4). The copy runs in the
-# background, so a watchdog tick right after the marker can still end the windows first.
+# alert) has the events and this picture of what IBKR said (review Y4). The copy waits 1 s in
+# its background job (re-review F2): IBC logs the dialog's text from its window handler, and the
+# Gateway paints the dialog after the handler returns, so a copy taken at once can show the
+# screen without it. The second is a reasoned margin, not a measured one (L43), and a watchdog
+# tick within it can still end the windows first. With screenshots off no job is started: it
+# would only sleep, holding the classifier's output open for that second.
 session_expired_request() {
   local status=0 marker="${RUN_DIR:-/run/brokersre}/session-expired"
-  (screenshot_save session_expired) &
+  if screenshots_enabled; then
+    (
+      sleep 1
+      screenshot_save session_expired
+    ) &
+  fi
   if [ "${held}" -ne 0 ]; then
     rm -f "${marker}" 2>/dev/null || true
     return 0

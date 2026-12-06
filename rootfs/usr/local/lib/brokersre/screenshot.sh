@@ -5,8 +5,8 @@
 # window opened (its title stays in ibc/ibc.log). What the window says, and which button it
 # offers, is on the screen. This file saves that screen at the moments the image knows
 # something is stuck (`unknown_window`, `login_stalled`), when IBKR expires the session
-# (`session_expired`: the watchdog then ends the Gateway, and the picture is what is left of
-# IBKR's dialog) and on request.
+# (`session_expired`, a second after IBC's line so that the dialog is drawn: the watchdog then
+# ends the Gateway, and the picture is what is left of IBKR's dialog) and on request.
 #
 # How, without a new package: with SCREENSHOTS=yes start-xvfb.sh starts Xvfb with `-fbdir`,
 # and Xvfb then keeps its framebuffer in ${RUN_DIR}/xvfb/Xvfb_screen0, an image in XWD format

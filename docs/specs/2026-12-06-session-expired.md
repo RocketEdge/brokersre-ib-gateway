@@ -120,7 +120,9 @@ watchdog to use it, with its own end cause and its own daily cap.
    by the daily cap). The event's message is fixed text.
 3. **Request** (`classify-ibc-log.sh`, `after_event session_expired`, `session_expired_request`):
    - first, in every phase, a screenshot (`SCREENSHOTS=yes` only, in the background; review
-     Y4): the watchdog soon ends the Gateway and its dialog;
+     Y4): the watchdog soon ends the Gateway and its dialog; the background job waits 1 s before
+     the copy (re-review F2: IBC logs the text from its window handler, and the dialog is painted
+     after the handler returns; a reasoned margin, not a measured one, L43);
    - `phase_write login --only-from=logged-in,login,restarting` (`--only-from` now takes a
      comma-separated list): the Gateway is logged out, so the relay closes and the health check
      is honest again;
