@@ -1073,7 +1073,7 @@ check_self_healing() {
       "set TWOFA_MAX_PROMPTS (for example 3) so that unanswered prompts stop and hold the gateway for a person, or make sure someone answers the weekly prompt; see docs/env-vars.md"
   fi
   [ "${warned}" -eq 0 ] || return 0
-  doctor_result PASS "${name}" "a start holds after ${limit} quick failures in a row (each lived under ${min_uptime} s, at most ${window} s apart); a logged-in Gateway whose API misses ${LIVENESS_FAILURES_MAX} handshakes ${LIVENESS_INTERVAL} s apart is ended and the container exits 75; a Gateway whose session IBKR expired is ended the same way, for a new login, at most ${relogins} times in 24 h"
+  doctor_result PASS "${name}" "a start holds after ${limit} quick failures in a row (each lived under ${min_uptime} s, at most ${window} s apart); a logged-in Gateway whose API misses ${LIVENESS_FAILURES_MAX} handshakes ${LIVENESS_INTERVAL} s apart is ended and the container exits 75; a Gateway whose session IBKR expired is ended the same way, for a new login, up to ${relogins} times in 24 h; the start after one more expiry waits for a person"
 }
 
 # check_ibkr_reachable (--online only): a TCP connection to one of IBKR's login servers

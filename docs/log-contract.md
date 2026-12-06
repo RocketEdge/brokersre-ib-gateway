@@ -49,8 +49,9 @@ path changed, everything below is an addition a reader may ignore):
   ends that Gateway so that the container's restart policy starts a new login with full
   authentication; `ibc_exited` then has `cause` `session_expired`, and the restart budget
   records the end with kind `session_expired`;
-- `needs_human` has the new `data.reason` `relogin_budget_exhausted` when
-  `RESTART_BUDGET_RELOGINS` such re-logins within 24 h hold a start;
+- `needs_human` has the new `data.reason` `relogin_budget_exhausted` when IBKR
+  expired the session more often within 24 h than `RESTART_BUDGET_RELOGINS` allows re-logins
+  (`N` allows `N`; the start after the (N+1)-th expiry holds);
 - the watchdog now writes `stopping` over `login` and `restarting` too, for this trip only
   (section "Phase file"); two run-directory markers, `session-expired` and `relogin-tripped`.
 
@@ -170,7 +171,7 @@ Self-healing ([ADR 0019](adr/0019-bounded-self-healing.md)):
 | `ibc_exited` | warn | `ibc` | IBC ended (unchanged name, level and message). `data`: `ibc_status` (IBC's own exit status; 137 when the watchdog ended it), `phase` (the phase at that moment), `uptime_s` (seconds since this container start), `cause` (`ibc`: it ended by itself; `liveness`: the watchdog ended a hung Gateway; `session_expired`: the watchdog ended a Gateway whose session IBKR expired, ADR 0020) and, when the container then exits, `exit_code` (`75`). Without `exit_code` the phase was `needs-human` and the container is held |
 | `api_unresponsive` | error | `healthcheck` | the liveness watchdog found a logged-in Gateway whose API missed `LIVENESS_FAILURES` handshakes in a row and is ending it. `data`: `failures`, `interval_s`, `port`. An `ibc_exited` with `cause` `liveness` follows |
 | `session_expired_relogin` | warn | `healthcheck` | the liveness watchdog read the classifier's `session_expired` marker and is ending the Gateway whose session IBKR expired ([ADR 0020](adr/0020-session-expired-relogin.md)), from phase `logged-in`, `login` or `restarting` (any other phase abandons the trip). An `ibc_exited` with `cause` `session_expired` follows, and the container exits 75 for a new login with full authentication |
-| `needs_human` | error | `entrypoint` | (one more use of the existing event) a start held by the restart budget: no login is attempted, phase `needs-human`, the container stays up. `data`: `reason` (`restart_budget_exhausted`), `quick_failures`, `budget`, `window_s`, `min_uptime_s`; or, when `RESTART_BUDGET_RELOGINS` re-logins after an expired session within 24 h hold it, `reason` (`relogin_budget_exhausted`), `relogins`, `budget`, `window_s` (`86400`). A requested stop (`docker restart`) releases it |
+| `needs_human` | error | `entrypoint` | (one more use of the existing event) a start held by the restart budget: no login is attempted, phase `needs-human`, the container stays up. `data`: `reason` (`restart_budget_exhausted`), `quick_failures`, `budget`, `window_s`, `min_uptime_s`; or, when IBKR expired the session more often within 24 h than `RESTART_BUDGET_RELOGINS` allows re-logins (`N` allows `N`), `reason` (`relogin_budget_exhausted`), `relogins` (the `session_expired` ends counted, one more than `budget`), `budget` (the re-logins allowed), `window_s` (`86400`). A requested stop (`docker restart`) releases it |
 
 ### Events of the break-glass console (`src` = `vnc`)
 
@@ -285,7 +286,7 @@ late line of IBC's output still becomes an event but no longer moves the phase.
 | `logged-in` | login completed; the API is expected to be usable |
 | `restarting` | daily restart in progress |
 | `existing-session` | another session of the same username exists, and this gateway is not logged in, gives its session up, or waits for a person (`manual`); a gateway that keeps its logged-in session (IBC's scenario 5) stays `logged-in` and reports only the event `existing_session`. In `manual` mode, and after IBC's scenario 3 following a re-login, the phase can stay here while the session works, until the next login ([limitations](limitations.md), L09) |
-| `needs-human` | nothing will change until a person acts: IBKR rejected the login (in this start, or in an earlier one with the same secret files: `login_rejected_latched`), the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts, or the restart budget is exhausted (`needs_human` with `data.reason` `restart_budget_exhausted`, or `relogin_budget_exhausted` after too many re-logins following an expired session). The container stays up and unhealthy; it does not exit, so a restart policy cannot start another login |
+| `needs-human` | nothing will change until a person acts: IBKR rejected the login (in this start, or in an earlier one with the same secret files: `login_rejected_latched`), the second factor was not approved after `TWOFA_MAX_PROMPTS` prompts, or the restart budget is exhausted (`needs_human` with `data.reason` `restart_budget_exhausted`, or `relogin_budget_exhausted` when IBKR expired the session more often than the re-logins allowed). The container stays up and unhealthy; it does not exit, so a restart policy cannot start another login |
 | `stopping`, `stopped` | graceful shutdown; `stopping` also while the liveness watchdog ends a hung Gateway or one whose session IBKR expired |
 | `exited` | IBC exited on its own, or the watchdog ended it; the container exits 75 |
 | `test-mode` | `IBC_LAUNCH=no` |

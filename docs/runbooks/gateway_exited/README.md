@@ -33,7 +33,8 @@ within `RESTART_BUDGET_MIN_UPTIME_S` (10 minutes) is a quick failure, and a star
 `RESTART_BUDGET` (5) of them since the last requested stop, within 30 minutes, does not log
 in; it holds and raises [needs_human](../needs_human/README.md) ("the restart budget is
 exhausted"). A re-login after an expired session is a long start, so it is bounded on its own:
-after `RESTART_BUDGET_RELOGINS` (2) of them within 24 hours the next start holds the same way
+`RESTART_BUDGET_RELOGINS` (2) of them are allowed within 24 hours, and the start after one
+more expiry holds the same way
 ("IBKR expired the session again").
 
 A stop that somebody requested is [gateway_stopped](../gateway_stopped/README.md) instead,

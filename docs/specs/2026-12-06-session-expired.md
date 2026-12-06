@@ -168,11 +168,11 @@ watchdog to use it, with its own end cause and its own daily cap.
 6. **Cap** (`restart-budget.sh`): the end kind `session_expired` is new. It counts like every
    end for the quick-failure streak (a session that expires within
    `RESTART_BUDGET_MIN_UPTIME_S` of its start is a quick failure). A second rule bounds
-   re-logins that each lived long: when the `session_expired` ends recorded after the last
-   requested stop and within the last 24 h reach `RESTART_BUDGET_RELOGINS` (default 2; 0 = off),
-   the next start holds (phase `needs-human`, `needs_human` with `reason`
-   `relogin_budget_exhausted`). IBKR expires a session once a week; twice in a day means
-   something else (IBKR's weekend maintenance invalidating again, a false match), and every
+   re-logins that each lived long: `RESTART_BUDGET_RELOGINS=N` (default 2; 0 = off) allows N
+   re-logins, and when the `session_expired` ends recorded after the last requested stop and
+   within the last 24 h exceed N, the next start holds (phase `needs-human`, `needs_human` with `reason`
+   `relogin_budget_exhausted`). IBKR expires a session once a week; repeated expiries in a day
+   mean something else (IBKR's weekend maintenance invalidating again, a false match), and every
    re-login of a live account pushes a second factor to a phone. A requested stop resets it, as
    it resets the streak.
 7. **Switch**: `LIVENESS_ACTION=none` switches H4 off with H3 (one switch for "the image ends a
@@ -221,7 +221,7 @@ usual, constraint C2).
 | `TWS_SETTINGS_PATH` unset, relative, `/`, not a directory, or the removal fails | nothing removed (a warning names the path problem); a relaunch into the dialog is caught by the next trip and bounded by the cap |
 | IBC's own cold restart on an older Gateway (the phrase in a label) races H4 | one or two logins, both bounded (`login_completed` usually cancels H4 first) |
 | The new start's login fails | the existing paths (`login_failed_dialog` and the latch, the second-factor cap, the budget) |
-| Two H4 ends within 24 h | the next start holds (`relogin_budget_exhausted`) |
+| A third H4 end within 24 h (default `RESTART_BUDGET_RELOGINS=2`) | the next start holds (`relogin_budget_exhausted`); after one or two the start logs in again |
 | `LIVENESS_ACTION=none` | no watchdog: the event and phase `login` still tell the operator; the dialog stays |
 
 ## Testing
@@ -241,8 +241,9 @@ usual, constraint C2).
   kept, nothing removed for a bad path); marker with each other phase does not trip and is
   consumed; no marker leaves H3 unchanged; H4 needs no grace period; `LIVENESS_ACTION=none`
   never starts the watchdog.
-- bats, budget: `session_expired` ends count in the streak; two within 24 h hold, one does not,
-  two more than 24 h apart do not, a requested stop resets; `RESTART_BUDGET_RELOGINS=0` never
+- bats, budget: `session_expired` ends count in the streak; at N and N+1 ends within 24 h (N = 1
+  and the default 2) the cap lets N re-logins through and holds after N+1, an end more than 24 h
+  old does not count, a requested stop resets; `RESTART_BUDGET_RELOGINS=0` never
   holds; invalid values fall back.
 - bats, entrypoint and doctor: stale markers removed before IBC starts; `relogin-tripped` gives
   cause `session_expired`; the doctor's new warnings.

@@ -344,8 +344,9 @@ ended_starts_every() {
 
 # --- H4: re-logins after IBKR expired the session (ADR 0020) -----------------------------------
 # A session_expired end is an end like any other for the streak, and a second, separate rule caps
-# re-logins that each lived long: RESTART_BUDGET_RELOGINS (default 2; 0 = off) of them recorded
-# after the last requested stop and within the last 24 h make the next start hold.
+# re-logins that each lived long: RESTART_BUDGET_RELOGINS=N (default 2; 0 = off) allows N
+# automatic re-logins after expired sessions recorded after the last requested stop and within
+# the last 24 h; the start after the (N+1)-th such end holds.
 
 # relogin_end BOOT START END: one start that the watchdog ended for an expired session.
 relogin_end() {
@@ -366,24 +367,48 @@ relogin_end() {
   [ "${output}" = "5" ]
 }
 
-@test "two re-logins within 24 h hold the next start (default 2), though each lived long" {
+@test "the default allows two re-logins within 24 h: the start after the second expiry logs in" {
   relogin_end b000000000000001 1000000 1036000
+  export RESTART_BUDGET_NOW=1036060
+  run restart_budget_relogins_exhausted
+  [ "${status}" -eq 1 ]
   relogin_end b000000000000002 1036060 1072000
   export RESTART_BUDGET_NOW=1072060
   run restart_budget_quick_failures
   [ "${output}" = "0" ]
   run restart_budget_relogins
   [ "${output}" = "2" ]
-  restart_budget_relogins_exhausted
+  # restart_budget_relogins_exhausted returns 1 here; `||` keeps bats from failing on it.
+  restart_budget_relogins_exhausted || true
   [ "${RESTART_BUDGET_RELOGIN_COUNT}" = "2" ]
+  [ "${RESTART_BUDGET_RELOGIN_LIMIT}" = "2" ]
+  run restart_budget_relogins_exhausted
+  [ "${status}" -eq 1 ]
+}
+
+@test "the default holds the start after the third expiry within 24 h, though each lived long" {
+  relogin_end b000000000000001 1000000 1036000
+  relogin_end b000000000000002 1036060 1072000
+  relogin_end b000000000000003 1072060 1108000
+  export RESTART_BUDGET_NOW=1108060
+  run restart_budget_quick_failures
+  [ "${output}" = "0" ]
+  restart_budget_relogins_exhausted
+  [ "${RESTART_BUDGET_RELOGIN_COUNT}" = "3" ]
   [ "${RESTART_BUDGET_RELOGIN_LIMIT}" = "2" ]
 }
 
-@test "one re-login does not hold" {
+@test "RESTART_BUDGET_RELOGINS=1 allows one re-login and holds the start after the second expiry" {
+  export RESTART_BUDGET_RELOGINS=1
   relogin_end b000000000000001 1000000 1036000
   export RESTART_BUDGET_NOW=1036060
   run restart_budget_relogins_exhausted
   [ "${status}" -eq 1 ]
+  relogin_end b000000000000002 1036060 1072000
+  export RESTART_BUDGET_NOW=1072060
+  restart_budget_relogins_exhausted
+  [ "${RESTART_BUDGET_RELOGIN_COUNT}" = "2" ]
+  [ "${RESTART_BUDGET_RELOGIN_LIMIT}" = "1" ]
 }
 
 @test "a re-login more than 24 h ago does not count; one exactly 24 h ago does" {
@@ -399,8 +424,9 @@ relogin_end() {
 
 @test "a requested stop resets the re-login count" {
   relogin_end b000000000000001 1000000 1036000
-  printf '%s\n' 'v1 start 1036060 b000000000000002' 'v1 end 1040000 b000000000000002 requested' >>"${RECORD}"
-  relogin_end b000000000000003 1040060 1072000
+  relogin_end b000000000000002 1036060 1038000
+  printf '%s\n' 'v1 start 1038060 b000000000000003' 'v1 end 1040000 b000000000000003 requested' >>"${RECORD}"
+  relogin_end b000000000000004 1040060 1072000
   export RESTART_BUDGET_NOW=1072060
   run restart_budget_relogins
   [ "${output}" = "1" ]
@@ -431,17 +457,18 @@ relogin_end() {
 @test "RESTART_BUDGET_RELOGINS=0 never holds, a larger cap holds later, and it is apart from RESTART_BUDGET" {
   relogin_end b000000000000001 1000000 1036000
   relogin_end b000000000000002 1036060 1072000
-  export RESTART_BUDGET_NOW=1072060
+  relogin_end b000000000000003 1072060 1072100
+  export RESTART_BUDGET_NOW=1072160
   RESTART_BUDGET_RELOGINS=0 run restart_budget_relogins_exhausted
   [ "${status}" -eq 1 ]
   RESTART_BUDGET_RELOGINS=3 run restart_budget_relogins_exhausted
   [ "${status}" -eq 1 ]
-  relogin_end b000000000000003 1072060 1072100
-  export RESTART_BUDGET_NOW=1072160
+  relogin_end b000000000000004 1072160 1072200
+  export RESTART_BUDGET_NOW=1072260
   RESTART_BUDGET_RELOGINS=3 run restart_budget_relogins_exhausted
   [ "${status}" -eq 0 ]
   # The quick-failure breaker switched off leaves the re-login cap in force.
-  RESTART_BUDGET=0 run restart_budget_relogins_exhausted
+  RESTART_BUDGET=0 RESTART_BUDGET_RELOGINS=3 run restart_budget_relogins_exhausted
   [ "${status}" -eq 0 ]
 }
 
@@ -453,12 +480,20 @@ relogin_end() {
   for value in many -1 2.5 " 2" 1234567890; do
     RESTART_BUDGET_RELOGINS="${value}" run restart_budget_invalid_settings
     [ "${output}" = "RESTART_BUDGET_RELOGINS" ] || { echo "'${value}': ${output}"; false; }
+    # The default allows these two re-logins...
     RESTART_BUDGET_RELOGINS="${value}" run restart_budget_relogins_exhausted
-    [ "${status}" -eq 0 ]
+    [ "${status}" -eq 1 ] || { echo "'${value}' held after two"; false; }
+  done
+  relogin_end b000000000000003 1072060 1108000
+  export RESTART_BUDGET_NOW=1108060
+  for value in many -1 2.5 " 2" 1234567890; do
+    # ...and holds after the third.
+    RESTART_BUDGET_RELOGINS="${value}" run restart_budget_relogins_exhausted
+    [ "${status}" -eq 0 ] || { echo "'${value}' did not hold after three"; false; }
   done
 }
 
-@test "the record keeps two lines per re-login the cap counts" {
+@test "the record keeps the lines of one more re-login than the cap allows" {
   local t=1000000 i
   export RESTART_BUDGET_RELOGINS=80
   for ((i = 0; i < 85; i++)); do
@@ -469,5 +504,7 @@ relogin_end() {
   done
   export RESTART_BUDGET_NOW="${t}"
   run restart_budget_relogins
-  [ "${output}" -ge 80 ]
+  [ "${output}" -ge 81 ]
+  run restart_budget_relogins_exhausted
+  [ "${status}" -eq 0 ]
 }

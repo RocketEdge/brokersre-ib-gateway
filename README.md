@@ -984,7 +984,7 @@ Full reference with defaults and rationale: [docs/env-vars.md](docs/env-vars.md)
 | `TWOFA_MAX_PROMPTS` | `0` (no limit) | After this many unanswered second-factor prompts the gateway stops asking and waits for a person (phase `needs-human`). It never answers a prompt itself. |
 | `LOGIN_LATCH` | `on` | After IBKR rejects the credentials, later starts with the same secret files do not log in again until a file is rewritten. `clear` removes the record once (for credentials passed as variables); `off` disables it. |
 | `RESTART_BUDGET` | `5` | Crash-loop breaker: after this many quick failures in a row (starts that lived under `RESTART_BUDGET_MIN_UPTIME_S`, 600 s, each at most `RESTART_BUDGET_WINDOW_S`, 1800 s, after the one before) the next start does not log in and waits for a person (phase `needs-human`); `docker restart` releases it, so do not let a tool restart unhealthy containers. `0` turns it off. |
-| `RESTART_BUDGET_RELOGINS` | `2` | After this many re-logins following an expired session within 24 h (IBKR expires a session weekly), the next start does not log in and waits for a person (phase `needs-human`); `docker restart` releases it. `0` turns the cap off. |
+| `RESTART_BUDGET_RELOGINS` | `2` | How many automatic re-logins after an expired session the image makes within 24 h (IBKR expires a session weekly); the start after one more expiry does not log in and waits for a person (phase `needs-human`); `docker restart` releases it. `0` turns the cap off. |
 | `LIVENESS_ACTION` | `exit` | Hang watchdog: a logged-in Gateway whose API misses `LIVENESS_FAILURES` (6) handshakes `LIVENESS_INTERVAL_S` (30 s) apart is ended and the container exits 75 for its restart policy; so is a Gateway whose session IBKR expired, for a new login with full authentication. `none` (or `off`, `no`) turns both off. Tuning: [docs/env-vars.md](docs/env-vars.md). |
 | `SCREENSHOTS` | `no` | `yes`: save a picture of the Gateway's screen to the log volume when an unknown window stays open or the login stalls. The picture can show the username. |
 | `RELAY_MODE` | `gated` | `gated`: the relay on 4003/4004 listens only while the Gateway is logged in. `always`: it listens from container start. |
@@ -1037,8 +1037,9 @@ authenticates in full. On a live account that login asks for the second factor: 
 expires the session (Sunday, US/Eastern night). Every start is counted: after
 `RESTART_BUDGET` (5) starts in a row that each failed within ten minutes, the next start does
 not log in and holds in phase `needs-human` (event `needs_human`, `data.reason`
-`restart_budget_exhausted`); after `RESTART_BUDGET_RELOGINS` (2) such re-logins within 24 h the
-same (`relogin_budget_exhausted`). Read the events of those starts (`ibc_exited`,
+`restart_budget_exhausted`); after the
+`RESTART_BUDGET_RELOGINS` (2) such re-logins it allows within 24 h, the start after one more
+expiry does the same (`relogin_budget_exhausted`). Read the events of those starts (`ibc_exited`,
 `api_unresponsive`, `session_expired_relogin`, `doctor_failed`), fix the cause, then `docker restart` the container: a requested stop gives
 the next start a fresh budget. A requested stop exits 0 and a failed preflight 1.
 

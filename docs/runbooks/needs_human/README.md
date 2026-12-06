@@ -14,7 +14,7 @@ another login. The message names the cause when it is known. There are five:
 | `login_rejected_latched` | IBKR rejected these credentials at an earlier start and the secret files have not changed since. This start did not log in at all (the rejected-login latch, [ADR 0016](../../adr/0016-rejected-login-latch.md)). |
 | `needs_human` | The second factor was not approved after `TWOFA_MAX_PROMPTS` prompts. |
 | `needs_human` with `data.reason` `restart_budget_exhausted` | The restart budget held this start ([ADR 0019](../../adr/0019-bounded-self-healing.md)). The message says "the restart budget is exhausted" and names the count of quick failures and the budget. |
-| `needs_human` with `data.reason` `relogin_budget_exhausted` | The cap on re-logins after an expired session held this start ([ADR 0020](../../adr/0020-session-expired-relogin.md)): the watchdog ended `RESTART_BUDGET_RELOGINS` (2) Gateways whose session IBKR had expired within 24 hours. The message says "IBKR expired the session again" and names the counts. |
+| `needs_human` with `data.reason` `relogin_budget_exhausted` | The cap on re-logins after an expired session held this start ([ADR 0020](../../adr/0020-session-expired-relogin.md)): IBKR expired the session once more within 24 hours than the `RESTART_BUDGET_RELOGINS` (2) re-logins allowed, and the watchdog ended each of those Gateways. The message says "IBKR expired the session again" and names the counts. |
 
 **The restart budget.** Every start of the gateway is a login, and on a live account a
 second-factor push to a phone. So the gateway counts its **quick failures**: starts since
@@ -71,7 +71,8 @@ with `LOGIN_LATCH=clear`, then remove that setting again.
 3. Approve the prompt.
 
 **IBKR expired the session again** (`needs_human`, reason `relogin_budget_exhausted`): IBKR
-expires a session once a week, so two re-logins within a day mean something else.
+expires a session once a week, so more expiries within a day than the re-logins allowed mean
+something else.
 
 1. Look at the Gateway's dialog (the break-glass console, or a screenshot with
    `SCREENSHOTS=yes`) and at the `session_expired` events and the IBC log lines around them:

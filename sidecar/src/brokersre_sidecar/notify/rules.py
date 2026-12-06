@@ -158,19 +158,21 @@ def _relogin_cause(event: GatewayEvent) -> str:
 
     Args:
         event: The ``needs_human`` event whose ``data.reason`` is ``relogin_budget_exhausted``.
-            Its ``relogins`` and ``budget`` are ASCII digits when present (the parser keeps
-            nothing else), so the text stays numbers and fixed words.
+            Its ``relogins`` (the session_expired ends the gateway counted within 24 h) and
+            ``budget`` (the re-logins ``RESTART_BUDGET_RELOGINS`` allows) are ASCII digits when
+            present (the parser keeps nothing else), so the text stays numbers and fixed words.
 
     Returns:
         The cause for the ``needs_human`` detail: that IBKR expired the session again after the
-        image's re-logins (the two counts when the event carries both), that no login is
-        attempted, what to look at (each of those starts lived long, so the restart budget's
-        crash-loop advice would mislead), and the way out (a requested stop).
+        image's re-login (the gateway holds only after more expiries than re-logins allowed,
+        so at least one re-login came before; the two counts when the event carries both),
+        that no login is attempted, what to look at (each of those starts lived long, so the
+        restart budget's crash-loop advice would mislead), and the way out (a requested stop).
     """
     relogins = event.data.get("relogins")
     budget = event.data.get("budget")
     counts = (
-        f" ({relogins} re-logins within 24 h, budget {budget})"
+        f" ({relogins} expiries within 24 h, {budget} re-logins allowed)"
         if relogins is not None and budget is not None
         else ""
     )

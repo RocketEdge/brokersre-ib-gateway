@@ -42,8 +42,10 @@ EVENT_DATA_COUNTS: frozenset[str] = frozenset({"quick_failures", "relogins", "bu
 """``data`` keys kept with a count (a non-negative integer, stored as its ASCII digits).
 
 ``quick_failures`` (restart budget) or ``relogins`` (re-login cap), and ``budget``, of a
-``needs_human`` that held a start: how many quick failures or re-logins held it, and the
-limit they reached. The gateway writes them as strings; a JSON integer is accepted too."""
+``needs_human`` that held a start: how many quick failures held it and the budget they
+reached, or how many expired sessions (session_expired ends within 24 h) held it and the
+re-logins allowed, which they exceed by one. The gateway writes them as strings; a JSON
+integer is accepted too."""
 
 
 def _no_data() -> Mapping[str, str]:

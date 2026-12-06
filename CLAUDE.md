@@ -95,8 +95,9 @@ All of these must be green before claiming a change done; run them fresh.
    `autorestart` files too, so the new start authenticates in full). The classifier never ends
    anything itself. An end nobody asked for exits 75 for the restart policy, and the restart
    budget (`restart-budget.sh`) holds a start in `needs-human` after `RESTART_BUDGET` quick
-   failures in a row, or after `RESTART_BUDGET_RELOGINS` re-logins after an expired session
-   within 24 h, so no failure loops into endless logins (L42 names what it does not bound).
+   failures in a row, or once IBKR expired the session more often within 24 h than
+   `RESTART_BUDGET_RELOGINS` allows re-logins (N allows N; the start after the (N+1)-th
+   expiry holds), so no failure loops into endless logins (L42 names what it does not bound).
    A watchdog trip and a requested stop both end IBC's start script first, or its loop starts
    a new Gateway (`liveness_stop_gateway`). The second-factor cap (`TWOFA_MAX_PROMPTS`)
    stops IBC and holds the container in phase `needs-human`; it never restarts, answers or

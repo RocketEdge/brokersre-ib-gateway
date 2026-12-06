@@ -40,8 +40,9 @@
 # Second rule, re-logins (ADR 0020): a session_expired end counts in the streak like any end,
 # but a start that lived long before IBKR expired its session ends no streak of quick failures.
 # So the session_expired ends after the last requested end and within the last 24 h are counted
-# on their own, and RESTART_BUDGET_RELOGINS of them make the next start hold too
-# (restart_budget_relogins_exhausted). IBKR expires a session once a week.
+# on their own: RESTART_BUDGET_RELOGINS=N allows N automatic re-logins, and the start after the
+# (N+1)-th such end holds too (restart_budget_relogins_exhausted). IBKR expires a session once
+# a week.
 # A line that cannot be read is skipped, and a record that cannot be read never holds a start
 # (a start is held only on positive evidence). Nothing derived from a credential is written.
 #
@@ -52,9 +53,9 @@
 #                                the newest to now, seconds (default 1800, at least 1)
 #   RESTART_BUDGET_MIN_UPTIME_S  a start that lived this long is not a failure (default 600,
 #                                at least 1)
-#   RESTART_BUDGET_RELOGINS      session_expired ends within 24 h after the last requested end
-#                                that hold the next start (default 2; 0 = off; apart from
-#                                RESTART_BUDGET)
+#   RESTART_BUDGET_RELOGINS      automatic re-logins after session_expired ends within 24 h after
+#                                the last requested end; one more such end holds the next start
+#                                (default 2; 0 = off; apart from RESTART_BUDGET)
 # Test hook: RESTART_BUDGET_NOW (epoch seconds used instead of the clock).
 # Requires BOOT_ID (the entrypoint exports it). Defines functions only.
 
@@ -202,25 +203,29 @@ restart_budget_relogins() {
   printf '%s' "${count}"
 }
 
-# restart_budget_relogins_exhausted: return 0 when this start must not log in because the
-# re-logins after expired sessions reached RESTART_BUDGET_RELOGINS (default 2, 0 = off), 1
-# otherwise. Why a cap of its own: each such start lived long, so the streak never counts it,
-# yet IBKR expires a session once a week; two in a day mean something else (IBKR's maintenance
-# invalidating again, a false match), and every re-login of a live account pushes a second factor
-# to a phone. Independent of RESTART_BUDGET (which may be 0). Sets RESTART_BUDGET_RELOGIN_COUNT
-# and RESTART_BUDGET_RELOGIN_LIMIT for the entrypoint's message.
+# restart_budget_relogins_exhausted: return 0 when this start must not log in because IBKR
+# expired the session more often than RESTART_BUDGET_RELOGINS allows re-logins (default 2, 0 =
+# off): RESTART_BUDGET_RELOGINS=N lets the starts after N session_expired ends log in, and holds
+# the start after the (N+1)-th; 1 otherwise. Each counted end was followed by one start, so the
+# count is also the number of the re-login this start would be. Why a cap of its own: each such
+# start lived long, so the streak never counts it, yet IBKR expires a session once a week; more
+# in a day mean something else (IBKR's maintenance invalidating again, a false match), and every
+# re-login of a live account pushes a second factor to a phone. Independent of RESTART_BUDGET
+# (which may be 0). Sets RESTART_BUDGET_RELOGIN_COUNT (the session_expired ends counted) and
+# RESTART_BUDGET_RELOGIN_LIMIT (the re-logins allowed) for the entrypoint's message.
 # shellcheck disable=SC2034  # RESTART_BUDGET_RELOGIN_COUNT and _LIMIT are read by entrypoint.sh
 restart_budget_relogins_exhausted() {
   RESTART_BUDGET_RELOGIN_LIMIT="$(restart_budget_setting RESTART_BUDGET_RELOGINS 2 0)"
   RESTART_BUDGET_RELOGIN_COUNT=0
   [ "${RESTART_BUDGET_RELOGIN_LIMIT}" -gt 0 ] || return 1
   RESTART_BUDGET_RELOGIN_COUNT="$(restart_budget_relogins)"
-  [ "${RESTART_BUDGET_RELOGIN_COUNT}" -ge "${RESTART_BUDGET_RELOGIN_LIMIT}" ]
+  [ "${RESTART_BUDGET_RELOGIN_COUNT}" -gt "${RESTART_BUDGET_RELOGIN_LIMIT}" ]
 }
 
 # restart_budget_keep_lines: print how many lines the record keeps: 100, or more when the budget
-# or the re-login cap needs it (two lines per counted start, plus room), so that any
-# RESTART_BUDGET and RESTART_BUDGET_RELOGINS can be reached.
+# or the re-login cap needs it (two lines per counted start, plus room: RESTART_BUDGET starts and
+# RESTART_BUDGET_RELOGINS + 1 ends need at most 2 x N + 2 lines), so that any RESTART_BUDGET and
+# RESTART_BUDGET_RELOGINS can be reached.
 restart_budget_keep_lines() {
   local limit relogins keep=100
   limit="$(restart_budget_setting RESTART_BUDGET 5 0)"

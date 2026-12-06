@@ -1393,10 +1393,11 @@ record_rejection() {
   run check self_healing
   one_result PASS self_healing
   [[ "$(detail)" == *"a Gateway whose session IBKR expired is ended the same way, for a new login"* ]]
-  [[ "$(detail)" == *"at most 2 times in 24 h"* ]]
+  # RESTART_BUDGET_RELOGINS=N allows N re-logins; the start after the (N+1)-th expiry holds.
+  [[ "$(detail)" == *"up to 2 times in 24 h; the start after one more expiry waits for a person" ]]
   RESTART_BUDGET_RELOGINS=5 run check self_healing
   one_result PASS self_healing
-  [[ "$(detail)" == *"at most 5 times in 24 h"* ]]
+  [[ "$(detail)" == *"up to 5 times in 24 h; the start after one more expiry waits for a person" ]]
 }
 
 @test "self_healing: WARN naming RESTART_BUDGET_RELOGINS when it is not a whole number" {

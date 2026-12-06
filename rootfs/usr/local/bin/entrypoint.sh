@@ -41,7 +41,8 @@ source "${BROKERSRE_LIB}/liveness.sh"
 IBC_PID="" XVFB_PID="" VNC_PID="" SOCAT_PID="" TAIL_PID="" SAMPLER_PID="" LIVENESS_PID=""
 # Restart budget (ADR 0019, H2): BUDGET_ACTIVE=yes once this start is recorded (IBC_LAUNCH
 # is not no); BUDGET_EXHAUSTED=yes when the quick failures before it reached RESTART_BUDGET, or
-# the re-logins after expired sessions reached RESTART_BUDGET_RELOGINS (ADR 0020);
+# IBKR expired the session more often within 24 h than RESTART_BUDGET_RELOGINS allows re-logins
+# (ADR 0020);
 # BUDGET_HOLD_REASON names which (restart_budget_exhausted or relogin_budget_exhausted).
 BUDGET_ACTIVE="no" BUDGET_EXHAUSTED="no" BUDGET_HOLD_REASON=""
 CONTAINER_START_EPOCH="${EPOCHSECONDS}"
@@ -69,7 +70,8 @@ hold_for_human() {
 # next start a fresh budget. Uses BUDGET_HOLD_REASON and RESTART_BUDGET_COUNT and
 # RESTART_BUDGET_LIMIT (restart_budget_exhausted) or RESTART_BUDGET_RELOGIN_COUNT and
 # RESTART_BUDGET_RELOGIN_LIMIT (restart_budget_relogins_exhausted, ADR 0020: the watchdog ended
-# that many Gateways whose session IBKR expired within 24 h, each with a new login). Never returns.
+# COUNT Gateways whose session IBKR expired within 24 h, one more than the LIMIT re-logins
+# allowed, so LIMIT re-logins came before this start). Never returns.
 hold_restart_budget() {
   local window min_uptime
   window="$(restart_budget_setting RESTART_BUDGET_WINDOW_S 1800 1)"
@@ -78,7 +80,7 @@ hold_restart_budget() {
   if [ "${BUDGET_HOLD_REASON}" = "relogin_budget_exhausted" ]; then
     log_event_data entrypoint error needs_human \
       "$(json_object reason relogin_budget_exhausted relogins "${RESTART_BUDGET_RELOGIN_COUNT}" budget "${RESTART_BUDGET_RELOGIN_LIMIT}" window_s 86400)" \
-      "re-login budget exhausted: the watchdog ended ${RESTART_BUDGET_RELOGIN_COUNT} Gateways whose session IBKR had expired within 24 h, so no login is attempted. IBKR expires a session once a week: look at the events of those starts (session_expired, session_expired_relogin) and at the Gateway's dialog, then restart the container (docker restart): a requested stop gives the next start a fresh budget. RESTART_BUDGET_RELOGINS=0 switches this cap off"
+      "re-login budget exhausted: IBKR expired the session ${RESTART_BUDGET_RELOGIN_COUNT} times within 24 h, more than the ${RESTART_BUDGET_RELOGIN_LIMIT} re-logins RESTART_BUDGET_RELOGINS allows, so no login is attempted. IBKR expires a session once a week: look at the events of those starts (session_expired, session_expired_relogin) and at the Gateway's dialog, then restart the container (docker restart): a requested stop gives the next start a fresh budget. RESTART_BUDGET_RELOGINS=0 switches this cap off"
   else
     log_event_data entrypoint error needs_human \
       "$(json_object reason restart_budget_exhausted quick_failures "${RESTART_BUDGET_COUNT}" budget "${RESTART_BUDGET_LIMIT}" window_s "${window}" min_uptime_s "${min_uptime}")" \

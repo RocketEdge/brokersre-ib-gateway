@@ -228,13 +228,16 @@ def test_a_budget_hold_without_its_counts_still_names_the_budget() -> None:
     )
 
 
-RELOGIN_HOLD = {"reason": "relogin_budget_exhausted", "relogins": "2", "budget": "2"}
+# RESTART_BUDGET_RELOGINS=2 allows two re-logins; the start after the third expiry holds, and
+# the gateway writes the expiries it counted (3) and the re-logins allowed (2).
+RELOGIN_HOLD = {"reason": "relogin_budget_exhausted", "relogins": "3", "budget": "2"}
 
 
 def test_a_start_the_relogin_cap_holds_names_the_expired_sessions() -> None:
-    # ADR 0020: after RESTART_BUDGET_RELOGINS re-logins within 24 h the next start holds with
-    # needs_human and data.reason relogin_budget_exhausted. Each of those starts lived long, so
-    # the restart budget's quick-failure text would send the person after a crash loop.
+    # ADR 0020: RESTART_BUDGET_RELOGINS=N allows N re-logins within 24 h; the start after the
+    # (N+1)-th expiry holds with needs_human and data.reason relogin_budget_exhausted. Each of
+    # those starts lived long, so the restart budget's quick-failure text would send the person
+    # after a crash loop.
     events = {
         "needs_human": gateway_event("needs_human", T0 - timedelta(seconds=5), data=RELOGIN_HOLD)
     }
@@ -242,7 +245,7 @@ def test_a_start_the_relogin_cap_holds_names_the_expired_sessions() -> None:
     assert evaluate(gateway=gateway)[AlertClass.NEEDS_HUMAN] is ACTIVE
     assert details(gateway=gateway)[AlertClass.NEEDS_HUMAN] == (
         "gateway phase is needs-human: IBKR expired the session again after the image's re-login "
-        "(2 re-logins within 24 h, budget 2), so this start does not log in; "
+        "(3 expiries within 24 h, 2 re-logins allowed), so this start does not log in; "
         "look at the Gateway's dialog and the session_expired events, "
         "then a docker restart releases it with a fresh budget"
     )

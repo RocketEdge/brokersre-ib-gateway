@@ -33,9 +33,10 @@ text pane), and the image had no rule for it.
    `session_expired_relogin`, its own trip marker, IBC's script, the `autorestart` files that
    hold the expired tokens (before and after the stop), STOP, TERM, KILL. The container exits
    75 with the end cause `session_expired` and the restart policy starts a full login.
-4. The restart budget records `session_expired` ends apart from the others and holds the next
-   start once `RESTART_BUDGET_RELOGINS` of them (default 2) fall within 24 h after the last
-   requested stop: IBKR expires a session weekly, so a second expiry in a day needs a person,
+4. The restart budget records `session_expired` ends apart from the others and allows
+   `RESTART_BUDGET_RELOGINS` (default 2) automatic re-logins within 24 h after the last
+   requested stop; the start after one more expiry holds: IBKR expires a session weekly, so
+   repeated expiries in a day need a person,
    and every re-login of a live account pushes a second factor to a phone.
 5. `LIVENESS_ACTION=none` switches it off with H3.
 

@@ -360,19 +360,21 @@ self_healing() {
   fi
 
   # H4 cap: the same expiry at every start (Docker restarts it, on-failure); with the quick-failure
-  # breaker off, RESTART_BUDGET_RELOGINS=2 holds the third start for a person.
+  # breaker off, RESTART_BUDGET_RELOGINS=2 allows two re-logins (the second and third starts) and
+  # holds the fourth start, after the third expiry, for a person.
   docker rm -f ibgw-test >/dev/null 2>&1 || true
   docker volume rm ibgw-test-logs >/dev/null 2>&1 || true
   run_container "${stub[@]}" -e STUB_MODE=session-expired -e RESTART_BUDGET=0 -e RESTART_BUDGET_RELOGINS=2 \
     "${fast[@]}" --restart on-failure:10
-  if wait_for 150 events_match 'any(.event == "needs_human" and .data.reason == "relogin_budget_exhausted")'; then sleep 5; fi
+  if wait_for 200 events_match 'any(.event == "needs_human" and .data.reason == "relogin_budget_exhausted")'; then sleep 5; fi
   restarts="$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' ibgw-test 2>/dev/null)"
-  if [ "${restarts}" = "true 2" ] \
+  if [ "${restarts}" = "true 3" ] \
     && events_match '(map(select(.event == "needs_human" and .data.reason == "relogin_budget_exhausted")) | .[0]) as $h
-        | $h.level == "error" and $h.data.relogins == "2" and $h.data.budget == "2"
-          and (map(select(.event == "session_expired_relogin")) | length) == 2
+        | $h.level == "error" and $h.data.relogins == "3" and $h.data.budget == "2"
+          and ($h.msg | startswith("re-login budget exhausted: IBKR expired the session 3 times within 24 h, more than the 2 re-logins RESTART_BUDGET_RELOGINS allows"))
+          and (map(select(.event == "session_expired_relogin")) | length) == 3
           and (map(select(.event == "ibc_starting" and .boot_id == $h.boot_id)) | length) == 0'; then
-    pass "H4: RESTART_BUDGET_RELOGINS re-logins within 24 h hold the next start (needs_human, reason relogin_budget_exhausted)"
+    pass "H4: RESTART_BUDGET_RELOGINS=2 allows two re-logins within 24 h and holds the start after the third expiry (needs_human, reason relogin_budget_exhausted)"
   else
     fail "H4 cap" "running/restarts: ${restarts}; needs_human: $(event_lines needs_human)"
   fi

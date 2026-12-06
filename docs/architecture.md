@@ -64,7 +64,7 @@ flowchart TB
 flowchart TB
   tini["tini (PID 1)"] --> ep["entrypoint.sh"]
   ep --> doctor["doctor.sh --startup: preflight; a failed check stops the start before any login"]
-  ep --> budget["restart-budget.sh: RESTART_BUDGET quick failures in a row, or RESTART_BUDGET_RELOGINS re-logins after an expired session within 24 h, before this start? Then no IBC: phase needs-human, container held (ADR 0019, 0020)"]
+  ep --> budget["restart-budget.sh: RESTART_BUDGET quick failures in a row, or one more expired session within 24 h than the RESTART_BUDGET_RELOGINS re-logins allowed, before this start? Then no IBC: phase needs-human, container held (ADR 0019, 0020)"]
   ep --> latch["login-latch.sh: IBKR rejected these secret files before? Then no IBC: phase needs-human, container held"]
   ep --> render["render-config.sh: _FILE secrets -> /run/brokersre/config.ini (0600); jts.ini when absent, its TimeZone = TIME_ZONE on every start"]
   ep --> javaenv["java-env.sh: _JAVA_OPTIONS (writable user.home, heap)"]
