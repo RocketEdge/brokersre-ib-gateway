@@ -214,11 +214,16 @@
 
 ## Unit tests that fail under host load (2026-12-06, seen while verifying #73)
 
-- [ ] `relay.bats` "a relay that dies while it is wanted is started again" failed once in a full run (the start count never
+- [x] `relay.bats` "a relay that dies while it is wanted is started again" failed once in a full run (the start count never
   reached 2 within 20 s) and passed 3 of 3 alone. Hypothesis: `relay_running` waits for the stand-in's process, which
   records its start a moment after it appears; a `pkill` in between kills it before the record, so only the restart is
   counted. Prove it with a delay before the stand-in's `printf` (the test must then fail every time), then wait for
-  `starts_are 1` before the `pkill`
+  `starts_are 1` before the `pkill`. 2026-12-06: proven and fixed (`bcd9ea0`, measured in the image, 20 runs each): with
+  the record delayed by 1 s and without the waits, this test and "the relay closes when the Gateway leaves logged-in"
+  failed 20 of 20; both now wait for the first record and pass 20 of 20. The stand-in keeps a 0.3 s delay before its
+  record, with which, without the waits, "dies" fails 20 of 20 and "closes" 18 of 20 (19 of 20 in the review's runs; it
+  passes when the record lands before the relay's next 0.2 s poll). The three checks the delay weakened look at the
+  stand-in's process (review of #74; `docs/changes.md`)
 - [ ] `classify.bats` "a title is compared as text: a closing window titled * closes no other" failed once in a full run and
   passed 3 of 3 alone with this branch's `log.sh` and 3 of 3 with `main`'s. Hypothesis: the input stays open 5 s for a
   1 s grace, and a classifier slowed by load has not reported when the input closes. Prove it the same way, then find which of the classifier tests
