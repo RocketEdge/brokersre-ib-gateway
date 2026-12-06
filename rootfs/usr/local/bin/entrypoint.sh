@@ -40,8 +40,10 @@ source "${BROKERSRE_LIB}/liveness.sh"
 
 IBC_PID="" XVFB_PID="" VNC_PID="" SOCAT_PID="" TAIL_PID="" SAMPLER_PID="" LIVENESS_PID=""
 # Restart budget (ADR 0019, H2): BUDGET_ACTIVE=yes once this start is recorded (IBC_LAUNCH
-# is not no); BUDGET_EXHAUSTED=yes when the quick failures before it reached RESTART_BUDGET.
-BUDGET_ACTIVE="no" BUDGET_EXHAUSTED="no"
+# is not no); BUDGET_EXHAUSTED=yes when the quick failures before it reached RESTART_BUDGET, or
+# the re-logins after expired sessions reached RESTART_BUDGET_RELOGINS (ADR 0020);
+# BUDGET_HOLD_REASON names which (restart_budget_exhausted or relogin_budget_exhausted).
+BUDGET_ACTIVE="no" BUDGET_EXHAUSTED="no" BUDGET_HOLD_REASON=""
 CONTAINER_START_EPOCH="${EPOCHSECONDS}"
 
 # hold_for_human: keep the container up, in the phase it has, until it is stopped.
@@ -64,16 +66,24 @@ hold_for_human() {
 # phone. Like the login latch: phase needs-human, one needs_human event that names the budget
 # and the way out, the credentials dropped before the one child of this state (the sampler)
 # starts, then hold. A requested stop (docker restart) records `requested` and so gives the
-# next start a fresh budget. Uses RESTART_BUDGET_COUNT and RESTART_BUDGET_LIMIT, which
-# restart_budget_exhausted set. Never returns.
+# next start a fresh budget. Uses BUDGET_HOLD_REASON and RESTART_BUDGET_COUNT and
+# RESTART_BUDGET_LIMIT (restart_budget_exhausted) or RESTART_BUDGET_RELOGIN_COUNT and
+# RESTART_BUDGET_RELOGIN_LIMIT (restart_budget_relogins_exhausted, ADR 0020: the watchdog ended
+# that many Gateways whose session IBKR expired within 24 h, each with a new login). Never returns.
 hold_restart_budget() {
   local window min_uptime
   window="$(restart_budget_setting RESTART_BUDGET_WINDOW_S 1800 1)"
   min_uptime="$(restart_budget_setting RESTART_BUDGET_MIN_UPTIME_S 600 1)"
   set_phase needs-human
-  log_event_data entrypoint error needs_human \
-    "$(json_object reason restart_budget_exhausted quick_failures "${RESTART_BUDGET_COUNT}" budget "${RESTART_BUDGET_LIMIT}" window_s "${window}" min_uptime_s "${min_uptime}")" \
-    "restart budget exhausted: ${RESTART_BUDGET_COUNT} starts within ${window} s each ended within ${min_uptime} s, so no login is attempted. Find the cause in the events of those starts (ibc_exited, api_unresponsive, doctor_failed), then restart the container (docker restart): a requested stop gives the next start a fresh budget. RESTART_BUDGET=0 switches the breaker off"
+  if [ "${BUDGET_HOLD_REASON}" = "relogin_budget_exhausted" ]; then
+    log_event_data entrypoint error needs_human \
+      "$(json_object reason relogin_budget_exhausted relogins "${RESTART_BUDGET_RELOGIN_COUNT}" budget "${RESTART_BUDGET_RELOGIN_LIMIT}" window_s 86400)" \
+      "re-login budget exhausted: the watchdog ended ${RESTART_BUDGET_RELOGIN_COUNT} Gateways whose session IBKR had expired within 24 h, so no login is attempted. IBKR expires a session once a week: look at the events of those starts (session_expired, session_expired_relogin) and at the Gateway's dialog, then restart the container (docker restart): a requested stop gives the next start a fresh budget. RESTART_BUDGET_RELOGINS=0 switches this cap off"
+  else
+    log_event_data entrypoint error needs_human \
+      "$(json_object reason restart_budget_exhausted quick_failures "${RESTART_BUDGET_COUNT}" budget "${RESTART_BUDGET_LIMIT}" window_s "${window}" min_uptime_s "${min_uptime}")" \
+      "restart budget exhausted: ${RESTART_BUDGET_COUNT} starts within ${window} s each ended within ${min_uptime} s, so no login is attempted. Find the cause in the events of those starts (ibc_exited, api_unresponsive, session_expired_relogin, doctor_failed), then restart the container (docker restart): a requested stop gives the next start a fresh budget. RESTART_BUDGET=0 switches the breaker off"
+  fi
   unset TWS_USERID TWS_PASSWORD VNC_SERVER_PASSWORD
   "${BROKERSRE_LIB}/sampler.sh" &
   SAMPLER_PID=$!
@@ -157,7 +167,11 @@ log_event_data entrypoint info container_start \
 # Not in test mode (IBC_LAUNCH=no): no login, so nothing to bound.
 if [ "${IBC_LAUNCH}" != "no" ]; then
   BUDGET_ACTIVE="yes"
-  if restart_budget_exhausted; then BUDGET_EXHAUSTED="yes"; fi
+  if restart_budget_exhausted; then
+    BUDGET_EXHAUSTED="yes" BUDGET_HOLD_REASON="restart_budget_exhausted"
+  elif restart_budget_relogins_exhausted; then
+    BUDGET_EXHAUSTED="yes" BUDGET_HOLD_REASON="relogin_budget_exhausted"
+  fi
   restart_budget_record_start || true
 fi
 
@@ -227,14 +241,15 @@ if [ "${IBC_LAUNCH}" = "no" ]; then
   exit 0
 fi
 
-# The watchdog's trip marker of an earlier start must not explain this start's end: without a
-# tmpfs, /run/brokersre survives `docker restart`.
-rm -f "${RUN_DIR}/liveness-tripped" 2>/dev/null || true
+# The watchdog's trip markers and the classifier's expired-session marker of an earlier start
+# must not explain this start's end, nor end this start's Gateway: without a tmpfs,
+# /run/brokersre survives `docker restart`.
+rm -f "${RUN_DIR}/liveness-tripped" "${RUN_DIR}/relogin-tripped" "${RUN_DIR}/session-expired" 2>/dev/null || true
 start_ibc
-# Liveness watchdog (liveness.sh, ADR 0019, H3): ends a logged-in Gateway whose API stopped
-# answering. It gets the process id of IBC's start script, which it ends first so that the
-# script cannot start a new Gateway (see liveness_end_ibc_script). LIVENESS_ACTION=none (or
-# off, no): none.
+# Liveness watchdog (liveness.sh, ADR 0019, H3, and ADR 0020, H4): ends a logged-in Gateway
+# whose API stopped answering, and a Gateway whose session IBKR expired. It gets the process id
+# of IBC's start script, which it ends first so that the script cannot start a new Gateway (see
+# liveness_end_ibc_script). LIVENESS_ACTION=none (or off, no): none.
 liveness_read_settings
 if [ "${LIVENESS_ACTION_EFFECTIVE}" = "exit" ]; then
   LIVENESS_IBC_PID="${IBC_PID}" "${BROKERSRE_LIB}/liveness.sh" &
@@ -248,26 +263,38 @@ wait "${IBC_PID}" 2>/dev/null || rc=$?
 ended_phase="$(current_phase)"
 end_cause="ibc"
 useful_until=""
+
+# wait_for_watchdog: the watchdog ended IBC's start script and is now ending the Gateway JVM (at
+# most about LIVENESS_STOP_GRACE_S + LIVENESS_KILL_GRACE_S + 15 s, plus the bounded looks and,
+# for H4, the two removals of the autorestart files): let it finish, so the container does not
+# end under a Gateway that is still logging out. The wait is capped (review S7): a watchdog that
+# never returns must not leave the container in phase stopping, neither exited nor held; the
+# container's end then takes the JVM with it.
+wait_for_watchdog() {
+  local cap waited
+  [ -n "${LIVENESS_PID}" ] || return 0
+  cap=$((LIVENESS_STOP_GRACE + LIVENESS_KILL_GRACE + 60))
+  for ((waited = 0; waited < cap * 2; waited++)); do
+    kill -0 "${LIVENESS_PID}" 2>/dev/null || break
+    sleep 0.5
+  done
+  kill -KILL "${LIVENESS_PID}" 2>/dev/null || true
+  wait "${LIVENESS_PID}" 2>/dev/null || true
+}
+
 if [ -e "${RUN_DIR}/liveness-tripped" ]; then
   end_cause="liveness"
-  # The watchdog ended IBC's start script and is now ending the Gateway JVM (at most about
-  # LIVENESS_STOP_GRACE_S + LIVENESS_KILL_GRACE_S + 15 s, plus the bounded looks): let it finish,
-  # so the container does not end under a Gateway that is still logging out. The wait is capped
-  # (review S7): a watchdog that never returns must not leave the container in phase stopping,
-  # neither exited nor held; the container's end then takes the JVM with it.
-  if [ -n "${LIVENESS_PID}" ]; then
-    liveness_cap=$((LIVENESS_STOP_GRACE + LIVENESS_KILL_GRACE + 60))
-    for ((liveness_waited = 0; liveness_waited < liveness_cap * 2; liveness_waited++)); do
-      kill -0 "${LIVENESS_PID}" 2>/dev/null || break
-      sleep 0.5
-    done
-    kill -KILL "${LIVENESS_PID}" 2>/dev/null || true
-    wait "${LIVENESS_PID}" 2>/dev/null || true
-  fi
+  wait_for_watchdog
   # The marker holds the last answered handshake, or `never`: the start was useful until then
   # (for the restart budget; a start that never answered lived 0 s).
   read -r useful_until <"${RUN_DIR}/liveness-tripped" 2>/dev/null || true
   if [ "${useful_until}" = "never" ]; then useful_until="${RESTART_BUDGET_STARTED_AT:-}"; fi
+elif [ -e "${RUN_DIR}/relogin-tripped" ]; then
+  # H4 (ADR 0020): IBKR expired the session and the watchdog ended the Gateway for a new login.
+  # The marker holds the moment of the trip, until which the session was useful.
+  end_cause="session_expired"
+  wait_for_watchdog
+  read -r useful_until <"${RUN_DIR}/relogin-tripped" 2>/dev/null || true
 fi
 stop_liveness
 if [ "${ended_phase}" = "needs-human" ]; then

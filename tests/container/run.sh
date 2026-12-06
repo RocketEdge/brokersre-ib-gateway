@@ -314,6 +314,83 @@ self_healing() {
     fail "stop relaunch" "exit=$(exit_code) after ${stop_s} s, JVM starts $(logs_volume_cat stub-jvm-starts | wc -l | tr -d ' '), shutdown_complete: $(event_lines shutdown_complete | wc -l)"
   fi
 
+  # H4 (ADR 0020). IBKR expires the session a second after the login: the classifier reads the
+  # IBC fork's dialog-text line, the watchdog ends IBC's script, removes the autorestart files
+  # that hold the expired tokens (the one the stand-in left at the login and the one its JVM
+  # leaves when it gets SIGTERM), ends the Gateway, and the container exits 75 for a new login.
+  docker rm -f ibgw-test >/dev/null 2>&1 || true
+  docker volume rm ibgw-test-logs >/dev/null 2>&1 || true
+  run_container "${stub[@]}" -e STUB_MODE=session-expired "${fast[@]}"
+  if wait_for 90 container_ended && [ "$(exit_code)" = "75" ] \
+    && events_match '(map(select(.event == "session_expired")) | .[0]) as $e
+        | (map(select(.event == "session_expired_relogin")) | .[0]) as $r
+        | (map(select(.event == "ibc_exited")) | .[0]) as $x
+        | (map(select(.event == "session_expired")) | length) == 1 and $e.src == "ibc" and $e.level == "warn"
+          and (map(select(.event == "session_expired_relogin")) | length) == 1
+          and $r.src == "healthcheck" and $r.level == "warn"
+          and $x.data.cause == "session_expired" and $x.data.exit_code == "75"
+          and $e.seq < $r.seq and $r.seq < $x.seq
+          and (map(select(.event == "api_unresponsive")) | length) == 0'; then
+    pass "H4: an expired session is ended by the watchdog (session_expired, session_expired_relogin, ibc_exited cause session_expired, exit 75)"
+  else
+    fail "H4 relogin" "exit=$(exit_code) running=$(docker inspect -f '{{.State.Running}}' ibgw-test 2>/dev/null) session_expired: $(event_lines session_expired) ibc_exited: $(event_lines ibc_exited)"
+  fi
+  if container_ended && [ "$(logs_volume_cat stub-jvm-starts | wc -l | tr -d ' ')" = "1" ]; then
+    pass "H4: IBC's start script was ended first, so no Gateway started from the expired tokens"
+  else
+    fail "H4 relaunch" "the stand-in JVM started $(logs_volume_cat stub-jvm-starts | wc -l | tr -d ' ') times"
+  fi
+  local settings_files
+  settings_files="$(docker cp ibgw-test:/home/ibgateway/Jts/settings - 2>/dev/null | tar -tf - 2>/dev/null | tr '\n' ' ')"
+  if [[ "${settings_files}" == *"settings/stubsessiondir/"* && "${settings_files}" == *"settings/stubstopdir/"* ]] \
+    && [[ "${settings_files}" != *"/autorestart"* ]]; then
+    pass "H4: both autorestart files are gone (the one of the login and the one written while the Gateway stopped)"
+  else
+    fail "H4 autorestart" "settings: ${settings_files}"
+  fi
+  if logs_volume_cat state/restart-budget | grep -Eq '^v1 end [0-9]+ [0-9a-f]{16} session_expired$'; then
+    pass "H4: the budget recorded the end as session_expired"
+  else
+    fail "H4 budget record" "$(logs_volume_cat state/restart-budget | tr '\n' '|')"
+  fi
+  if [ -z "$(docker logs ibgw-test 2>&1 | grep -v '^{' | head -3)" ]; then
+    pass "H4: the container's output is JSON events only"
+  else
+    fail "H4 output" "non-JSON lines: $(docker logs ibgw-test 2>&1 | grep -v '^{' | head -3 | cut -c1-200)"
+  fi
+
+  # H4 cap: the same expiry at every start (Docker restarts it, on-failure); with the quick-failure
+  # breaker off, RESTART_BUDGET_RELOGINS=2 holds the third start for a person.
+  docker rm -f ibgw-test >/dev/null 2>&1 || true
+  docker volume rm ibgw-test-logs >/dev/null 2>&1 || true
+  run_container "${stub[@]}" -e STUB_MODE=session-expired -e RESTART_BUDGET=0 -e RESTART_BUDGET_RELOGINS=2 \
+    "${fast[@]}" --restart on-failure:10
+  if wait_for 150 events_match 'any(.event == "needs_human" and .data.reason == "relogin_budget_exhausted")'; then sleep 5; fi
+  restarts="$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' ibgw-test 2>/dev/null)"
+  if [ "${restarts}" = "true 2" ] \
+    && events_match '(map(select(.event == "needs_human" and .data.reason == "relogin_budget_exhausted")) | .[0]) as $h
+        | $h.level == "error" and $h.data.relogins == "2" and $h.data.budget == "2"
+          and (map(select(.event == "session_expired_relogin")) | length) == 2
+          and (map(select(.event == "ibc_starting" and .boot_id == $h.boot_id)) | length) == 0'; then
+    pass "H4: RESTART_BUDGET_RELOGINS re-logins within 24 h hold the next start (needs_human, reason relogin_budget_exhausted)"
+  else
+    fail "H4 cap" "running/restarts: ${restarts}; needs_human: $(event_lines needs_human)"
+  fi
+
+  # LIVENESS_ACTION=none switches H4 off with H3: the event and phase login still tell the
+  # operator, and the Gateway is left alone.
+  docker rm -f ibgw-test >/dev/null 2>&1 || true
+  docker volume rm ibgw-test-logs >/dev/null 2>&1 || true
+  run_container "${stub[@]}" -e STUB_MODE=session-expired -e LIVENESS_ACTION=none "${fast[@]}"
+  if wait_for 30 events_match 'any(.event == "session_expired")'; then sleep 5; fi
+  if [ "$(docker inspect -f '{{.State.Running}}' ibgw-test 2>/dev/null)" = "true" ] \
+    && in_container 'test "$(cat /var/log/ibgateway/state/phase)" = login' \
+    && ! docker logs ibgw-test 2>&1 | quiet_grep '"event":"session_expired_relogin"'; then
+    pass "H4: LIVENESS_ACTION=none leaves the expired Gateway running, in phase login"
+  else
+    fail "H4 none" "running=$(docker inspect -f '{{.State.Running}}' ibgw-test 2>/dev/null) phase=$(in_container 'cat /var/log/ibgateway/state/phase' 2>/dev/null)"
+  fi
+
   # L33: a preflight that fails at every start counts against the budget and, once it is
   # exhausted, holds instead of exiting into the restart policy. The held start's one child (the
   # sampler) must not inherit the credentials, which file_env exported before the preflight.
