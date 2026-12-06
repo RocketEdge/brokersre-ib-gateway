@@ -31,14 +31,13 @@ jobs:
         if: steps.cmp.outputs.update == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.cmp.outputs.latest }}
         run: |
           set -euo pipefail
-          tag="${{ steps.cmp.outputs.latest }}"
-          version="${tag%-rocketedge.*}"
-          gh release download "$tag" -R RocketEdge/ibc --pattern "IBCLinux-${version}.zip" --dir /tmp/ibc
-          sha=$(sha256sum "/tmp/ibc/IBCLinux-${version}.zip" | cut -d' ' -f1)
-          jq --arg v "$version" --arg t "$tag" --arg s "$sha" '.ibc.version=$v | .ibc.release_tag=$t | .ibc.sha256=$s' versions.json > versions.json.new
-          mv versions.json.new versions.json
+          # The fork's releases carry IBCLinux-<tag>.zip (release.yml builds with -Dver=<tag>);
+          # the hand-uploaded first one carries IBCLinux-<upstream>.zip. The script pins
+          # whichever the release has (tests/bats/ci/pin-ibc-release.bats).
+          sha="$(scripts/pin-ibc-release.sh "$TAG")"
           # The README's version table is generated from versions.json (CI checks it).
           scripts/readme-versions.sh
           echo "sha=$sha" >> "$GITHUB_ENV"
