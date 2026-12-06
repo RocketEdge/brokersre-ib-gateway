@@ -3,7 +3,8 @@
 Status: proposed by the operator's agent on 2026-12-06 under the owner's standing instruction
 to make the image as self-healing as possible ("keep fixing non-stop any problems"); revised the
 same day after an independent design review (findings folded in below and listed in
-[Review](#review)). The choices marked **owner decision** are flagged for the owner. Decision
+[Review](#review)). The choices marked **owner decision** were approved by the owner the same
+day (H4 on by default, like H3). Decision
 record: [ADR 0020](../adr/0020-session-expired-relogin.md). Builds on
 [ADR 0019](../adr/0019-bounded-self-healing.md) (H1 to H3); this is H4.
 
@@ -127,6 +128,14 @@ watchdog to use it, with its own end cause and its own daily cap.
      second factor is never interrupted.
    - `after_event login_completed` removes the marker: a login that completed after the expiry
      (a person at the console, IBC's own cold restart on an older Gateway) cancels the request.
+   - when the second-factor cap has already held this start (`TWOFA_MAX_PROMPTS`, the
+     classifier's `held`), nothing but the event and forgetting the open windows: the start
+     waits for a person and must not be turned into an exit (added in the implementation).
+   - a marker that cannot be written prints one line on the classifier's stderr naming the
+     path; a phase file that cannot be written is silent (`phase_write` returns 1 without
+     printing: bash reports a failed redirect on the old stderr when `2>/dev/null` follows the
+     redirect, so every such write in `log.sh`, the classifier and `liveness.sh` groups the
+     redirect in braces first).
 
    The classifier never ends anything itself (invariant 6: one place).
 4. **Act** (`liveness.sh`, H4): at every tick, before H3 and without its grace period, when the
@@ -203,6 +212,8 @@ usual, constraint C2).
 | Marker present, phase `logged-in`, `login` or `restarting` | trip as above |
 | Marker present, any other phase | marker removed, no trip, no event; H3 rules apply |
 | `session_expired` while `needs-human`, `existing-session` or `2fa-pending` | no phase change, no marker: the event alone tells the operator |
+| `session_expired` after the second-factor cap held the start | no phase change, no marker (the classifier's `held`) |
+| The marker cannot be written (`RUN_DIR` not writable) | the event and the phase change still happen; one stderr line names the path; no trip |
 | A login completes between the event and the tick | `login_completed` removed the marker: no trip. Residual race: a login that completes in the milliseconds between the watchdog's removal of the marker and its phase write is ended (one extra login, bounded by the cap) |
 | The phase file cannot be written (full log volume) | the marker is still written (it is on `RUN_DIR`) and the trip still runs |
 | Marker cannot be removed (read-only `RUN_DIR`) | the trip still runs once: the phase guard can succeed only once per start |

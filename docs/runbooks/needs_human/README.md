@@ -6,7 +6,7 @@ Alert class `needs_human` · default severity critical · [all runbooks](../READ
 
 The gateway's phase is `needs-human`: nothing will change until a person acts. The container
 stays up and reports unhealthy on purpose; it does not exit, so a restart policy cannot send
-another login. The message names the cause when it is known. There are four:
+another login. The message names the cause when it is known. There are five:
 
 | Event before the phase | Cause |
 |---|---|
@@ -14,6 +14,7 @@ another login. The message names the cause when it is known. There are four:
 | `login_rejected_latched` | IBKR rejected these credentials at an earlier start and the secret files have not changed since. This start did not log in at all (the rejected-login latch, [ADR 0016](../../adr/0016-rejected-login-latch.md)). |
 | `needs_human` | The second factor was not approved after `TWOFA_MAX_PROMPTS` prompts. |
 | `needs_human` with `data.reason` `restart_budget_exhausted` | The restart budget held this start ([ADR 0019](../../adr/0019-bounded-self-healing.md)). The message says "the restart budget is exhausted" and names the count of quick failures and the budget. |
+| `needs_human` with `data.reason` `relogin_budget_exhausted` | The cap on re-logins after an expired session held this start ([ADR 0020](../../adr/0020-session-expired-relogin.md)): the watchdog ended `RESTART_BUDGET_RELOGINS` (2) Gateways whose session IBKR had expired within 24 hours. The message says "IBKR expired the session again" and names the counts. |
 
 **The restart budget.** Every start of the gateway is a login, and on a live account a
 second-factor push to a phone. So the gateway counts its **quick failures**: starts since
@@ -69,6 +70,17 @@ with `LOGIN_LATCH=clear`, then remove that setting again.
 2. Restart the container: `docker compose ... restart ib-gateway`.
 3. Approve the prompt.
 
+**IBKR expired the session again** (`needs_human`, reason `relogin_budget_exhausted`): IBKR
+expires a session once a week, so two re-logins within a day mean something else.
+
+1. Look at the Gateway's dialog (the break-glass console, or a screenshot with
+   `SCREENSHOTS=yes`) and at the `session_expired` events and the IBC log lines around them:
+   `docker compose ... exec ib-gateway grep -e session_expired -e login_completed //var/log/ibgateway/events/events.jsonl`.
+   IBKR's weekend maintenance can expire a fresh session again; a line that merely quoted
+   IBKR's text is a false match to report.
+2. With the person who approves the second factor ready, restart the container:
+   `docker compose ... restart ib-gateway`. A requested stop resets the count.
+
 **The restart budget is exhausted** (`needs_human`, "the restart budget is exhausted"):
 
 1. Find the cause from the events above. `doctor_failed` names the setting and its fix;
@@ -88,7 +100,7 @@ with `LOGIN_LATCH=clear`, then remove that setting again.
   failed logins can lock the account. After a budget hold a restart releases the hold, and
   the loop it stopped starts again.
 - Do not set `LOGIN_LATCH=off` to get past this alert, and do not set `RESTART_BUDGET=0` to
-  get past a budget hold.
+  get past a budget hold, or `RESTART_BUDGET_RELOGINS=0` to get past a re-login hold.
 - Do not delete `state/login-rejected`, `state/restart-budget` or the log volume to "reset"
   the gateway: the records are what protect the account.
 - Do not add a tool that restarts unhealthy containers (an autoheal container, a Kubernetes

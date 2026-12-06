@@ -258,3 +258,27 @@
 - [ ] Lint, full unit + CI bats, full container suite on an image built with `scripts/build-image.sh`, Linux CI
 - [ ] Paper qualification of the locally built image (operator-run), then merge
 - [ ] Observe the watchdog over a multi-day paper soak (BrokerSRE `tools/paper-soak`, L41)
+
+## Expired session re-login (2026-12-06, branch `fix/session-expired-relogin`, ADR 0020, H4)
+
+- [x] Spec `docs/specs/2026-12-06-session-expired.md`, ADR 0020 (owner: on by default, like H3), design review folded in
+- [x] `log.sh` `--only-from` takes a list, and a failed phase write is silent; classifier row `session_expired`, phase
+  `login` and the marker only over `logged-in`, `login`, `restarting` and not after the prompt cap held the start
+- [x] `liveness.sh` H4 trip (event `session_expired_relogin`, `relogin-tripped`, autorestart files removed before and
+  after the stop); `restart-budget.sh` kind `session_expired` and the cap `RESTART_BUDGET_RELOGINS`
+- [x] Entrypoint: cause `session_expired`, the cap's hold (`relogin_budget_exhausted`), stale markers removed before IBC;
+  container tests with a stand-in IBC (red with the previous entrypoint, 27/27 green)
+- [x] Doctor warnings (cap 0, live without `TWOFA_MAX_PROMPTS`, the switch); sidecar 0.3.2; `qualify-paper.sh`,
+  `migrate-from-gnzsnz.sh`; `scripts/pin-ibc-release.sh` and `detect-ibc-release.yml` (zips named after the tag)
+- [x] Docs: log contract refinement, env-vars, README, architecture, ADR index (0019 was missing), runbooks, schema,
+  invariant 6
+- [ ] IBC `3.24.2-rocketedge.2` (RocketEdge/ibc#1) merged and released; its Linux zip compared with upstream's (only
+  `IBC.jar` and the version file may differ); pin it with `scripts/pin-ibc-release.sh 3.24.2-rocketedge.2`
+- [ ] Lint, full unit + CI bats, container suite, Linux CI; independent review; merge
+- [ ] Soak image rebuilt from merged main with `SCREENSHOTS=yes` before 2026-12-13 01:00 US/Eastern
+  (= 06:00 UTC = 14:00 SGT, UTC+8); watch the first real expiry on it and record the real `Gateway dialog text` line
+- [ ] Other writes whose failed open reaches stderr despite `2>/dev/null` (bash opens left to right; group the
+  redirect in braces first, as `log.sh` does now): `login-latch.sh:80`, `restart-budget.sh:248` (the record),
+  `rotating-append.sh:79`, `screenshot.sh:84`, `start-socat.sh:75` and `:106`, `tail-gateway-logs.sh:73`
+- [ ] A scheduled weekly login (the design review's primary fix, H4 its safety net) and a runbook for the weekly
+  re-authentication of a live account: owner decision

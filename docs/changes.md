@@ -5,6 +5,40 @@ Next step.
 
 ## Change History
 
+### 2026-12-06 — A Gateway whose session IBKR expired is ended for a fresh login (H4, ADR 0020)
+
+- **What changed:** the classifier turns IBKR's expiry text ("The security tokens associated
+  with your login credentials have expired", in the line the IBC fork `3.24.2-rocketedge.2`
+  logs for a Gateway dialog) into the event `session_expired`, moves the phase to `login` and
+  leaves `/run/brokersre/session-expired`, but only over `logged-in`, `login` or `restarting`
+  and not after the second-factor cap held the start. At its next tick the liveness watchdog
+  ends that Gateway like a hung one (phase `stopping`, event `session_expired_relogin`, IBC's
+  script first, the `autorestart` files with the expired tokens removed before and after the
+  stop); the container exits 75 with cause `session_expired`, and the restart policy logs in
+  with full authentication. A new cap, `RESTART_BUDGET_RELOGINS` (2 within 24 h), holds the
+  next start (`needs_human`, reason `relogin_budget_exhausted`), because such starts live long
+  and the quick-failure count never sees them. `LIVENESS_ACTION=none` switches H4 off with H3.
+  The doctor warns about the cap at 0 and about a live account without `TWOFA_MAX_PROMPTS`
+  (the weekly prompt then repeats about every 190 s). Sidecar 0.3.2 reports the trip as
+  `gateway_exited` and names the cap's hold. `detect-ibc-release.yml` pins through the new
+  `scripts/pin-ibc-release.sh`, which finds the fork's zips named after the tag.
+- **Result:** the 2026-12-06 soak outage (19 minutes logged out at IBKR's expiry dialog, with
+  the phase `logged-in`, a healthy container and answered handshakes) is now an event, a
+  phase change, an alert and an automatic full login, bounded. New tests: 15 classifier, 13
+  watchdog, 10 budget, 6 doctor, 2 `log.sh`, 9 `pin-ibc-release`, 2 `qualify-paper`, 14 sidecar
+  cases; container suite 27/27 (the H4 scenarios fail on the previous entrypoint).
+- **What did not work / what was learned:** IBC 3.24.2 echoes only a dialog's labels, and Gateway
+  10.50 puts the message in a text pane, so the stock IBC log never named the cause; the fork
+  had to log the pane's text. The handshake and the health check both succeed on a logged-out
+  Gateway, so no probe of the image could see the expiry. Bash reports a failed redirect on the
+  old stderr when `2>/dev/null` follows it (`cmd >file 2>/dev/null` opens `file` first): every
+  new quiet write groups the redirect in braces; seven older sites are listed in the todo. The
+  migration script's name list had to learn the new variable (its sync test with the doctor
+  caught it). The ADR index had no line for ADR 0019.
+- **Next hypothesis / next step:** merge and release IBC `3.24.2-rocketedge.2`, pin it, rebuild
+  the soak image before 2026-12-13 01:00 US/Eastern and confirm the real `Gateway dialog text`
+  line at the first expiry; then decide on a scheduled weekly login (owner).
+
 ### 2026-12-06 — An event `seq` is no longer given twice in one boot, and a cut line no longer swallows the next event
 
 - **What changed:** `log_event_persist` (`log.sh`) takes the next `seq` from the larger of the

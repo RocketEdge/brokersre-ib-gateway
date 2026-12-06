@@ -86,12 +86,17 @@ All of these must be green before claiming a change done; run them fresh.
    needs a reason in the ADR log.
 5. **One brokerage session per container** (`TRADING_MODE` is `live` or `paper`, never `both`).
 6. **Honest health**: unhealthy while not logged in, including during a pending 2FA; nothing in
-   this image restarts the Gateway on its own, with one bounded exception (ADR 0019): the
-   liveness watchdog (`liveness.sh`, `LIVENESS_ACTION=none` turns it off) may end a logged-in
-   Gateway whose API missed `LIVENESS_FAILURES` handshakes in a row, never in another phase.
-   An end nobody asked for exits 75 for the restart policy, and the restart budget
-   (`restart-budget.sh`) holds a start in `needs-human` after `RESTART_BUDGET` quick failures
-   in a row, so no fast failure loops into endless logins (L42 names what it does not bound).
+   this image restarts the Gateway on its own, with two bounded exceptions, both in the
+   liveness watchdog (`liveness.sh`, `LIVENESS_ACTION=none` turns both off): it may end a
+   logged-in Gateway whose API missed `LIVENESS_FAILURES` handshakes in a row, never in another
+   phase (H3, ADR 0019), and a Gateway whose session IBKR expired, after the classifier saw
+   IBKR's expiry text (`session_expired`, marker `/run/brokersre/session-expired`) and only
+   while the phase is `logged-in`, `login` or `restarting` (H4, ADR 0020; it removes the
+   `autorestart` files too, so the new start authenticates in full). The classifier never ends
+   anything itself. An end nobody asked for exits 75 for the restart policy, and the restart
+   budget (`restart-budget.sh`) holds a start in `needs-human` after `RESTART_BUDGET` quick
+   failures in a row, or after `RESTART_BUDGET_RELOGINS` re-logins after an expired session
+   within 24 h, so no failure loops into endless logins (L42 names what it does not bound).
    A watchdog trip and a requested stop both end IBC's start script first, or its loop starts
    a new Gateway (`liveness_stop_gateway`). The second-factor cap (`TWOFA_MAX_PROMPTS`)
    stops IBC and holds the container in phase `needs-human`; it never restarts, answers or
@@ -158,8 +163,9 @@ scripts/tests/build-image.Tests.ps1               Pester tests of build-image.ps
 tests/bats/ci/build-image.bats, fake-ibkr.py, fake-installer.bash   the helper and wrapper against a fake IBKR server and fake install4j installers (stub docker)
 tests/bats/ci/dockerfile-stamp.bats, fetch-installer.bats, bake-env.bats   the stamp check in the Dockerfile's setup stage, in the script, and on the bake path
 rootfs/usr/local/bin/entrypoint.sh            orchestration under tini; SIGTERM -> IBC STOP
-rootfs/usr/local/lib/brokersre/*.sh           common, log (events), render-config, java-env, start-xvfb/vnc/socat/ibc, classify-ibc-log, login-latch (a rejected login is not repeated), restart-budget (crash-loop breaker) and liveness (hang watchdog) of ADR 0019, screenshot (opt-in picture of the screen, a copy of Xvfb's framebuffer file), rotating-append, tail-gateway-logs, sampler (metrics), doctor (preflight), ibc-cmd, healthcheck
+rootfs/usr/local/lib/brokersre/*.sh           common, log (events), render-config, java-env, start-xvfb/vnc/socat/ibc, classify-ibc-log, login-latch (a rejected login is not repeated), restart-budget (crash-loop breaker and re-login cap) and liveness (hang watchdog, expired-session re-login) of ADR 0019 and 0020, screenshot (opt-in picture of the screen, a copy of Xvfb's framebuffer file), rotating-append, tail-gateway-logs, sampler (metrics), doctor (preflight), ibc-cmd, healthcheck
 scripts/readme-versions.sh                    README version table <- versions.json (--check in CI; the detect workflows run it)
+scripts/pin-ibc-release.sh                    pins an IBC fork release in versions.json (IBCLinux-<tag>.zip, or <upstream> for the hand-uploaded first); detect-ibc-release runs it
 scripts/qualify-paper.sh                      one real paper login and its checks -> qualify-out/result.json (ADR 0014)
 scripts/publish-channels.sh, check-bake-tags.sh, platform-digests.sh, check-report-arch.sh, promote-tags.sh, release-upsert.sh   decisions of publish.yml as tested scripts (channel list, no tag in both channels, platform manifests, platform of a scan report, tags -> the scanned digest, the release written with retries and read back)
 scripts/rebuild-decision.sh, rebuild-channels.sh, rebuild-issue.sh   decisions of rebuild.yml (fixable CRITICAL/HIGH -> rebuild request; one issue per channel, one comment per day, stop after REBUILD_MAX_ATTEMPTS days)

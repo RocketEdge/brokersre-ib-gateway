@@ -20,6 +20,8 @@
 | [0016](0016-rejected-login-latch.md) | A rejected login is not repeated: the latch on the log volume | Accepted (2026-11-12) |
 | [0017](0017-break-glass-console.md) | The break-glass console: view-only, logged, no web console | Accepted (2026-11-12) |
 | [0018](0018-private-image-public-build-recipe.md) | Private image, public build recipe: users build with scripts/build-image.sh, IBKR's build stamp verified | Accepted (2026-11-17), amended 2026-11-17 (the package created again by hand) |
+| [0019](0019-bounded-self-healing.md) | Bounded self-healing: exit 75, a restart budget and a liveness watchdog | Accepted (2026-12-05) |
+| [0020](0020-session-expired-relogin.md) | An expired session is ended for a fresh login (H4) | Accepted (2026-12-06) |
 
 Template: Status, Context (with sources), Decision, Consequences (positive and negative),
 Revisit trigger. Never renumber or delete; supersede with a new record.

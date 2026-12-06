@@ -1,9 +1,10 @@
 # ADR 0020 — An expired session is ended for a fresh login (H4)
 
-- **Status:** Proposed (2026-12-06; revised after the design review the same day); amends
-  invariant 6 of `CLAUDE.md` once more and adds to log contract v2
+- **Status:** Accepted (2026-12-06; revised after the design review the same day; the owner
+  approved the proposed changes the same day, H4 on by default like H3); amends invariant 6 of
+  `CLAUDE.md` once more and adds to log contract v2
   ([ADR 0006](0006-json-log-contract-and-phase-file.md)) without changing any existing key,
-  event, phase or path. Owner decision pending: on by default, like H3
+  event, phase or path
 - **Spec:** [docs/specs/2026-12-06-session-expired.md](../specs/2026-12-06-session-expired.md)
 
 ## Context
@@ -25,8 +26,8 @@ text pane), and the image had no rule for it.
 2. The classifier turns IBKR's expiry text, in any line of IBC's output, into
    `session_expired` (warn). Only from `logged-in`, `login` or `restarting` does it move the
    phase to `login` and leave a marker for the watchdog; a state that waits for a person
-   (`needs-human`, `existing-session`, `2fa-pending`) is left alone. A later completed login
-   removes the marker.
+   (`needs-human`, `existing-session`, `2fa-pending`, or a start the second-factor cap has
+   already held) is left alone. A later completed login removes the marker.
 3. The liveness watchdog consumes the marker and, only if the phase is still `logged-in`,
    `login` or `restarting`, ends the Gateway as for a hang (H3): phase `stopping`, event
    `session_expired_relogin`, its own trip marker, IBC's script, the `autorestart` files that
