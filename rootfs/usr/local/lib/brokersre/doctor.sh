@@ -1026,6 +1026,8 @@ check_disk_space() {
 #         unit tests and change the decisions (a fixed clock makes every start look 0 s long;
 #         the command hooks run any program). Named, never quoted.
 #   PASS  otherwise; the detail states the budget and the watchdog in force.
+# Every WARN that applies is reported, one line each; an invalid setting is judged as the default
+# it falls back to by the checks after it.
 # Never FAIL: either way the gateway can work. The budget's state (whether this start will be
 # held) is the entrypoint's to report (needs_human), because the preflight runs after the
 # entrypoint has recorded this start and would count it.
@@ -1034,10 +1036,12 @@ check_self_healing() {
   invalid="$(restart_budget_invalid_settings)"
   invalid+="${invalid:+ }$(liveness_invalid_settings)"
   invalid="${invalid% }"
+  # Each problem is its own line; none hides another (review nit: this one returned at once and
+  # hid the H4 warnings). The checks below judge the defaults the invalid settings fall back to.
   if [ -n "${invalid}" ]; then
+    warned=1
     doctor_result WARN "${name}" "not valid, so the default is used: ${invalid}" \
       "set each to a whole number in its range (LIVENESS_ACTION: exit, or none, off or no), or remove it; see docs/env-vars.md"
-    return 0
   fi
   for hook in RESTART_BUDGET_NOW LIVENESS_NOW LIVENESS_HANDSHAKE LIVENESS_IBC_CMD LIVENESS_PGREP LIVENESS_PKILL LIVENESS_IBC_PID; do
     if [ -n "${!hook:-}" ]; then hooks+="${hooks:+ }${hook}"; fi

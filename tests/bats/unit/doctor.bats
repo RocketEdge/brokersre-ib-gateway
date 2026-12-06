@@ -1436,6 +1436,21 @@ record_rejection() {
   one_result PASS self_healing
 }
 
+@test "self_healing: an invalid setting hides no other warning; each problem has its own line" {
+  # Review nit: the invalid-settings WARN returned at once, so a mistyped RESTART_BUDGET hid the
+  # test hooks, RESTART_BUDGET_RELOGINS=0 and the live account without a second-factor cap.
+  RESTART_BUDGET=many RESTART_BUDGET_RELOGINS=0 TRADING_MODE=live RESTART_BUDGET_NOW=1 run check self_healing
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 4 ] || { printf '%s\n' "${lines[@]}"; false; }
+  [[ "${lines[0]}" == "WARN|self_healing|not valid, so the default is used: RESTART_BUDGET|"* ]]
+  [[ "${lines[1]}" == "WARN|self_healing|test hooks are set"* ]]
+  [[ "${lines[2]}" == "WARN|self_healing|RESTART_BUDGET_RELOGINS=0:"* ]]
+  [[ "${lines[3]}" == "WARN|self_healing|TRADING_MODE=live with TWOFA_MAX_PROMPTS"* ]]
+  # An invalid setting alone is one WARN and no PASS: the operator did not choose the default.
+  RESTART_BUDGET=many run check self_healing
+  one_result WARN self_healing
+}
+
 @test "self_healing: no second-factor warning for paper, for a cap, or when the watchdog is off" {
   TRADING_MODE=live TWOFA_MAX_PROMPTS=3 run check self_healing
   one_result PASS self_healing
