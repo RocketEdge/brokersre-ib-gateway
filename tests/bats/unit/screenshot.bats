@@ -213,27 +213,60 @@ files() {
   # Re-review F2: IBC logs the dialog's text from its window handler, and the Gateway paints the
   # dialog after the handler returns; a copy taken the instant the classifier reads the line can
   # show the screen without the dialog. The copy waits 1 s (a reasoned margin, not a measured
-  # one: L43). Half a second after the line there is no picture yet.
+  # one: L43). The wait is the classifier's `sleep 1`; here a stand-in for sleep, on the
+  # classifier's PATH only, holds a wait of exactly 1 s until the test lets it go, so the order
+  # is fixed whatever the host's load or clock (the verification round's mutant m7, no wait,
+  # survived a test that slept 0.5 s from the launch, and a check of the two events' timestamps
+  # failed the real code under CPU load). Every other duration goes to the real sleep. When
+  # session_expired is in the events, the copy's job waits in the stand-in and no picture
+  # exists; once released, the picture comes.
   local expiry='2026-12-06 07:18:18:745 IBC: Gateway dialog text: Connection to server failed: The security tokens associated with your login credentials have expired (routinely)'
+  local gate="${WORK}/sleep-gate" real_sleep
+  real_sleep="$(command -v sleep)"
+  mkdir -p "${gate}/bin"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'if [ "$*" = 1 ]; then' \
+    '  : >"${SLEEP_GATE}/waiting"' \
+    '  for _ in $(seq 1 100); do' \
+    '    if [ -e "${SLEEP_GATE}/release" ]; then exit 0; fi' \
+    '    "${REAL_SLEEP}" 0.1' \
+    '  done' \
+    '  exit 0' \
+    'fi' \
+    'exec "${REAL_SLEEP}" "$@"' >"${gate}/bin/sleep"
+  chmod +x "${gate}/bin/sleep"
   export SCREENSHOTS=yes SCREENSHOT_NOW=1794441600
   mkdir -p "${LOG_DIR}/state"
   printf '%s\n' logged-in >"${LOG_DIR}/state/phase"
   {
     printf '%s\n' "${expiry}"
     sleep 3
-  } | IBC_PATTERNS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/ibc-patterns.tsv" \
+  } | PATH="${gate}/bin:${PATH}" SLEEP_GATE="${gate}" REAL_SLEEP="${real_sleep}" \
+    IBC_PATTERNS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/ibc-patterns.tsv" \
     IBC_KNOWN_WINDOWS="${BATS_TEST_DIRNAME}/../../../rootfs/etc/brokersre/known-windows.txt" \
     "${BROKERSRE_LIB}/classify-ibc-log.sh" >/dev/null &
   classifier_pid=$!
-  sleep 0.5
+  for _ in $(seq 1 250); do
+    if grep -q '"event":"session_expired"' "${EVENTS}" 2>/dev/null; then break; fi
+    sleep 0.02
+  done
+  grep -q '"event":"session_expired"' "${EVENTS}"
+  # The copy's job either waits in the stand-in or, without the wait, copies at once.
+  for _ in $(seq 1 250); do
+    if [ -e "${gate}/waiting" ] || [ -n "$(files)" ]; then break; fi
+    sleep 0.02
+  done
   [ -z "$(files)" ] || { echo "taken at once: $(files)"; false; }
+  [ -e "${gate}/waiting" ] || { echo "the copy did not wait 1 s"; false; }
+  : >"${gate}/release"
   # Not a bare `wait`: bats keeps jobs of its own in this shell.
   wait "${classifier_pid}"
   for _ in $(seq 1 50); do
-    if [ -n "$(files)" ]; then break; fi
+    if [ -n "$(files)" ] && grep -q '"event":"screenshot_saved"' "${EVENTS}" 2>/dev/null; then break; fi
     sleep 0.1
   done
   [ "$(files)" == "20261112T000000Z-session_expired.xwd" ]
+  jq -e 'select(.event == "screenshot_saved") | .data.reason == "session_expired"' "${EVENTS}" >/dev/null
 }
 
 @test "classifier: with SCREENSHOTS off an expired session is an event only" {
