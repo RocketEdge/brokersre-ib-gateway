@@ -96,7 +96,7 @@ Schema: [`schemas/log-event.v2.schema.json`](../schemas/log-event.v2.schema.json
 | `event` | snake_case name (tables below) |
 | `msg` | text for a person. Never a raw IBC or Gateway line, never a credential |
 | `boot_id` | 16 hex characters: one container start. Also in `state/boot_id` |
-| `seq` | 1, 2, 3 … per `boot_id`, across every process of the container, without gaps. A gap means a lost event |
+| `seq` | 1, 2, 3 … per `boot_id`, across every process of the container; never repeated within a boot, even when the counter file cannot be written or is lost. A gap means an event that did not reach `events.jsonl` (it was printed on stdout without `seq`). Images built before 2026-12-06 could repeat a `seq` after a failed counter write: never deduplicate by `seq` alone |
 | `data` | optional flat object of strings (see the schema); never a credential, username or full account id |
 
 The two copies are the identical line. The stdout line is never lost: when the volume cannot be

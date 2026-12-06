@@ -113,22 +113,49 @@ phase_write() {
 # print the same line to stdout.
 #
 # Contract: returns 0 after the line was written to both places; returns 1 without printing
-# when the lock, the append or the counter write failed, so the caller can still print the
-# event. The lock makes the counter and the file order agree across processes (the entrypoint,
-# the IBC classifier, the sampler and `doctor` all emit events). The timestamp is taken inside
-# the lock, so sequence order is also time order.
+# when the lock or the append failed, so the caller can still print the event (without `seq`).
+# The lock makes the counter and the file order agree across processes (the entrypoint, the
+# IBC classifier, the sampler and `doctor` all emit events). The timestamp is taken inside the
+# lock, so sequence order is also time order.
+# A seq is never given twice in one boot. The next one follows the larger of the counter file
+# (DIR/.seq, "<boot> <seq>") and the newest complete line of this boot (events.jsonl, or
+# events.jsonl.1 when a rotation's append failed), so a counter that could not be written, or
+# that was lost, emptied or garbled while the container runs, never restarts the count (a
+# repeated seq made a reader replay an older line over a newer one, brokersre-ib-gateway
+# PR #72). The counter is written before the line, by rename (a killed writer never leaves it
+# torn), and a failure to write it is not an error: the line is still appended and printed,
+# the identical line in both places. An append that fails after the counter moved leaves a
+# gap, so a gap in the file means an event that did not reach it (it went to stdout without
+# `seq`).
 # Rotation: LOG_MAX_BYTES (default 10485760) and LOG_KEEP (default 3), as for the other logs.
 log_event_persist() {
   local dir="$1" boot="$2" body="$3" file="$1/events.jsonl"
-  local seq_boot="" seq=0 line max="${LOG_MAX_BYTES:-10485760}" keep="${LOG_KEEP:-3}" size=0 i
+  local seq_boot="" seq=0 newest="" line max="${LOG_MAX_BYTES:-10485760}" keep="${LOG_KEEP:-3}" size=0 i
+  # The end of a complete line as this function writes it; a partial line does not match. A seq,
+  # here and in the counter, is a plain decimal of at most 18 digits (no leading zero): bash
+  # reads a leading zero as octal, and 19 digits can overflow its arithmetic.
+  local seq_re='[1-9][0-9]{0,17}'
+  local newest_re="\"boot_id\":\"([0-9a-f]{16})\",\"seq\":(${seq_re})[}]\$"
   local LC_ALL=C
   [[ "${max}" =~ ^[1-9][0-9]*$ ]] || max=10485760
   [[ "${keep}" =~ ^[0-9]+$ ]] || keep=3
   {
     flock -w 5 9 || return 1
-    if [ -r "${dir}/.seq" ]; then read -r seq_boot seq <"${dir}/.seq" || true; fi
-    if [ "${seq_boot}" != "${boot}" ] || ! [[ "${seq}" =~ ^[0-9]+$ ]]; then seq=0; fi
+    if [ -f "${dir}/.seq" ]; then { read -r seq_boot seq <"${dir}/.seq"; } 2>/dev/null || true; fi
+    if [ "${seq_boot}" != "${boot}" ] || ! [[ "${seq}" =~ ^${seq_re}$ ]]; then seq=0; fi
+    if [ -s "${file}" ]; then
+      newest="$(tail -n 1 "${file}" 2>/dev/null)" || newest=""
+    elif [ -s "${file}.1" ]; then
+      newest="$(tail -n 1 "${file}.1" 2>/dev/null)" || newest=""
+    fi
+    if [[ "${newest}" =~ ${newest_re} ]] && [ "${BASH_REMATCH[1]}" == "${boot}" ] \
+      && ((BASH_REMATCH[2] > seq)); then
+      seq="${BASH_REMATCH[2]}"
+    fi
     seq=$((seq + 1))
+    if printf '%s %s\n' "${boot}" "${seq}" 2>/dev/null >"${dir}/.seq.tmp"; then
+      mv -fT "${dir}/.seq.tmp" "${dir}/.seq" 2>/dev/null || rm -f "${dir}/.seq.tmp" 2>/dev/null || true
+    fi
     line="{\"ts\":\"$(ts_now)\",${body},\"boot_id\":\"${boot}\",\"seq\":${seq}}"
     if [ -f "${file}" ]; then size="$(stat -c %s "${file}" 2>/dev/null || echo 0)"; fi
     if [ "${size}" -gt 0 ] && [ $((size + ${#line} + 1)) -gt "${max}" ]; then
@@ -142,8 +169,9 @@ log_event_persist() {
         mv -f "${file}" "${file}.1"
       fi
     fi
-    printf '%s\n' "${line}" >>"${file}" 2>/dev/null || return 1
-    printf '%s %s\n' "${boot}" "${seq}" >"${dir}/.seq" 2>/dev/null || return 1
+    # stderr first: redirections apply left to right, and a failing `>>` reports its error
+    # before a later 2>/dev/null, which put a line that is not JSON on the container's output.
+    printf '%s\n' "${line}" 2>/dev/null >>"${file}" || return 1
     printf '%s\n' "${line}"
   } 9>"${dir}/.lock"
 }

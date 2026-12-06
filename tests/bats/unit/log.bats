@@ -97,6 +97,108 @@ emit() { bash -c "source '${BROKERSRE_LIB}/log.sh'; log_event \"\$@\"" _ "$@"; }
   cat $(ls -r "${LOG_DIR}"/events/events.jsonl.[0-9]) "${LOG_DIR}/events/events.jsonl" | jq -e . >/dev/null
 }
 
+# The counter file is a cache of the newest line: when it cannot be written, or is lost or
+# torn while the container runs, a seq is still never given twice in one boot (a repeated seq
+# made brokersre-ib-gateway PR #72's events reader replay an older line over a newer one).
+@test "a counter write that fails never makes a later event reuse a seq" {
+  emit entrypoint info first "one" >/dev/null
+  rm -f "${LOG_DIR}/events/.seq"
+  mkdir "${LOG_DIR}/events/.seq"
+  for i in 2 3 4; do emit entrypoint info "event_${i}" "x" >/dev/null; done
+  [ "$(jq -r .seq "${LOG_DIR}/events/events.jsonl" | tr '\n' ' ')" == "1 2 3 4 " ]
+}
+
+@test "a temporary counter file that cannot be written costs no event and no seq" {
+  emit entrypoint info first "one" >/dev/null
+  mkdir "${LOG_DIR}/events/.seq.tmp"
+  for i in 2 3 4; do
+    run emit entrypoint info "event_${i}" "x"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e --argjson n "${i}" '.seq == $n' >/dev/null
+  done
+  [ "$(jq -r .seq "${LOG_DIR}/events/events.jsonl" | tr '\n' ' ')" == "1 2 3 4 " ]
+}
+
+@test "a counter that cannot be replaced leaves no temporary file behind" {
+  emit entrypoint info first "one" >/dev/null
+  rm -f "${LOG_DIR}/events/.seq"
+  mkdir -p "${LOG_DIR}/events/.seq/kept"
+  emit entrypoint info second "two" >/dev/null
+  [ ! -e "${LOG_DIR}/events/.seq.tmp" ]
+}
+
+@test "a counter or newest seq that is not a plain decimal of at most 18 digits is ignored" {
+  for i in 1 2 3; do emit entrypoint info "event_${i}" "x" >/dev/null; done
+  printf '%s 09\n' "${BOOT_ID}" >"${LOG_DIR}/events/.seq"
+  run emit entrypoint info event_4 "leading zero"
+  echo "$output" | jq -e '.seq == 4' >/dev/null
+  printf '%s 99999999999999999999\n' "${BOOT_ID}" >"${LOG_DIR}/events/.seq"
+  run emit entrypoint info event_5 "twenty digits"
+  echo "$output" | jq -e '.seq == 5' >/dev/null
+  printf '{"event":"y","boot_id":"%s","seq":0099}\n' "${BOOT_ID}" >>"${LOG_DIR}/events/events.jsonl"
+  run emit entrypoint info event_6 "newest line with a leading zero"
+  echo "$output" | jq -e '.seq == 6' >/dev/null
+  printf '{"event":"y","boot_id":"%s","seq":99999999999999999999}\n' "${BOOT_ID}" >>"${LOG_DIR}/events/events.jsonl"
+  run emit entrypoint info event_7 "newest line with twenty digits"
+  echo "$output" | jq -e '.seq == 7' >/dev/null
+}
+
+@test "when the counter write fails the stdout line is still the identical line" {
+  emit entrypoint info first "one" >/dev/null
+  rm -f "${LOG_DIR}/events/.seq"
+  mkdir "${LOG_DIR}/events/.seq"
+  run emit ibc info twofa_initiated "prompt"
+  [ "$status" -eq 0 ]
+  [ "$(tail -1 "${LOG_DIR}/events/events.jsonl")" == "$output" ]
+  echo "$output" | jq -e '.seq == 2' >/dev/null
+}
+
+@test "a counter file lost or emptied while the container runs continues from the newest line" {
+  for i in 1 2 3; do emit entrypoint info "event_${i}" "x" >/dev/null; done
+  rm -f "${LOG_DIR}/events/.seq"
+  emit entrypoint info event_4 "x" >/dev/null
+  : >"${LOG_DIR}/events/.seq"
+  emit entrypoint info event_5 "x" >/dev/null
+  printf 'garbage\n' >"${LOG_DIR}/events/.seq"
+  emit entrypoint info event_6 "x" >/dev/null
+  [ "$(jq -r .seq "${LOG_DIR}/events/events.jsonl" | tr '\n' ' ')" == "1 2 3 4 5 6 " ]
+}
+
+@test "after a rotation whose append failed the sequence continues from the rotated file" {
+  export LOG_MAX_BYTES=400 LOG_KEEP=2
+  for i in $(seq 1 6); do emit entrypoint info "event_${i}" "padding-padding-padding" >/dev/null; done
+  last="$(tail -1 "${LOG_DIR}/events/events.jsonl" | jq -r .seq)"
+  mv "${LOG_DIR}/events/events.jsonl" "${LOG_DIR}/events/events.jsonl.1"
+  rm -f "${LOG_DIR}/events/.seq"
+  emit entrypoint info next "x" >/dev/null
+  [ "$(tail -1 "${LOG_DIR}/events/events.jsonl" | jq -r .seq)" == "$((last + 1))" ]
+}
+
+@test "an event that could not be appended leaves a gap: a gap means a lost event" {
+  emit entrypoint info first "one" >/dev/null
+  mv "${LOG_DIR}/events/events.jsonl" "${LOG_DIR}/events/saved"
+  mkdir "${LOG_DIR}/events/events.jsonl"
+  run emit entrypoint info lost "two"
+  [ "$status" -eq 0 ]
+  echo "$output" | jq -e '.event == "lost" and (has("seq") | not)' >/dev/null
+  rmdir "${LOG_DIR}/events/events.jsonl"
+  mv "${LOG_DIR}/events/saved" "${LOG_DIR}/events/events.jsonl"
+  emit entrypoint info third "three" >/dev/null
+  [ "$(jq -r .seq "${LOG_DIR}/events/events.jsonl" | tr '\n' ' ')" == "1 3 " ]
+}
+
+@test "a newest line of an earlier boot or a partial newest line never sets the sequence" {
+  export BOOT_ID="fedcba9876543210"
+  for i in 1 2 3 4 5; do emit entrypoint info "event_${i}" "x" >/dev/null; done
+  export BOOT_ID="0123456789abcdef"
+  rm -f "${LOG_DIR}/events/.seq"
+  run emit entrypoint info container_start "new boot"
+  echo "$output" | jq -e '.seq == 1 and .boot_id == "0123456789abcdef"' >/dev/null
+  printf '{"ts":"2026-12-06T00:00:00.000Z","src":"x","level":"info","event":"y","msg":"z","boot_id":"0123456789abcdef","seq":9\n' >>"${LOG_DIR}/events/events.jsonl"
+  run emit entrypoint info after_partial "x"
+  echo "$output" | jq -e '.seq == 2' >/dev/null
+}
+
 @test "quotes, backslashes and control characters in a message stay valid JSON" {
   run emit entrypoint info x "$(printf 'a"b\\c\td\ne\001f')"
   [ "$status" -eq 0 ]

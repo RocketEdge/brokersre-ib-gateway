@@ -5,6 +5,43 @@ Next step.
 
 ## Change History
 
+### 2026-12-06 — An event `seq` is never given twice in one boot
+
+- **What changed:** `log_event_persist` (`log.sh`) takes the next `seq` from the larger of the
+  counter file (`events/.seq`) and the newest complete line of this boot in `events.jsonl`
+  (or in `events.jsonl.1` when the file is empty after a rotation), then adds one. The counter
+  is written before the line, through a temporary file and a rename, and a failure to write
+  it is no longer an error: the line is still appended and printed, the same line in both
+  places. A failed append returns 1 as before (the caller prints the event without `seq`)
+  and leaves a gap. The append's stderr is now redirected before `>>`, so a failing append no
+  longer puts bash's error text, which is not JSON, on the container's output. The log
+  contract's `seq` row says what a gap means now and that older images could repeat a `seq`.
+  The comment in `azure/vm/apply-config.sh` says why its reader still never deduplicates by
+  `seq` (a VM can run an older image).
+- **Result:** nine new tests in `tests/bats/unit/log.bats`; the whole unit suite passes in the
+  image (659 tests). A `seq` in the counter or in the newest line counts only as a
+  plain decimal of at most 18 digits (no leading zero, which bash reads as octal; 19 digits
+  can overflow its arithmetic). 13 of 14 mutants are caught, each by the test aimed at it:
+  no newest line, no rotated file, a newest line of any boot, a partial line accepted, the
+  newest line or the counter always winning, the counter written after the append, a
+  failed counter write fatal, a temporary file left behind, the append's stderr redirected
+  after `>>`, a counter or line seq with a leading zero or without a length bound. The
+  survivor writes the counter in place instead of by rename: what the rename guards, a
+  writer killed between truncating the counter and writing it, cannot be timed in a unit
+  test, and the newest line covers a torn counter except where an append had failed too
+  (the gap would close).
+- **What did not work / what was learned:** the writer appended the line, then wrote the
+  counter, and treated a failed counter write as a failed event. So a counter write that kept
+  failing (a full volume) made every later event of the boot repeat the last `seq` that
+  reached the counter, and a counter file lost or emptied while the container ran restarted
+  the count at 1. The reviews of PR #72 (apply-config's 2FA guard) found that a reader
+  deduplicating by `seq`, or by `seq` and `ts`, then skipped a newer prompt; the reader was
+  changed to compare whole lines, and this change fixes the writer. Taking the newest line
+  alone is not enough either: an append that failed after a rotation leaves `events.jsonl`
+  empty, so the rotated file is read then.
+- **Next step:** ships with the next image build; the monorepo pins the image through
+  `image-pin.yml` and the operator-run `regression-paper`.
+
 ### 2026-12-06 — `apply-config.sh --restart-gateway` reads an open second-factor prompt from the events
 
 - **What changed:** `azure/vm/apply-config.sh --restart-gateway` now first pulls every image
