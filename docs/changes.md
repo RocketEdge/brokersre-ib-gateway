@@ -129,6 +129,13 @@ Next step.
     The record-length claim was false and is now measured: with the defaults, 47 other ends
     between the first and the third expiry of a day still hold the start and 48 let it log in;
     no code change (a re-login more, whose prompts the implicit cap still bounds).
+- **Verification round** (of `de47835`, 2026-12-07; no red or yellow): the N2 text now says any
+  48 unrequested ends (quick failures too, no time bound); a relaunch test kills mutant m5; the
+  F2 test holds the copy's `sleep 1` in a stand-in until it releases it (m7 killed 10/10
+  unloaded, under load and after a slow start, which let m7 pass HEAD's test 10/10; a check of
+  event timestamps failed the real code under load); every summary of the implicit cap adds "no
+  requested stop since"; runbook item 4 and the `BROKERSRE_FIRST_LOGIN_PROMPT_CAP` comments say
+  which cap.
 - **Next hypothesis / next step:** rebuild the soak image from merged main with
   `SCREENSHOTS=yes` before 2026-12-13 01:00 America/New_York (06:00 UTC, 14:00 SGT) and
   confirm the real `Gateway dialog text` line at the first expiry; then decide on a scheduled
