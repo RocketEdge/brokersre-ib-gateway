@@ -56,7 +56,8 @@
 #     (`session_expired`) move the phase to login and write ${RUN_DIR}/session-expired (the
 #     epoch), but only from logged-in, login or restarting and not after the prompt cap's
 #     hold; the liveness watchdog consumes the marker and ends the Gateway for a fresh login. A
-#     completed login removes the marker. A marker that cannot be written is said on stderr.
+#     completed login removes the marker before its phase is written (before_phase). A marker
+#     that cannot be written is said on stderr.
 #   - exit status is 0 at end of input.
 set -u
 # Lines are bytes here. In a UTF-8 locale bash can drop bytes when the time limit of a read
@@ -349,6 +350,22 @@ session_expired_request() {
   fi
 }
 
+# before_phase EVENT: what must happen before the event's phase is written. A completed login
+# removes the expired-session marker first: the watchdog trips from logged-in whenever it finds
+# the marker, so a marker still there when logged-in is written would end the fresh login
+# (review G1). Keyed to the event, so it holds whatever phase the table gives login_completed.
+# A watchdog tick that read the marker just before this removal still trips; that window is a
+# few microseconds wide and costs one more login, bounded by the restart budget.
+before_phase() {
+  case "$1" in
+    login_completed)
+      # A login that completed after an expiry (a person at the console, IBC's own cold restart
+      # on an older Gateway) cancels the request to end the Gateway.
+      rm -f "${RUN_DIR:-/run/brokersre}/session-expired" 2>/dev/null || true
+      ;;
+  esac
+}
+
 # after_event EVENT: bookkeeping that outlives the line (the windows of a Gateway process
 # that was replaced, the second-factor prompt cap, the rejected-login latch, an expired
 # session).
@@ -364,9 +381,6 @@ after_event() {
       prompts=0
       # These credentials work: a rejection recorded earlier no longer applies.
       login_latch_clear ibc "a login completed"
-      # A login that completed after an expiry (a person at the console, IBC's own cold restart
-      # on an older Gateway) cancels the request to end the Gateway.
-      rm -f "${RUN_DIR:-/run/brokersre}/session-expired" 2>/dev/null || true
       ;;
     login_failed_dialog)
       if login_latch_set; then
@@ -394,6 +408,7 @@ classify_line() {
     if [[ "${line}" =~ ${regexes[${i}]} ]]; then
       matched=1
       log_event ibc "${levels[${i}]}" "${events[${i}]}" "${events[${i}]}"
+      before_phase "${events[${i}]}"
       # Once a human is needed, later lines of the stopping Gateway must not move the phase.
       if [ -n "${phases[${i}]}" ] && [ "${held}" -eq 0 ]; then
         write_phase "${phases[${i}]}"

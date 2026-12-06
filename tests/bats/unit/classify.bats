@@ -1156,6 +1156,41 @@ marker_is_recent() {
   [ ! -e "${RUN_DIR}/session-expired" ]
 }
 
+@test "a completed login removes the marker before it writes logged-in, whatever its phase row says" {
+  # The watchdog trips from logged-in when it finds the marker: a marker still there when
+  # logged-in is written would end the fresh login (review G1). The library is copied and
+  # phase_write wrapped to record, at each write, whether the marker exists.
+  local lib="${LOG_DIR}/lib" table="${LOG_DIR}/patterns.tsv"
+  cp -R "${BROKERSRE_LIB}/." "${lib}/"
+  cat >>"${lib}/log.sh" <<'WRAP'
+eval "orig_$(declare -f phase_write)"
+phase_write() {
+  if [ -e "${RUN_DIR}/session-expired" ]; then
+    echo "$1 marker" >>"${LOG_DIR}/writes"
+  else
+    echo "$1 none" >>"${LOG_DIR}/writes"
+  fi
+  orig_phase_write "$@"
+}
+WRAP
+  set_phase logged-in
+  run bash -c "printf '%s\n' '${EXPIRY_LINE}' '2026-12-06 07:19:30:000 IBC: Login has completed' \
+    | '${lib}/classify-ibc-log.sh' | jq -r .event"
+  [ "$output" == $'session_expired\nlogin_completed' ]
+  [ "$(cat "${LOG_DIR}/writes")" == $'login none\nlogged-in none' ] || { cat "${LOG_DIR}/writes"; false; }
+  # Keyed to the event, not to its phase: a table whose login_completed row sets no phase
+  # still removes the marker.
+  sed -E 's/^(login_completed\t[^\t]*\t)logged-in\t/\1\t/' "${IBC_PATTERNS}" >"${table}"
+  ! cmp -s "${table}" "${IBC_PATTERNS}" || false
+  rm -f "${LOG_DIR}/writes"
+  set_phase logged-in
+  run bash -c "printf '%s\n' '${EXPIRY_LINE}' '2026-12-06 07:19:30:000 IBC: Login has completed' \
+    | IBC_PATTERNS='${table}' '${lib}/classify-ibc-log.sh' | jq -r .event"
+  [ "$output" == $'session_expired\nlogin_completed' ]
+  [ "$(cat "${LOG_DIR}/writes")" == "login none" ]
+  [ ! -e "${RUN_DIR}/session-expired" ]
+}
+
 @test "IBC's stop message after the expiry keeps the marker (it is no login)" {
   set_phase logged-in
   run classify "${EXPIRY_LINE}" '2026-12-06 07:36:34:043 IBC: Login has completed: exiting via [File, Close] menu'
