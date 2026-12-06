@@ -45,6 +45,9 @@
 # Exit      0 applied or nothing to apply; 2 invalid userData; 3 the gateway would restart and
 #           --restart-gateway was not given; 4 refused, a second factor may be outstanding;
 #           5 the userData, the commit or an image of the userData could not be fetched;
+#           1 docker compose could not list the new configuration's services, or it lists
+#           none besides the gateway (nothing was changed), or docker compose up failed (the
+#           files are in place);
 #           64 an unknown argument or an invalid IBGW_READ_TIMEOUT_S. The decisive lines are
 #           printed last, because az vm run-command keeps only the end of the output.
 set -euo pipefail
@@ -156,16 +159,17 @@ gateway_active() {
 # Rotation: the image moves events.jsonl to events.jsonl.1 under its own lock and the next line
 # creates events.jsonl again (log.sh, log_event_persist). This reader takes no lock (holding it
 # would block the writers), so it reads events.jsonl first: a rotation between the two reads
-# then repeats lines instead of losing them. A repeat is the same line again: a line whose `seq`
-# and `ts` both equal those of a line already taken in this container start is skipped, so an
-# older copy can never close a newer prompt. Only exact repeats: the writer starts `seq` at 1
-# again when its counter file is empty or unreadable, and reuses one when the counter write
-# fails (log.sh), so a `seq` at or below the highest taken can be a newer line (review 4 of
-# brokersre-ib-gateway PR #72; skipping those let a newer prompt go unseen); and events.jsonl
-# missing beside an
-# events.jsonl.1 is that moment of a rotation, not "no events". A prompt whose `ts` cannot be
-# read counts as fresh. Lines that are not JSON objects (a partial last line) are skipped; jq
-# reads the files as a stream, so a file at its size cap (10 MiB) costs no more memory.
+# then repeats lines instead of losing them. A repeat is the same line again, byte for byte: a
+# line identical to one already taken is skipped, so an older copy can never close a newer
+# prompt, and skipping a true duplicate loses nothing. Never by `seq`: the writer starts `seq`
+# at 1 again when its counter file is empty or unreadable, and reuses one for every later line
+# when the counter write fails (log.sh), so neither a `seq` at or below the highest taken nor a
+# `seq` and `ts` equal to a taken line's mark a repeat (reviews 4 and 5 of brokersre-ib-gateway
+# PR #72: each let a newer prompt go unseen). events.jsonl missing beside an events.jsonl.1 is
+# that moment of a rotation, not "no events". A prompt whose `ts` cannot be read counts as
+# fresh. Lines that are not JSON objects (a partial last line) are skipped. jq reads the files
+# as a stream but keeps every line it took: about 53 MB for two files at their 10 MiB cap
+# (measured with jq 1.8.1, 0.8 s).
 outstanding_prompt() {
   local boot verdict boot_status=0 current_status=0 rotated_status=0
   boot="$(read_gateway state/boot_id)" || boot_status=$?
@@ -197,12 +201,11 @@ outstanding_prompt() {
     return 0
   fi
   if ! verdict="$(jq --null-input --raw-input --raw-output --arg boot "${boot}" --argjson fresh "${prompt_fresh_s}" '
-    reduce (inputs | (try fromjson catch null) | objects | select(.boot_id == $boot)) as $line
+    reduce (inputs as $raw | ($raw | try fromjson catch null) | objects | select(.boot_id == $boot) | [$raw, .]) as [$raw, $line]
       ({seen: false, open: false, at: null, taken: {}};
-        (if ($line.seq | type) == "number" then $line.seq | tojson else null end) as $key
-        | if $key != null and (.taken | has($key)) and .taken[$key] == $line.ts then .
+        if .taken[$raw] then .
         else
-          (if $key != null then .taken[$key] = $line.ts else . end)
+          .taken[$raw] = true
           | .seen = true
           | if ($line.event | IN("login_completed", "login_failed_dialog", "shutdown_requested", "ibc_exited")) then .open = false
             elif ($line.event | IN("twofa_initiated", "twofa_dialog")) then .open = true | .at = $line.ts
@@ -487,8 +490,11 @@ elif gateway_active; then
   say "applied. The gateway container was not touched."
 else
   say "applied. The gateway container was not touched: it is not running (stopped, or never"
-  say "created) and was not started. When a human is ready to approve the new IBKR login"
-  say "(second factor), start it with:"
+  say "created) and was not started."
+  if [[ "${restart_gateway}" == yes ]]; then
+    say "--restart-gateway does not start it: this change does not re-create the gateway."
+  fi
+  say "When a human is ready to approve the new IBKR login (second factor), start it with:"
   say "  /usr/local/sbin/ibgw-compose.sh up --detach ib-gateway"
   say "It also starts when the VM boots."
 fi

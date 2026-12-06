@@ -27,11 +27,11 @@ Next step.
     `events.jsonl.1`), or jq failing on them. Each read runs
     `sh -c '[ -e "$1" ] || exit 3; exec cat "$1"'` in the container, so a missing file
     (exit 3) is told apart from a failed read; a missing phase file refuses and says so.
-    Each read takes its standard input from `/dev/null`. A line whose `seq` and `ts` both
-    equal those of a line already taken in this container start is a repeat (a rotation
-    repeats lines) and is skipped, so an older copy of `events.jsonl` can never close a
-    newer prompt. Only exact repeats: the image's writer starts `seq` at 1 again when its
-    counter file is empty or unreadable and reuses one when the counter write fails.
+    Each read takes its standard input from `/dev/null`. A line identical, byte for byte,
+    to one already taken is a repeat (a rotation repeats lines) and is skipped, so an
+    older copy of `events.jsonl` can never close a newer prompt. Never by `seq`: the
+    image's writer starts `seq` at 1 again when its counter file is empty or unreadable,
+    and reuses one for every later line when the counter write fails.
   Every refusal names the way out when nobody will approve: stop the gateway container with
   `/usr/local/sbin/ibgw-compose.sh stop ib-gateway` (one line, also a run-command script).
   IB Gateway asks again until someone approves (`TWOFA_MAX_PROMPTS` is off by default), so
@@ -45,16 +45,20 @@ Next step.
   nothing changed, when that fails or lists none): a plain `up` started a stopped or
   missing gateway container, a new login with a second-factor prompt, and reported
   "not touched". When the gateway is not running the script says so and prints
-  `/usr/local/sbin/ibgw-compose.sh up --detach ib-gateway`. jq reads the events as a stream, so a file at its size cap costs no more
-  memory. `fake-docker.sh` runs the read's `sh -c` script against a fake log volume (and
+  `/usr/local/sbin/ibgw-compose.sh up --detach ib-gateway`; with `--restart-gateway` it also
+  says that the flag does not start it. jq reads the events as a stream but keeps every line
+  it took: about 53 MB for two files at their 10 MiB cap (0.8 s, jq 1.8.1).
+  `fake-docker.sh` runs the read's `sh -c` script against a fake log volume (and
   keeps `cat` semantics for a plain `cat`), and fakes a failed pull, a failed or hung exec
   per path (also one that ignores SIGTERM), each container state, a failing `docker ps`, a
   rotation between two reads and the service list (`config --services`).
-- **Result:** 59 new tests in `azure/tests/apply-config.test.sh` (33 before, 92 now). With
+- **Result:** 62 new tests in `azure/tests/apply-config.test.sh` (33 before, 95 now). With
   the phase at `login` between two prompts the old script applied the restart: the first new
   test failed with status 0 instead of 4. All tests pass after the change
   (`azure/tests/run.sh secrets`: 112 checks), and so does the lint group (21 checks:
-  shellcheck, shfmt, line endings). Each of 62 mutants of the guard fails at least one test,
+  shellcheck, shfmt, line endings). Each of 64 mutants of the guard fails at least one test
+  (a 65th, the repeat check applied across container starts, is equivalent: every line
+  names its start),
   among them: the rotated generation not read, read first or processed last; every boot
   counted; a session end or a rejected login not closing a prompt; the earliest prompt
   deciding instead of the newest; the window 5 s, 60 s or an hour; the pull skipped, its
@@ -66,11 +70,12 @@ Next step.
   way out missing from a refusal or without its command; the read taking standard input (both
   terminal tests then fail in an ubuntu:26.04 container); the read limit fixed
   at 10 s or the SIGKILL delay at 20 s; a missing phase file read as an empty phase; the
-  repeat check dropped, keyed on `seq` alone or on the highest `seq` taken (the earlier
-  rule), or applied across container starts; `up` with every service, with the gateway,
-  without `--no-deps` or with an empty list; the service list taken after the install; the
-  not-running notice missing, always printed or without its command; a way-out line with
-  an extra word. Docker behaviour the fake stands in for was checked on
+  repeat check dropped, not recording what it took, or keyed on `seq` alone, on `seq` and
+  `ts` or on the highest `seq` taken (the earlier rules); `up` with every service, with the
+  gateway, without `--no-deps` or with an empty list; the service list taken after the
+  install or from the running configuration; the not-running notice missing, always
+  printed or without its command; the `--restart-gateway` note missing or always printed;
+  a way-out line with an extra word. Docker behaviour the fake stands in for was checked on
   Compose v5.8.1 with a throwaway project: the wrapper's exit 3 comes back through
   `docker compose exec`; exec into a paused or stopped service fails with 1; `docker ps`
   ORs `status` filters and ANDs `label` filters; `pull --policy missing` skips a present
@@ -110,7 +115,12 @@ Next step.
   `seq` across container starts (so applying the check before choosing the start passed),
   and that the way out it now printed led into an older bug: a later apply without a
   gateway change started the stopped container (`up` starts every service) and said the
-  gateway was not touched.
+  gateway was not touched. The fifth review found the repeat check still failing open: keyed
+  on `seq` and `ts`, a reused `seq` let a newer line overwrite the `ts` an older copy was
+  matched against, so a rotation could again replay a completed login over a newer prompt
+  (reproduced end to end); the check now compares whole lines. It also found no test that
+  the service list comes from the staged configuration (a mutant reading the running one
+  passed every test).
 - **Next step:** none planned. The 15-minute window assumes the image's fixed 180 s prompt
   timeout and the default `TWOFA_EXIT_INTERVAL` (60 s); raising either one needs a longer
   window here.
