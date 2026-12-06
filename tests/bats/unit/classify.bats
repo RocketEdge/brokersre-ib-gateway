@@ -1121,6 +1121,34 @@ marker_is_recent() {
   done
 }
 
+@test "the expiry text counts when the IBC fork has masked a user name that is one of its words" {
+  # The fork shows [USERNAME] in place of a configured user name, as a whole word in any case
+  # (SwingUtils.maskUserNames): a user name that equals a word of IBKR's phrase masks that word,
+  # and a row on the plain words missed the expiry (review nit).
+  local word text
+  for word in security tokens associated with your login credentials have expired; do
+    text="${EXPIRY_TEXT/ ${word} / [USERNAME] }"
+    [ "${text}" != "${EXPIRY_TEXT}" ]
+    set_phase logged-in
+    run classify "2026-12-06 07:18:18:745 IBC: Gateway dialog text: ${text}"
+    [ "$output" == "session_expired" ] || { echo "not matched with ${word} masked"; false; }
+  done
+  # The first word in sentence case, at the start of a continuation line, masked.
+  run classify '[USERNAME] tokens associated with your login credentials have expired (routinely)'
+  [ "$output" == "session_expired" ]
+  # IBC masks the user name and the FIX user name: two words of the phrase masked.
+  text="${EXPIRY_TEXT/ your login / [USERNAME] [USERNAME] }"
+  run classify "2026-12-06 07:18:18:745 IBC: Gateway dialog text: ${text}"
+  [ "$output" == "session_expired" ]
+  # A mask stands for one word, never for two or for none.
+  text="${EXPIRY_TEXT/ your login / [USERNAME] }"
+  run classify "2026-12-06 07:18:18:745 IBC: Gateway dialog text: ${text}"
+  [ -z "$output" ]
+  text="${EXPIRY_TEXT/ your / [USERNAME] your }"
+  run classify "2026-12-06 07:18:18:745 IBC: Gateway dialog text: ${text}"
+  [ -z "$output" ]
+}
+
 @test "text that only resembles IBKR's expiry is no event" {
   local line
   set_phase logged-in
