@@ -1017,10 +1017,11 @@ check_disk_space() {
 #         each. All are deliberate switches, like LOGIN_LATCH=off.
 #   WARN  TRADING_MODE=live, H4 on (LIVENESS_ACTION not none) and TWOFA_MAX_PROMPTS unset, 0 or
 #         not one to nine digits (twofa_max_prompts_setting, the classifier's reading): every
-#         login asks the phone for a second factor; the image caps the prompts of a re-login
-#         after an expired session at 3 for 24 h (restart_budget_prompt_cap), but any other
-#         login is asked again about every 190 s without end when nobody answers. Paper
-#         accounts are not warned (no second factor).
+#         login asks the phone for a second factor; the image caps only the first login of a
+#         start within 24 h after an expired session, at 3 prompts (restart_budget_prompt_cap;
+#         the classifier drops that cap at the start's first completed login, review F1), and
+#         every later prompt or other login is asked again about every 190 s without end when
+#         nobody answers. Paper accounts are not warned (no second factor).
 #   WARN  a test hook is set (RESTART_BUDGET_NOW, LIVENESS_NOW, LIVENESS_HANDSHAKE,
 #         LIVENESS_IBC_CMD, LIVENESS_PGREP, LIVENESS_PKILL, LIVENESS_IBC_PID): they exist for the
 #         unit tests and change the decisions (a fixed clock makes every start look 0 s long;
@@ -1075,7 +1076,7 @@ check_self_healing() {
       "remove LIVENESS_ACTION unless something else acts on an unresponsive API and on an expired session"
   elif [ "${TRADING_MODE:-}" = "live" ] && [ "${max_prompts}" -eq 0 ]; then
     warned=1
-    doctor_result WARN "${name}" "TRADING_MODE=live with TWOFA_MAX_PROMPTS unset or 0: after an expiry re-login the second-factor prompts are capped at 3 for 24 h; any other login asks the account's phone again about every 190 s without end while nobody answers" \
+    doctor_result WARN "${name}" "TRADING_MODE=live with TWOFA_MAX_PROMPTS unset or 0: the image caps only the first login of a start within 24 h after an expired session, at 3 second-factor prompts; every later prompt and any other login asks the account's phone again about every 190 s without end while nobody answers" \
       "set TWOFA_MAX_PROMPTS (for example 3) so that unanswered prompts stop and hold the gateway for a person, or make sure someone answers the weekly prompt; see docs/env-vars.md"
   fi
   [ "${warned}" -eq 0 ] || return 0
