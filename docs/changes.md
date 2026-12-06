@@ -5,6 +5,37 @@ Next step.
 
 ## Change History
 
+### 2026-12-06 — `apply-config.sh --restart-gateway` reads an open second-factor prompt from the events
+
+- **What changed:** before it re-creates the gateway container, `azure/vm/apply-config.sh`
+  still refuses (exit 4) while the phase is `2fa-pending`, and now also when the gateway's
+  events show an open prompt (`outstanding_prompt`). That is a `twofa_initiated` or
+  `twofa_dialog` of the current container start (`state/boot_id`) after its newest
+  `login_completed`, `shutdown_requested` and `ibc_exited`, read from `events/events.jsonl.1`
+  and `events/events.jsonl` in that order, which is the rule of
+  `azure/kql/alert-human-needed.kql`. When the events cannot tell (no container to exec into,
+  no valid boot id, no event of the current start), the phase decides alone, as before, and
+  the script prints a line saying so. jq reads the events as a stream, so a file at its size
+  cap costs no more memory. `fake-docker.sh` now serves `cat` of any file on a fake log
+  volume.
+- **Result:** 12 new tests in `azure/tests/apply-config.test.sh`. With the phase at `login`
+  between two prompts the old script applied the restart, and the first new test failed
+  with status 0 instead of 4. All tests pass after the change (`azure/tests/run.sh secrets`).
+  The lint group passes too: shellcheck, shfmt and line endings. Each of eight mutants of
+  the guard fails at least one test: the rotated generation not read, the generations read
+  newest first, every boot counted, the session ends not clearing a prompt, `twofa_dialog`
+  not a prompt, "cannot tell" read as "no prompt", the refusal removed, the boot-id check
+  removed.
+- **What did NOT work / root cause:** the phase is a snapshot. An unanswered prompt times out
+  after about three minutes, and IBC logs in again (phase `login` for a few seconds) and
+  prompts again, so the old check could pass at the wrong second and restart the Gateway
+  under a person who was approving (docs/log-contract.md, "The phase is a snapshot"). The
+  monorepo's own `apply-config.sh` had the same gap and closed it through its agent (L48). A
+  VM of this pack runs no agent, so the script reads the image's events itself.
+- **Next step:** none planned. A rotation between the two reads of `cat` could skip the
+  lines in between. With a 10 MiB cap that happens about once in weeks of events, and an
+  open prompt is asked again within three minutes.
+
 ### 2026-12-05 — jts.ini's TimeZone follows `TIME_ZONE` on every start
 
 - **What changed:** `render-config.sh` (`render_jts_ini`) still renders jts.ini from the

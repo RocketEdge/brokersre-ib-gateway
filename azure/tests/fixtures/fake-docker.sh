@@ -8,7 +8,12 @@
 #                                          gateway service: its image line of the VM overlay,
 #                                          the gateway's variables of the env file and the
 #                                          reference compose file of the pack next to them
-#   docker compose ... exec ... phase      prints FAKE_PHASE (default logged-in)
+#   docker compose ... exec ... cat P...   behaves like cat on the gateway's log volume: the
+#                                          phase file prints FAKE_PHASE (default logged-in);
+#                                          any other /var/log/ibgateway/<x> is read from
+#                                          FAKE_VOLUME/<x>. Every file that exists is printed,
+#                                          in the order given; a missing one makes the command
+#                                          fail (status 1) at the end, as cat does
 #   docker compose ... up / down           succeeds
 set -euo pipefail
 
@@ -52,7 +57,22 @@ case "${1:-}" in
         } | sha256sum | awk '{ print "ib-gateway " $1 }'
         ;;
       exec)
-        printf '%s\n' "${FAKE_PHASE:-logged-in}"
+        missing=0
+        for path in "$@"; do
+          case "${path}" in
+            /var/log/ibgateway/state/phase) printf '%s\n' "${FAKE_PHASE:-logged-in}" ;;
+            /var/log/ibgateway/*)
+              if [[ -n "${FAKE_VOLUME:-}" && -f "${FAKE_VOLUME}/${path#/var/log/ibgateway/}" ]]; then
+                cat "${FAKE_VOLUME}/${path#/var/log/ibgateway/}"
+              else
+                echo "cat: ${path}: No such file or directory" >&2
+                missing=1
+              fi
+              ;;
+            *) ;;
+          esac
+        done
+        exit "${missing}"
         ;;
       *) ;;
     esac

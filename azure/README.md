@@ -221,7 +221,11 @@ that concerns only the shipper. A change that would re-create the gateway contai
 gateway image, a gateway setting) is **not** applied: the script says that IB Gateway would
 restart and need a new login with second-factor approval, changes nothing and exits with
 code 3. Run it again with `--restart-gateway` when a human is ready to approve; even then it
-refuses (code 4) while the gateway's phase is `2fa-pending`.
+refuses (code 4) while a second-factor approval is outstanding: the gateway's phase is
+`2fa-pending`, or its events show a prompt with no completed login after it in the current
+container start (an unanswered prompt is asked again about every three minutes, and between
+two prompts the phase reads `login`). When the events cannot be read, for example because
+the gateway container is not running, the phase decides alone and the script says so.
 
 **What restarts the gateway.** Nothing does on its own: patches never reboot
 (`patchRebootSetting`), the Docker packages are excluded from the patch window, the Docker

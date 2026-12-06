@@ -82,6 +82,29 @@ expect() {
 stack_started() { grep -q ' up ' "${FAKE_DOCKER_LOG}"; }
 overlay="${IBGW_ROOT}/docker-compose.vm.yml"
 
+# The gateway's log volume as fake-docker.sh serves it (docs/log-contract.md): state/boot_id and
+# the events file with its newest rotated generation.
+export FAKE_VOLUME=/tmp/volume
+boot_now=0123456789abcdef
+boot_before=fedcba9876543210
+event_seq=0
+# volume <boot id>: an empty log volume of the container start <boot id>.
+volume() {
+  rm -rf "${FAKE_VOLUME}"
+  mkdir -p "${FAKE_VOLUME}/state" "${FAKE_VOLUME}/events"
+  printf '%s\n' "$1" >"${FAKE_VOLUME}/state/boot_id"
+}
+# events <file under events/> <boot id> <event...>: append one event line per name.
+events() {
+  local file="${FAKE_VOLUME}/events/$1" boot="$2" name
+  shift 2
+  for name in "$@"; do
+    event_seq=$((event_seq + 1))
+    printf '{"ts":"2026-12-06T01:02:03.456Z","src":"ibc","level":"warn","event":"%s","msg":"%s","boot_id":"%s","seq":%d}\n' \
+      "${name}" "${name}" "${boot}" "${event_seq}" >>"${file}"
+  done
+}
+
 user_data '.'
 apply --initial
 expect "first boot: the configuration is rendered and the pack checked out, the stack is not touched" \
@@ -119,7 +142,76 @@ apply --restart-gateway
 expect "even with --restart-gateway it refuses while a second factor is pending" '${status} -eq 4 && "${output}" == *"2fa-pending"*'
 expect "and changes nothing then either" '"$(grep -c "${gateway_one}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 0'
 
+# Between two prompts of an unanswered second factor the phase reads `login` for a few seconds
+# (docs/log-contract.md, "The phase is a snapshot"): the events decide whether one is open.
+export FAKE_PHASE=login
+volume "${boot_now}"
+events events.jsonl "${boot_now}" ibc_starting twofa_initiated twofa_timeout
+apply --restart-gateway
+expect "it refuses while the events show a prompt with no completed login after it, whatever the phase" \
+  '${status} -eq 4 && "${output}" == *"second-factor prompt is outstanding"* && "$(grep -c "${gateway_one}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 0'
+
+volume "${boot_now}"
+events events.jsonl "${boot_now}" twofa_initiated login_completed twofa_initiated twofa_timeout
+apply --restart-gateway
+expect "a prompt after an earlier completed login of the same start is outstanding" '${status} -eq 4'
+
+volume "${boot_now}"
+events events.jsonl.1 "${boot_now}" ibc_starting twofa_initiated
+events events.jsonl "${boot_now}" twofa_timeout
+apply --restart-gateway
+expect "a prompt in the rotated generation (events.jsonl.1) counts" '${status} -eq 4'
+
+volume "${boot_now}"
+events events.jsonl "${boot_now}" twofa_dialog
+printf 'not json\n{"ts":"2026-12-06T01:02:04.000Z","src":"ibc","event":"login_compl' >>"${FAKE_VOLUME}/events/events.jsonl"
+apply --restart-gateway
+expect "a line that is not JSON and a partial last line are skipped; twofa_dialog is a prompt" '${status} -eq 4'
+
+volume "${boot_now}"
+events events.jsonl.1 "${boot_now}" twofa_initiated twofa_timeout twofa_initiated
+events events.jsonl "${boot_now}" login_completed
+apply --restart-gateway
+expect "a login completed after the prompts (read after the rotated generation): applied" \
+  '${status} -eq 0 && "$(grep -c "${gateway_two}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 1 && "${output}" != *"phase alone"*'
+
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true'
+volume "${boot_now}"
+events events.jsonl "${boot_before}" twofa_initiated twofa_timeout
+events events.jsonl "${boot_now}" ibc_starting
+apply --restart-gateway
+expect "a prompt of an earlier container start does not count" '${status} -eq 0 && "$(grep -c "${gateway_one}" "${overlay}")" == 1'
+
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true | .gatewayImage = "'"${gateway_two}"'"'
+export FAKE_PHASE=needs-human
+volume "${boot_now}"
+events events.jsonl "${boot_now}" twofa_initiated needs_human ibc_exited needs_human
+apply --restart-gateway
+expect "a prompt the session ended after (the second-factor cap stopped IBC) does not count" \
+  '${status} -eq 0 && "$(grep -c "${gateway_two}" "${overlay}")" == 1'
+
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true'
 export FAKE_PHASE=logged-in
+rm -rf "${FAKE_VOLUME}"
+apply --restart-gateway
+expect "events that cannot be read leave the decision to the phase, and it says so" \
+  '${status} -eq 0 && "$(grep -c "${gateway_one}" "${overlay}")" == 1 && "${output}" == *"phase alone"*'
+
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true | .gatewayImage = "'"${gateway_two}"'"'
+volume "${boot_now}"
+events events.jsonl "${boot_before}" ibc_starting twofa_initiated
+apply --restart-gateway
+expect "no event of the current container start: the phase alone decides" '${status} -eq 0 && "${output}" == *"phase alone"*'
+
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true'
+volume "not-a-boot-id"
+events events.jsonl "not-a-boot-id" twofa_initiated
+apply --restart-gateway
+expect "a boot id that is not 16 hex characters: the phase alone decides" '${status} -eq 0 && "${output}" == *"phase alone"*'
+
+user_data '.vectorImage = "'"${vector_two}"'" | .shipRawLogs = true | .gatewayImage = "'"${gateway_two}"'"'
+volume "${boot_now}"
+events events.jsonl "${boot_now}" twofa_initiated login_completed
 apply --restart-gateway
 expect "with --restart-gateway and no pending second factor the gateway change is applied" \
   '${status} -eq 0 && "$(grep -c "${gateway_two}" "${overlay}")" == 1 && "$(grep -c " up " "${FAKE_DOCKER_LOG}")" == 1 && "${output}" == *"new IBKR login"*'

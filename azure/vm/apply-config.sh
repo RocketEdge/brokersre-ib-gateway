@@ -17,13 +17,17 @@
 #                scripts, docker compose up (only changed services are re-created).
 # Gateway   A re-created gateway container means a restarted IB Gateway: a new IBKR login
 #           with second-factor approval. The script therefore SAYS SO and stops (exit 3)
-#           unless --restart-gateway is given, and even then refuses (exit 4) while the
-#           gateway's phase is 2fa-pending, because a human is approving at that moment.
+#           unless --restart-gateway is given, and even then refuses (exit 4) while a
+#           second-factor approval is outstanding, because a human may be approving at that
+#           moment: the gateway's phase is 2fa-pending, or its events show a prompt with no
+#           completed login after it (outstanding_prompt; between two prompts the phase reads
+#           `login`). When the events cannot tell (no running container, for example), the
+#           phase decides alone and the script says so.
 #           A change that only concerns the shipper is applied without the flag.
 # --initial First boot (install.sh): render and check out only; the stack unit starts it.
 # Env       IBGW_ROOT (default /opt/ibgateway), IBGW_USERDATA_URL (sovereign clouds, tests).
 # Exit      0 applied or nothing to apply; 2 invalid userData; 3 the gateway would restart and
-#           --restart-gateway was not given; 4 refused, second factor pending; 5 the userData
+#           --restart-gateway was not given; 4 refused, second factor outstanding; 5 the userData
 #           or the commit could not be fetched. The decisive lines are printed last, because
 #           az vm run-command keeps only the end of the output.
 set -euo pipefail
@@ -60,6 +64,40 @@ compose_at() {
     --file "${at}/pack/compose/docker-compose.azure.yml" \
     --file "${at}/docker-compose.vm.yml" \
     --profile azure "$@"
+}
+
+# outstanding_prompt: prints yes when the running gateway's events show an open second-factor
+# prompt, no when they show none, unknown when they cannot tell (no running container to exec
+# into, no readable state/boot_id, or no event of the current container start in the two newest
+# generations of events/events.jsonl).
+# The rule is the one of azure/kql/alert-human-needed.kql and docs/log-contract.md: within the
+# current container start (boot_id), a prompt (twofa_initiated, twofa_dialog) that came after
+# the newest login_completed, shutdown_requested and ibc_exited. Why the events and not only the
+# phase: an unanswered prompt times out after about three minutes, the phase reads `login` for
+# a few seconds and then `2fa-pending` again with a new prompt, so a phase read at the wrong
+# second misses an approval in progress. That repetition also keeps an open prompt in the newest
+# generations. Lines that are not JSON objects (a partial last line) are skipped; jq reads the
+# input as a stream, not as one document, so a file at its size cap (10 MiB) costs no more memory.
+outstanding_prompt() {
+  local boot
+  boot="$(compose_at "${root}" exec -T ib-gateway cat /var/log/ibgateway/state/boot_id 2>/dev/null || true)"
+  if [[ ! "${boot}" =~ ^[0-9a-f]{16}$ ]]; then
+    echo unknown
+    return 0
+  fi
+  # Oldest generation first. cat fails when events.jsonl.1 does not exist yet (no rotation so
+  # far); what it printed still counts.
+  {
+    compose_at "${root}" exec -T ib-gateway cat /var/log/ibgateway/events/events.jsonl.1 \
+      /var/log/ibgateway/events/events.jsonl 2>/dev/null || true
+  } | jq --null-input --raw-input --raw-output --arg boot "${boot}" '
+    reduce (inputs | (try fromjson catch null) | objects | select(.boot_id == $boot) | .event) as $event
+      ({seen: false, open: false};
+        .seen = true
+        | if ($event | IN("login_completed", "shutdown_requested", "ibc_exited")) then .open = false
+          elif ($event | IN("twofa_initiated", "twofa_dialog")) then .open = true
+          else . end)
+    | if .open then "yes" elif .seen then "no" else "unknown" end' 2>/dev/null || echo unknown
 }
 
 rm -rf "${staging}"
@@ -208,6 +246,18 @@ if [[ "${gateway_restarts}" == yes ]]; then
     say "NOT applied. The gateway's phase is 2fa-pending: a second-factor approval is in"
     say "progress. Nothing was changed; run this again after the login completed."
     exit 4
+  fi
+  prompt="$(outstanding_prompt)"
+  if [[ "${prompt}" == yes ]]; then
+    rm -rf "${staging}"
+    say "NOT applied. A second-factor prompt is outstanding: the gateway's events show a prompt"
+    say "with no completed login after it (between two prompts the phase is not 2fa-pending)."
+    say "Nothing was changed; run this again after the login completed."
+    exit 4
+  fi
+  if [[ "${prompt}" != no ]]; then
+    say "the gateway's events could not tell whether a second-factor prompt is open; the phase alone"
+    say "decided (it is not 2fa-pending)"
   fi
 fi
 
