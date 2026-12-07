@@ -586,8 +586,15 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   new line as `frame:` unless a dialog of that title is known to stay open (only `Shutdown
   progress` is; every dialog under a generic title in the real logs closed within a second). A test of
   the list sets `UNKNOWN_WINDOW_GRACE_S=0`. A test of the grace period keeps the pipe open
-  past it (`{ printf ...; sleep N; } | classify-ibc-log.sh`): when the input ends every wait
-  ends, and a test that replays a file passes whatever the classifier does with a window.
+  past it: when the input ends every wait ends, and a test that replays a file passes whatever
+  the classifier does with a window. The grace starts when the classifier READS a line, so a
+  piped test's writer awaits the event it asserts (`await_event` on the copy `record_events`
+  keeps, `classify.bats`), never a fixed sleep, unless it asserts absence or "not before". A
+  test that bounds how late a report may come writes the marker, awaits its event (the
+  classifier is now reading), then writes the window and awaits the report with a limit
+  (`await_event EVENT COUNT LIMIT_S`): an unbounded await passed a classifier that reported
+  2 or 3 s late. A classifier that started 6 s late read a fixed-time input and its end
+  together and reported nothing.
 - IBC's window lines carry a title and no id. The start-up frame changes its title while open
   (opened as `Authenticating...`, closed as `Starting application...`), a normal paper login
   opens a `Warning` that IBC accepts, and the configuration dialog's title starts with the

@@ -5,6 +5,80 @@ Next step.
 
 ## Change History
 
+### 2026-12-07 — The piped classifier tests wait for the reported event, not for a fixed time
+
+- **What changed:** in `tests/bats/unit/classify.bats` the writer of each piped test that
+  asserts a report keeps the classifier's input open until the classifier has emitted it:
+  `record_events` tees the classifier's output into a file of that pipeline, and
+  `await_event EVENT [COUNT] [LIMIT_S]` polls it (60 s unless a limit is given; on time-out it
+  says so on stderr, which fails the test on its exact output, and returns, so nothing hangs).
+  Twenty-one tests converted. Twenty start their timeline at an anchor's event, so every
+  bound counts from a classifier that is already reading: the marker's `twofa_timeout` (the
+  expected outputs gain it) or, in the expiry test, IBC's scenario-5 line (`existing_session`,
+  which changes no phase; the marker would move 2fa-pending to login). Each keeps the bound
+  on lateness its old fixed window gave, as the await's limit or as a marker the report must
+  precede. Where the old window let a report 2 or 3 s late pass as often as not, the bound is
+  tighter and leaves about 1 s on either side: the first-due marker comes at 7 s, not 8, and
+  the second report by 11 s, not 13; the UTF-8 test allows 1.5 s past the last due time, not
+  3; the expiry test 1 s, not 1.5; the leading-zero test wants the report by 9 s, not 11,
+  after a second marker at 7 s (7 s < grace <= about 9 s); the stream runs exactly 3 s, not 3
+  to 4. The stream and chatter tests check for the report when their lines stop. The flood
+  test keeps an unbounded await: its full pipe, not the clock, orders its events. Where an
+  extra report is the failure a test looks for (once, 28 not 29, 30 not 31, one of two, the
+  stream), a short hold follows. Fixed sleeps stay where a test asserts absence or "not
+  before". No production code changed. The agent contract's grace-period gotcha states the
+  rule. `await_event` and the stream test remove a decimal point or a comma from
+  `EPOCHREALTIME` (`${EPOCHREALTIME/[.,]/}`, as in `sampler.bats`).
+- **Result:** with the classifier's start delayed by 6 s (a wrapper that sleeps, then execs
+  it, in the soak image, one CPU; code copied into the container), `main`'s file failed 19 of
+  104 tests (classify.bats numbering: 16-19, 21, 22, 25-27, 29-31, 33-35, 39, 41, 58, 102),
+  each as on the host (suite test 44 printed exactly `twofa_timeout login_completed
+  daily_restart`, suite test 39 nothing). The review of #77 counted 20: its wrapper ran the
+  classifier from the bind mount, which adds that start-up to the 6 s, and 28 (10 s of input)
+  failed too. The new file passes 104 of 104 with the start delayed by 6 s, by 3 s and not at
+  all (code on the NTFS mount). Mutants of a scratch copy of the classifier (the review's
+  harness; classify.bats numbering): every window due 2 s late fails 21 22 29 39 58 102
+  (`main`: 29 39 58 102; the first version of this change: 29), 3 s late the same six
+  (`main`: the same; first version: 21 29); 8 of 8 repeats fail each of those tests, and 8 of
+  8 pass them with the real classifier (one CPU; 22 catches a report 2 s late only while its
+  byte-wise line takes under about 1.4 s, nominally 0.6 to 0.8 s, so under heavier load it
+  may not; 29 39 58 102 depend on no writer loop, only on a sleep or a read not running a
+  second late). The six pass 24 of 24 at a
+  quarter CPU, also with every report 0.8 s late. A window re-armed instead of forgotten fails 16 20 21
+  22 26 28 33 34 41, a window reported once only 22 29 33 42 44, no cap on the postponement 20
+  21, a due window reported only at the next line 16-18 22 25 26 28-31 33-35 39 41 58 102
+  (each the tests that failed the first version), titles compared as a pattern both title
+  tests, a grace 5 s too long 29 tests. The whole unit suite passes 788 of 788 in the image
+  (the command of `tests/bats/run-in-image.sh`, one CPU, no network, 11 min). Under
+  `de_DE.UTF-8` (Git Bash on the host; the image has only the C locales) an await for an event
+  that never came, limit 1.5 s, died with `value too great for base` in 3 of 3 runs with the
+  dot-only helper and timed out at its limit in 3 of 3 with the fixed one.
+- **What did not work / what was learned:** root cause, proven: the grace period starts when
+  the classifier READS a window's line, while each writer's timeline ran on the wall clock
+  from the pipeline's start. A classifier whose start-up (sourcing the libraries, reading the
+  table and the list) took longer than the writer's open window minus the grace read the
+  lines and the end of input together and left its read loop before any report (by design it
+  reports nothing at end of input); a late start also collapsed a timeline's steps into one
+  read, which reordered events (suite test 44 printed `twofa_timeout login_completed
+  daily_restart` without `unknown_window`). It showed on the Windows host, where the code is
+  bind-mounted from NTFS through Docker Desktop's file share, and never on CI's Linux runner.
+  The 2026-12-06 attempts to reproduce it with a CPU limit or readers of the mount as load
+  passed, because neither delayed the start by seconds; a wrapper that sleeps before it execs
+  the classifier makes the start late on purpose and reproduces the flake every time. The
+  first version of this change (`e7c006c`) awaited every report with no limit, which removed
+  the bound the fixed windows had put on how LATE a report may come: a classifier that
+  reported every window 2 s late failed only one test, 3 s late two (review of #77). Its
+  evidence overstated too: the mutants it ran (a grace 5 s too long among them) did not test
+  a report 2 or 3 s late. A bound means something only from a classifier that is reading,
+  hence the anchor before every bounded await. A wait for an event cannot prove that
+  something is NOT reported: the tests that keep a fixed sleep without an anchor pass falsely
+  (never fail) when the start is late, listed in `tasks/todo.md`. `${EPOCHREALTIME/./}`
+  assumed a decimal point, but bash writes the locale's: under a comma locale the arithmetic
+  read `seconds,micros` with the comma operator, compared the fractions only and died on a
+  fraction such as `057876` read as octal (review of #77).
+- **Next step:** the absence tests could start at an anchor's event too (todo); Linux CI on
+  the pull request.
+
 ### 2026-12-07 — A file that cannot be opened behind `2>/dev/null` no longer prints bash's error (ten sites)
 
 - **What changed:** the ten redirects the H4 entry left in the todo (seven writes, three reads)

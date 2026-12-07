@@ -162,10 +162,66 @@ classify() {
 # it is gone 0.3 s later. Reporting a window the moment it opens called that a window nobody
 # handles. What needs a person is a window that is still there after a while.
 #
-# The tests below feed the classifier through a pipe that stays open (`sleep` in the writer):
-# when the input ends, every wait ends with it, and a test that only replays a file would
-# pass whatever the classifier does with a waiting window. The second-factor timeout line is
-# used as a marker: it is an event of its own and has nothing to do with windows.
+# The tests below feed the classifier through a pipe that stays open: when the input ends,
+# every wait ends with it, and a test that only replays a file would pass whatever the
+# classifier does with a waiting window. The writer keeps the pipe open until the classifier
+# has reported what the test expects (await_event), never for a fixed time: the grace period
+# starts when the classifier READS a window's line, and a classifier that started late (a
+# loaded host, code on a slow file share) read the lines and the end of a fixed-time input
+# together and reported nothing, or read two steps of the timeline at once and reordered the
+# events (the flake of 2026-12-06). A fixed sleep stays only where a test asserts that
+# something is NOT reported, or not before a time: no wait for an event can prove that.
+# A test that bounds how LATE a report may come starts its timeline at the marker's event: it
+# writes the marker, awaits its event (the classifier is now reading), writes the window and
+# awaits the report with a limit (await_event's third argument), the bound the old fixed
+# window gave, now counted from a running classifier. A report later than the limit fails the
+# test (review of #77: an unbounded wait let a classifier that reported 2 or 3 s late pass).
+# Every such test's output therefore begins with the marker's event. The second-factor
+# timeout line is used as a marker: it is an event of its own and has nothing to do with
+# windows.
+
+# record_events: in a piped test, between the classifier and jq: passes the events on and keeps
+# a copy for seen_event. The copy is named after the `bash -c` that runs the pipeline (every
+# part of a pipeline expands $$ to that shell's PID), so each pipeline has its own copy and a
+# second pipeline in one test never sees the first one's events.
+record_events() {
+  tee "${LOG_DIR}/seen-events.$$"
+}
+
+# seen_event EVENT [COUNT]: true when the classifier of this pipeline has emitted EVENT at
+# least COUNT times (default 1) so far.
+seen_event() {
+  local have
+  have="$(grep -c -F "\"event\":\"$1\"" "${LOG_DIR}/seen-events.$$" 2>/dev/null)" || have=0
+  [ "${have}" -ge "${2:-1}" ]
+}
+
+# await_event EVENT [COUNT] [LIMIT_S]: in the writer of a piped test, wait until seen_event
+# EVENT COUNT holds, for at most LIMIT_S seconds from the call (default 60; a decimal fraction
+# such as 2.5 is allowed), polled every 0.1 s. On time-out it says so on stderr, which `run`
+# adds to the output, so the test fails on its exact output; it returns 1 and the writer goes
+# on, so the test never hangs. The limit bounds lateness only when the classifier was reading
+# before the window's line was written: a bounded await comes after the marker's event.
+# Microseconds from EPOCHREALTIME, because SECONDS counts whole seconds (a limit of 2 could
+# have ended anywhere between 1 and 2 s). bash writes EPOCHREALTIME with the locale's decimal
+# point (a comma under de_DE.UTF-8, review of #77), so either is removed, as in sampler.bats.
+await_event() {
+  local limit="${3:-60}" whole frac="" limit_us start_us
+  whole="${limit%%.*}"
+  if [[ "${limit}" == *.* ]]; then frac="${limit#*.}"; fi
+  frac="${frac}000000"
+  limit_us=$((10#${whole:-0} * 1000000 + 10#${frac:0:6}))
+  start_us="${EPOCHREALTIME/[.,]/}"
+  until seen_event "$1" "${2:-1}"; do
+    if [ "$((${EPOCHREALTIME/[.,]/} - start_us))" -ge "${limit_us}" ]; then
+      echo "await_event: $1 not seen ${2:-1} time(s) within ${limit} s" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+}
+# The writers run in `bash -c`, which takes exported functions from its environment.
+export -f record_events seen_event await_event
 
 MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication timeout in 5 second'
 
@@ -184,83 +240,103 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
 
 @test "a window still open after the grace period is reported once, while IBC keeps running" {
   export UNKNOWN_WINDOW_GRACE_S=1
-  # The marker shows that the window was NOT reported when it opened, and the login line shows
-  # that it WAS reported before IBC said anything further.
-  run bash -c "{ printf '%s\n' \
+  # The timeline starts at the first marker's event (the leading twofa_timeout). The second
+  # marker shows that the window was NOT reported when it opened. The report must come within
+  # 6 s of the window (the old bound: the login line came 6 s later); the login line comes once
+  # the report is in and the window stayed open three grace periods more: it shows that the
+  # window WAS reported while IBC kept running, and only once.
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
     '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened' \
     '2026-11-11 23:23:04:158 IBC: detected dialog entitled: Something New; event=Activated' \
     '2026-11-11 23:23:04:160 IBC: detected dialog entitled: Something New; event=Focused' \
-    '${MARKER}'; sleep 6; \
+    '${MARKER}'; await_event unknown_window 1 6; sleep 3; \
     printf '%s\n' '2026-11-11 23:23:09:000 IBC: Login has completed'; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == $'twofa_timeout\nunknown_window\nlogin_completed' ]
+  [ "$output" == $'twofa_timeout\ntwofa_timeout\nunknown_window\nlogin_completed' ]
 }
 
 @test "a window is not reported before the grace period is over, not even a second before" {
   export UNKNOWN_WINDOW_GRACE_S=3
-  # The marker arrives 2.5 s after the window opened. The classifier reads the window's line
-  # no sooner than it was written, so the window is due no sooner than 3 s after the writer
-  # wrote it: a report a second early (at 2 s) would come before the marker.
-  run bash -c "{ printf '%s\n' \
+  # The timeline starts at the first marker's event (the leading twofa_timeout). The second
+  # marker arrives 2.5 s after the window opened. The classifier reads the window's line no
+  # sooner than it was written, so the window is due no sooner than 3 s after the writer wrote
+  # it: a report a second early (at 2 s) would come before the marker. The report must then
+  # come within 4 s of the marker (the old bound), 6.5 s after the window.
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
     '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened'; sleep 2.5; \
-    printf '%s\n' '${MARKER}'; sleep 4; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    printf '%s\n' '${MARKER}'; await_event unknown_window 1 4; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == $'twofa_timeout\nunknown_window' ]
+  [ "$output" == $'twofa_timeout\ntwofa_timeout\nunknown_window' ]
 }
 
 @test "by default a window is reported after 10 seconds: not after 7, and by 14" {
   unset UNKNOWN_WINDOW_GRACE_S
-  run bash -c "{ printf '%s\n' \
+  # Both bounds count from the classifier's reading of the window's line: the writer starts the
+  # timeline once the first marker's event is out, so the window goes to a classifier that is
+  # already reading (a start 6 s late moved the report behind the login line).
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
     '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened'; sleep 7; \
     printf '%s\n' '${MARKER}'; sleep 7; \
     printf '%s\n' '2026-11-11 23:23:18:000 IBC: Login has completed'; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == $'twofa_timeout\nunknown_window\nlogin_completed' ]
+  [ "$output" == $'twofa_timeout\ntwofa_timeout\nunknown_window\nlogin_completed' ]
 }
 
 @test "a waiting window is reported while IBC keeps writing other lines" {
   export UNKNOWN_WINDOW_GRACE_S=1
-  # A line every 0.3 s for 6 s: the read never runs into its time limit, so the report has to
-  # be made between two lines.
-  run bash -c "{ printf '%s\n' \
+  # The timeline starts at the marker's event (the leading twofa_timeout). Then a line every
+  # 0.3 s until the window is reported, at most 20 lines (about 6 s, the old bound): the read
+  # never runs into its time limit, so the report has to be made between two lines. A window
+  # still not reported when the lines stop fails the test on the message.
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
     '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened'; \
-    for n in \$(seq 1 20); do printf '%s\n' \"2026-11-11 23:23:05:000 IBC: chatter \${n}\"; sleep 0.3; done; \
+    for n in \$(seq 1 20); do printf '%s\n' \"2026-11-11 23:23:05:000 IBC: chatter \${n}\"; sleep 0.3; \
+      seen_event unknown_window && break; done; \
+    seen_event unknown_window || echo 'unknown_window not seen while lines kept coming' >&2; \
     printf '%s\n' '2026-11-11 23:23:11:000 IBC: Login has completed'; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == $'unknown_window\nlogin_completed' ]
+  [ "$output" == $'twofa_timeout\nunknown_window\nlogin_completed' ]
 }
 
 @test "a flood of lines postpones the report of a due window only so far" {
   export UNKNOWN_WINDOW_GRACE_S=1
   # Lines that are already waiting are read before a due window is reported (one of them may
   # close it), but not without limit. 200,000 lines keep the classifier busy for many seconds
-  # with input always waiting: the window must be reported long before the last of them.
+  # with input always waiting: the window must be reported long before the last of them. The
+  # full pipe holds the writer back until the classifier reads, so a late start changes nothing;
+  # a report after the login line would still be waited for, and fail the order.
   run bash -c "{ printf '%s\n' \
     '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened'; \
     yes '2026-11-11 23:23:05:000 IBC: chatter' | head -n 200000; \
-    printf '%s\n' '2026-11-11 23:23:11:000 IBC: Login has completed'; sleep 3; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    printf '%s\n' '2026-11-11 23:23:11:000 IBC: Login has completed'; await_event unknown_window; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
   [ "$output" == $'unknown_window\nlogin_completed' ]
 }
 
 @test "a stream of lines always waiting postpones a due window by about a second, not more" {
   export UNKNOWN_WINDOW_GRACE_S=1
-  # 3 s of lines that are always waiting (the writer is faster than the classifier), then a
-  # marker. The window is due at 1 s and must be reported by about 2 s, long before the marker,
-  # however many lines are still in the pipe.
-  run bash -c "{ printf '%s\n' \
+  # The timeline starts at the first marker's event (the leading twofa_timeout): a classifier
+  # that started late caught up with a stream that had waited in a full pipe, and read the
+  # second marker before the window was due. Then exactly 3 s of lines that are always waiting
+  # (the writer is faster than the classifier). The window is due at 1 s and must be reported
+  # by about 2 s, while the lines still come: the writer checks for the report when it stops
+  # (a check that does not depend on how fast the classifier reads what is left in the pipe),
+  # and the report must also come before the second marker, however many lines precede it.
+  # The input stays open 2 s after the marker, in which a second report would show.
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
     '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened'; \
-    end=\$((SECONDS + 4)); while [ \"\${SECONDS}\" -lt \"\${end}\" ]; do \
+    end=\$((\${EPOCHREALTIME/[.,]/} + 3000000)); while [ \"\${EPOCHREALTIME/[.,]/}\" -lt \"\${end}\" ]; do \
       printf '2026-11-11 23:23:05:000 IBC: chatter\n%.0s' 1 2 3 4 5 6 7 8 9 10; done; \
+    seen_event unknown_window || echo 'unknown_window not seen while lines kept coming' >&2; \
     printf '%s\n' '${MARKER}'; sleep 2; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == $'unknown_window\ntwofa_timeout' ]
+  [ "$output" == $'twofa_timeout\nunknown_window\ntwofa_timeout' ]
 }
 
 @test "a line whose UTF-8 characters arrive across many time limits keeps every byte" {
@@ -269,16 +345,22 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
   # title of the line that closes a window titled in multibyte characters arrives one byte at
   # a time (from 2.9 s, about 0.8 s): time limits end inside its characters. That window is
   # due at 5.8 s; if one byte were lost it would not close, and 29 windows would be reported.
+  # The timeline starts at the marker's event (its count line, 1 twofa_timeout). The 28th
+  # report must come within 3.5 s of the closing line's end (about 3.7 s), so by about 7.2 s:
+  # 1.5 s after the last stray is due. (The old bound, the end of input 5 s after that line,
+  # was 3 s past the last due time, which a report 3 s late reached as often as not.) The input
+  # then stays open 3 s more, in which a 29th report would show.
   export UNKNOWN_WINDOW_GRACE_S=3 LC_ALL=C.UTF-8
   title=$'Pr\xc3\xbcfung \xe2\x82\xac\xf0\x9f\x98\x80\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80\xc3\xa9\xe2\x82\xac'
-  run bash -c "{ \
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; \
     for n in \$(seq 1 28); do printf '%s\n' \"2026-11-11 23:23:04:155 IBC: detected dialog entitled: Stray \${n}; event=Opened\"; sleep 0.1; done; \
     printf '%s\n' \"2026-11-11 23:23:07:000 IBC: detected dialog entitled: \${1}; event=Opened\"; sleep 0.1; \
     printf '%s' '2026-11-11 23:23:07:500 IBC: detected dialog entitled: '; \
     LC_ALL=C; title=\"\${1}\"; for ((i = 0; i < \${#title}; i++)); do printf '%s' \"\${title:i:1}\"; sleep 0.02; done; \
-    printf '%s\n' '; event=Closed'; sleep 5; } | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event | sort | uniq -c | tr -s ' '" _ "${title}"
+    printf '%s\n' '; event=Closed'; await_event unknown_window 28 3.5; sleep 3; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event | sort | uniq -c | tr -s ' '" _ "${title}"
   [ "$status" -eq 0 ]
-  [ "$output" == " 28 unknown_window" ]
+  [ "$output" == $' 1 twofa_timeout\n 28 unknown_window' ]
 }
 
 @test "the end of IBC's output ends the wait: a window that went down with IBC is not reported" {
@@ -305,26 +387,33 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
 
 @test "a window reported before a restart does not make the next answered one look unknown" {
   export UNKNOWN_WINDOW_GRACE_S=1
-  run bash -c "{ printf '%s\n' \
-    '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Warning; event=Opened'; sleep 5; \
+  # The timeline starts at the marker's event (the leading twofa_timeout). The first Warning
+  # must be reported within 5 s (the old bound); the new IBC comes once it is, and the answered
+  # Warning after it may not be.
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
+    '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Warning; event=Opened'; await_event unknown_window 1 5; \
     printf '%s\n' \
     '2026-11-11 23:23:09:000 IBC: version: 3.24.2' \
     '2026-11-11 23:23:12:000 IBC: detected dialog entitled: Warning; event=Opened' \
     '2026-11-11 23:23:12:300 IBC: detected dialog entitled: Warning; event=Closed'; sleep 5; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == $'unknown_window\nibc_version' ]
+  [ "$output" == $'twofa_timeout\nunknown_window\nibc_version' ]
 }
 
 @test "of two windows with one title, the one that stays open is still reported" {
   export UNKNOWN_WINDOW_GRACE_S=1
-  run bash -c "{ printf '%s\n' \
+  # The timeline starts at the marker's event (the leading twofa_timeout). Input open until the
+  # report, which must come within 5 s (the old bound), and 2 s more: had the closing taken
+  # neither, a second would show.
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
     '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Warning; event=Opened' \
     '2026-11-11 23:23:04:255 IBC: detected dialog entitled: Warning; event=Opened' \
-    '2026-11-11 23:23:04:355 IBC: detected dialog entitled: Warning; event=Closed'; sleep 5; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    '2026-11-11 23:23:04:355 IBC: detected dialog entitled: Warning; event=Closed'; \
+    await_event unknown_window 1 5; sleep 2; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == "unknown_window" ]
+  [ "$output" == $'twofa_timeout\nunknown_window' ]
 }
 
 @test "a window that stays open keeps its due time when others with its title open and close" {
@@ -332,60 +421,72 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
   # The first Warning is never answered. One with the same title opens and closes every
   # second: each closing takes the NEWEST waiting window off the list, so the first is
   # reported 5 s after it opened, before the marker at 9 s, and not 5 s after the last answered one.
-  run bash -c "{ printf '%s\n' \
+  # The timeline starts once the first marker's event is out, with a classifier that is reading.
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
     '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Warning; event=Opened'; \
     for n in \$(seq 1 9); do sleep 1; printf '%s\n' \
       '2026-11-11 23:23:05:000 IBC: detected dialog entitled: Warning; event=Opened' \
       '2026-11-11 23:23:05:300 IBC: detected dialog entitled: Warning; event=Closed'; done; \
-    printf '%s\n' '${MARKER}'; sleep 3; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    printf '%s\n' '${MARKER}'; await_event unknown_window; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == $'unknown_window\ntwofa_timeout' ]
+  [ "$output" == $'twofa_timeout\nunknown_window\ntwofa_timeout' ]
 }
 
 @test "after a window was reported, an answered window with its title is not reported" {
   export UNKNOWN_WINDOW_GRACE_S=1
-  run bash -c "{ printf '%s\n' \
-    '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Warning; event=Opened'; sleep 5; \
+  # The timeline starts at the marker's event (the leading twofa_timeout); the first Warning
+  # must be reported within 5 s (the old bound), and the answered one after it may not be.
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
+    '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Warning; event=Opened'; await_event unknown_window 1 5; \
     printf '%s\n' \
     '2026-11-11 23:23:08:155 IBC: detected dialog entitled: Warning; event=Opened' \
     '2026-11-11 23:23:08:255 IBC: detected dialog entitled: Warning; event=Closed'; sleep 5; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == "unknown_window" ]
+  [ "$output" == $'twofa_timeout\nunknown_window' ]
 }
 
 @test "of two waiting windows the one that is due first is reported first, on time" {
   export UNKNOWN_WINDOW_GRACE_S=6
-  # Opened at 0 s and at 4 s, so due at 6 s and at 10 s; the marker comes at 8 s.
-  run bash -c "{ printf '%s\n' \
+  # Opened at 0 s and at 4 s, so due at 6 s and at 10 s. The timeline starts once the first
+  # marker's event is out, with a classifier that is already reading. The second marker comes
+  # at 7 s: First must be reported before it, 1 s after its due time (the old marker at 8 s
+  # left 2 s, which a report 2 s late reached as often as not), and Second within 4 s of it,
+  # by 11 s.
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
     '2026-11-11 23:23:04:155 IBC: detected dialog entitled: First; event=Opened'; sleep 4; \
-    printf '%s\n' '2026-11-11 23:23:08:155 IBC: detected dialog entitled: Second; event=Opened'; sleep 4; \
-    printf '%s\n' '${MARKER}'; sleep 5; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    printf '%s\n' '2026-11-11 23:23:08:155 IBC: detected dialog entitled: Second; event=Opened'; sleep 3; \
+    printf '%s\n' '${MARKER}'; await_event unknown_window 2 4; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == $'unknown_window\ntwofa_timeout\nunknown_window' ]
+  [ "$output" == $'twofa_timeout\nunknown_window\ntwofa_timeout\nunknown_window' ]
 }
 
 @test "a window that only lost the focus is still open" {
   export UNKNOWN_WINDOW_GRACE_S=1
-  run bash -c "{ printf '%s\n' \
+  # The timeline starts at the marker's event (the leading twofa_timeout); the report must
+  # come within 5 s (the old bound).
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
     '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened' \
     '2026-11-11 23:23:04:255 IBC: detected dialog entitled: Something New; event=Lost focus' \
-    '2026-11-11 23:23:04:256 IBC: detected dialog entitled: Something New; event=Deactivated'; sleep 5; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    '2026-11-11 23:23:04:256 IBC: detected dialog entitled: Something New; event=Deactivated'; \
+    await_event unknown_window 1 5; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == "unknown_window" ]
+  [ "$output" == $'twofa_timeout\nunknown_window' ]
 }
 
 @test "a title is compared as text: a closing window titled * closes no other" {
   export UNKNOWN_WINDOW_GRACE_S=1
-  run bash -c "{ printf '%s\n' \
+  # The timeline starts at the marker's event (the leading twofa_timeout); the report must
+  # come within 5 s (the old bound).
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
     '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened' \
-    '2026-11-11 23:23:04:255 IBC: detected dialog entitled: *; event=Closed'; sleep 5; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    '2026-11-11 23:23:04:255 IBC: detected dialog entitled: *; event=Closed'; await_event unknown_window 1 5; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == "unknown_window" ]
+  [ "$output" == $'twofa_timeout\nunknown_window' ]
 }
 
 @test "a title full of pattern characters closes the window of exactly that title" {
@@ -402,40 +503,49 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
   export UNKNOWN_WINDOW_GRACE_S=1
   # 40 windows open; windows 1, 2 and 40 close again. 1 and 2 were followed (two reports
   # less); 40 never was (its closing changes nothing): 30 reports. Had the oldest been dropped
-  # to make room, 1 and 2 would no longer be followed and 40 would: 31.
-  run bash -c "{ for n in \$(seq 1 40); do \
+  # to make room, 1 and 2 would no longer be followed and 40 would: 31. The timeline starts at
+  # the marker's event (its count line, 1 twofa_timeout). The input stays open until the 30th
+  # report, which must come within 5 s (the old bound), and 2 s more, in which a 31st would show.
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; for n in \$(seq 1 40); do \
     printf '%s\n' \"2026-11-11 23:23:04:155 IBC: detected dialog entitled: Stray window \${n}; event=Opened\"; done; \
     printf '%s\n' \
     '2026-11-11 23:23:04:255 IBC: detected dialog entitled: Stray window 1; event=Closed' \
     '2026-11-11 23:23:04:255 IBC: detected dialog entitled: Stray window 2; event=Closed' \
     '2026-11-11 23:23:04:256 IBC: detected dialog entitled: Stray window 40; event=Closed'; \
-    sleep 5; } | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event | sort | uniq -c | tr -s ' '"
+    await_event unknown_window 30 5; sleep 2; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event | sort | uniq -c | tr -s ' '"
   [ "$status" -eq 0 ]
-  [ "$output" == " 30 unknown_window" ]
+  [ "$output" == $' 1 twofa_timeout\n 30 unknown_window' ]
 }
 
 @test "a window is reported once however long it stays open" {
   export UNKNOWN_WINDOW_GRACE_S=1
-  run bash -c "{ printf '%s\n' \
-    '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened'; sleep 6; \
+  # The timeline starts at the marker's event (the leading twofa_timeout); the report must come
+  # within 6 s (the old bound). After it the window stays open five grace periods more, then
+  # closes.
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
+    '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened'; \
+    await_event unknown_window 1 6; sleep 5; \
     printf '%s\n' '2026-11-11 23:23:10:000 IBC: detected dialog entitled: Something New; event=Closed'; sleep 3; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == "unknown_window" ]
+  [ "$output" == $'twofa_timeout\nunknown_window' ]
 }
 
 @test "a line that arrives in two pieces while a window is waiting is still one line, and the next is too" {
   export UNKNOWN_WINDOW_GRACE_S=1
-  # The wait for the window ends between the two halves of the login line: the halves must be
-  # joined again, or 'Login has completed' would be lost (and with it the phase logged-in).
+  # The wait for the window ends between the two halves of the login line (the writer sends the
+  # second half only once the window is reported): the halves must be joined again, or 'Login
+  # has completed' would be lost (and with it the phase logged-in).
   # The line after it must not get the old half in front: the restart line is matched from
-  # its first character.
-  run bash -c "{ printf '%s\n' \
-    '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened' \
-    '${MARKER}'; \
-    printf '%s' '2026-11-11 23:23:05:000 IBC: Login has'; sleep 5; printf '%s\n' ' completed' \
+  # its first character. The marker, which used to follow the window's line, now comes first
+  # and starts the timeline (the output is unchanged); the report must come within 5 s (the
+  # old bound).
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
+    '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened'; \
+    printf '%s' '2026-11-11 23:23:05:000 IBC: Login has'; await_event unknown_window 1 5; printf '%s\n' ' completed' \
     'autorestart file found at /home/ibgateway/Jts/settings/abcdefgh/autorestart: authentication will not be required'; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
   [ "$output" == $'twofa_timeout\nunknown_window\nlogin_completed\ndaily_restart' ]
   [ "$(cat "${LOG_DIR}/state/phase")" == "restarting" ]
@@ -493,12 +603,15 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
 @test "UNKNOWN_WINDOW_GRACE_S with a leading zero is a decimal number of seconds" {
   export UNKNOWN_WINDOW_GRACE_S=08
   # bash reads 08 as a broken octal number; the classifier must not print an error or stop.
-  run bash -c "{ printf '%s\n' \
-    '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened'; sleep 3; \
-    printf '%s\n' '${MARKER}'; sleep 8; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' 2>&1 | jq -r .event"
+  # The timeline starts at the first marker's event; the second marker comes 7 s after the
+  # window and the report within 2 s of it (both markers come before the report): 7 s < grace
+  # <= about 9 s, which 8 s meets and a fallback to 0 s or to the default 10 s would not.
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
+    '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened'; sleep 7; \
+    printf '%s\n' '${MARKER}'; await_event unknown_window 1 2; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' 2>&1 | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == $'twofa_timeout\nunknown_window' ]
+  [ "$output" == $'twofa_timeout\ntwofa_timeout\nunknown_window' ]
 }
 
 @test "REAL completed paper logins (10.50.1g): version, login dialog, login completed, no unknown window" {
@@ -522,12 +635,16 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
   # (The warning of the first start is not reported here only because the replay reaches the
   # second IBC's version line within the grace period; in the real timeline it was due minutes
   # earlier and its Closed line, removed here, is what ended it.)
+  # The timeline starts at the marker's event (the leading twofa_timeout). The input stays open
+  # until the report, which must come within 5 s of the log (the old bound), and 2 s more, in
+  # which a second one would show.
   REAL="${BATS_TEST_DIRNAME}/../../fixtures/ibc-real-paper-login.log"
   export UNKNOWN_WINDOW_GRACE_S=1
-  run bash -c "{ grep -v 'entitled: Warning; event=Closed' '${REAL}'; sleep 5; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; \
+    grep -v 'entitled: Warning; event=Closed' '${REAL}'; await_event unknown_window 1 5; sleep 2; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
   [ "$status" -eq 0 ]
-  [ "$output" == $'ibc_version\nlogin_dialog\nlogin_completed\nibc_version\nlogin_dialog\nlogin_completed\nunknown_window' ]
+  [ "$output" == $'twofa_timeout\nibc_version\nlogin_dialog\nlogin_completed\nibc_version\nlogin_dialog\nlogin_completed\nunknown_window' ]
 }
 
 @test "REAL completed paper logins: the dialogs IBC answers at once rely on the grace period" {
@@ -760,9 +877,12 @@ SENTINEL='2026-12-05 10:00:09:000 IBC: version: 3.24.2'
   run bash -c "{ cat '${LOG_DIR}/answered.log'; sleep 2; printf '%s\n' '${SENTINEL}'; } \
     | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
   [ "$output" == $'relogin_required\nibc_version' ]
-  run bash -c "{ cat '${LOG_DIR}/unanswered.log'; sleep 2; printf '%s\n' '${SENTINEL}'; } \
-    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
-  [ "$output" == $'relogin_required\nunknown_window\nibc_version' ]
+  # The timeline starts at the marker's event (the leading twofa_timeout); the report must come
+  # within 2 s of the dialog (the old bound: the sentinel came 2 s later).
+  run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; \
+    cat '${LOG_DIR}/unanswered.log'; await_event unknown_window 1 2; printf '%s\n' '${SENTINEL}'; } \
+    | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
+  [ "$output" == $'twofa_timeout\nrelogin_required\nunknown_window\nibc_version' ]
 }
 
 @test "a second-factor window in another case is still IBC's initiated line, and reported while open" {
@@ -1349,13 +1469,19 @@ WRAP
   # Only a requested trip ends the dialog. In 2fa-pending (or a stop, or the prompt cap's hold)
   # the dialog stays open, and nothing but unknown_window would point a person at it (review
   # nit: forget_windows ran before the phase checks).
+  # The timeline starts at an anchor's event, as with the marker elsewhere, but the marker
+  # would move 2fa-pending to login: the anchor is IBC's scenario-5 line, an event (the leading
+  # existing_session) that changes no phase. The report must come within 2 s of the dialog
+  # (the old bound gave 2.5 s, which left a report 2 s late only half a second).
   export UNKNOWN_WINDOW_GRACE_S=1
-  local phase
+  local phase anchor='2026-12-06 07:17:00:000 IBC: Continue this session and let the other session exit (scenario 5)'
   for phase in 2fa-pending stopping; do
     set_phase "${phase}"
-    run bash -c "{ sed -n '7p' '${EXPIRY_FIXTURE}'; printf '%s\n' '${EXPIRY_LINE}'; sleep 2.5; } \
-      | '${BROKERSRE_LIB}/classify-ibc-log.sh' | jq -r .event"
-    [ "$output" == $'session_expired\nunknown_window' ] || { echo "${phase}: ${output}"; false; }
+    run bash -c "{ printf '%s\n' '${anchor}'; await_event existing_session; \
+      sed -n '7p' '${EXPIRY_FIXTURE}'; printf '%s\n' '${EXPIRY_LINE}'; await_event unknown_window 1 2; } \
+      | '${BROKERSRE_LIB}/classify-ibc-log.sh' | record_events | jq -r .event"
+    [ "$output" == $'existing_session\nsession_expired\nunknown_window' ] || { echo "${phase}: ${output}"; false; }
+    [ "$(cat "${LOG_DIR}/state/phase")" == "${phase}" ] || { echo "the anchor moved ${phase}"; false; }
   done
   # From logged-in the trip is asked for and the dialog is no longer waited for.
   set_phase logged-in
