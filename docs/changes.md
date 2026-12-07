@@ -42,7 +42,8 @@ Next step.
   (`main`: the same; first version: 21 29); 8 of 8 repeats fail each of those tests, and 8 of
   8 pass them with the real classifier (one CPU; 22 catches a report 2 s late only while its
   byte-wise line takes under about 1.4 s, nominally 0.6 to 0.8 s, so under heavier load it
-  may not; 29 39 58 102 do not depend on the writer's speed). The six pass 24 of 24 at a
+  may not; 29 39 58 102 depend on no writer loop, only on a sleep or a read not running a
+  second late). The six pass 24 of 24 at a
   quarter CPU, also with every report 0.8 s late. A window re-armed instead of forgotten fails 16 20 21
   22 26 28 33 34 41, a window reported once only 22 29 33 42 44, no cap on the postponement 20
   21, a due window reported only at the next line 16-18 22 25 26 28-31 33-35 39 41 58 102
