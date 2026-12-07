@@ -40,7 +40,10 @@ Next step.
   harness; classify.bats numbering): every window due 2 s late fails 21 22 29 39 58 102
   (`main`: 29 39 58 102; the first version of this change: 29), 3 s late the same six
   (`main`: the same; first version: 21 29); 8 of 8 repeats fail each of those tests, and 8 of
-  8 pass them with the real classifier. A window re-armed instead of forgotten fails 16 20 21
+  8 pass them with the real classifier (one CPU; 22 catches a report 2 s late only while its
+  byte-wise line takes under about 1.4 s, nominally 0.6 to 0.8 s, so under heavier load it
+  may not; 29 39 58 102 do not depend on the writer's speed). The six pass 24 of 24 at a
+  quarter CPU, also with every report 0.8 s late. A window re-armed instead of forgotten fails 16 20 21
   22 26 28 33 34 41, a window reported once only 22 29 33 42 44, no cap on the postponement 20
   21, a due window reported only at the next line 16-18 22 25 26 28-31 33-35 39 41 58 102
   (each the tests that failed the first version), titles compared as a pattern both title
