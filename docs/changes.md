@@ -27,7 +27,8 @@ Next step.
   extra report is the failure a test looks for (once, 28 not 29, 30 not 31, one of two, the
   stream), a short hold follows. Fixed sleeps stay where a test asserts absence or "not
   before". No production code changed. The agent contract's grace-period gotcha states the
-  rule.
+  rule. `await_event` and the stream test remove a decimal point or a comma from
+  `EPOCHREALTIME` (`${EPOCHREALTIME/[.,]/}`, as in `sampler.bats`).
 - **Result:** with the classifier's start delayed by 6 s (a wrapper that sleeps, then execs
   it, in the soak image, one CPU; code copied into the container), `main`'s file failed 19 of
   104 tests (classify.bats numbering: 16-19, 21, 22, 25-27, 29-31, 33-35, 39, 41, 58, 102),
@@ -44,7 +45,10 @@ Next step.
   21, a due window reported only at the next line 16-18 22 25 26 28-31 33-35 39 41 58 102
   (each the tests that failed the first version), titles compared as a pattern both title
   tests, a grace 5 s too long 29 tests. The whole unit suite passes 788 of 788 in the image
-  (the command of `tests/bats/run-in-image.sh`, one CPU, no network, 11 min).
+  (the command of `tests/bats/run-in-image.sh`, one CPU, no network, 11 min). Under
+  `de_DE.UTF-8` (Git Bash on the host; the image has only the C locales) an await for an event
+  that never came, limit 1.5 s, died with `value too great for base` in 3 of 3 runs with the
+  dot-only helper and timed out at its limit in 3 of 3 with the fixed one.
 - **What did not work / what was learned:** root cause, proven: the grace period starts when
   the classifier READS a window's line, while each writer's timeline ran on the wall clock
   from the pipeline's start. A classifier whose start-up (sourcing the libraries, reading the
@@ -64,7 +68,10 @@ Next step.
   a report 2 or 3 s late. A bound means something only from a classifier that is reading,
   hence the anchor before every bounded await. A wait for an event cannot prove that
   something is NOT reported: the tests that keep a fixed sleep without an anchor pass falsely
-  (never fail) when the start is late, listed in `tasks/todo.md`.
+  (never fail) when the start is late, listed in `tasks/todo.md`. `${EPOCHREALTIME/./}`
+  assumed a decimal point, but bash writes the locale's: under a comma locale the arithmetic
+  read `seconds,micros` with the comma operator, compared the fractions only and died on a
+  fraction such as `057876` read as octal (review of #77).
 - **Next step:** the absence tests could start at an anchor's event too (todo); Linux CI on
   the pull request.
 

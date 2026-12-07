@@ -203,16 +203,17 @@ seen_event() {
 # on, so the test never hangs. The limit bounds lateness only when the classifier was reading
 # before the window's line was written: a bounded await comes after the marker's event.
 # Microseconds from EPOCHREALTIME, because SECONDS counts whole seconds (a limit of 2 could
-# have ended anywhere between 1 and 2 s).
+# have ended anywhere between 1 and 2 s). bash writes EPOCHREALTIME with the locale's decimal
+# point (a comma under de_DE.UTF-8, review of #77), so either is removed, as in sampler.bats.
 await_event() {
   local limit="${3:-60}" whole frac="" limit_us start_us
   whole="${limit%%.*}"
   if [[ "${limit}" == *.* ]]; then frac="${limit#*.}"; fi
   frac="${frac}000000"
   limit_us=$((10#${whole:-0} * 1000000 + 10#${frac:0:6}))
-  start_us="${EPOCHREALTIME/./}"
+  start_us="${EPOCHREALTIME/[.,]/}"
   until seen_event "$1" "${2:-1}"; do
-    if [ "$((${EPOCHREALTIME/./} - start_us))" -ge "${limit_us}" ]; then
+    if [ "$((${EPOCHREALTIME/[.,]/} - start_us))" -ge "${limit_us}" ]; then
       echo "await_event: $1 not seen ${2:-1} time(s) within ${limit} s" >&2
       return 1
     fi
@@ -329,7 +330,7 @@ MARKER='2026-11-11 23:23:04:200 IBC: Re-login after second factor authentication
   # The input stays open 2 s after the marker, in which a second report would show.
   run bash -c "{ printf '%s\n' '${MARKER}'; await_event twofa_timeout; printf '%s\n' \
     '2026-11-11 23:23:04:155 IBC: detected dialog entitled: Something New; event=Opened'; \
-    end=\$((\${EPOCHREALTIME/./} + 3000000)); while [ \"\${EPOCHREALTIME/./}\" -lt \"\${end}\" ]; do \
+    end=\$((\${EPOCHREALTIME/[.,]/} + 3000000)); while [ \"\${EPOCHREALTIME/[.,]/}\" -lt \"\${end}\" ]; do \
       printf '2026-11-11 23:23:05:000 IBC: chatter\n%.0s' 1 2 3 4 5 6 7 8 9 10; done; \
     seen_event unknown_window || echo 'unknown_window not seen while lines kept coming' >&2; \
     printf '%s\n' '${MARKER}'; sleep 2; } \

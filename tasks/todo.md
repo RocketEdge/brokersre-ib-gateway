@@ -253,6 +253,10 @@
   arrival start at the marker's event since the review of #77.) Proposal: start each at the marker's event as the
   bound tests do (one more leading `twofa_timeout` in the expected output, or a phase-neutral anchor where the phase
   matters; the pause test awaits it in its output file)
+- [ ] `log.sh`'s `ts_now` splits `EPOCHREALTIME` at a dot (`${now%.*}`, `${now#*.}`), but bash writes the locale's
+  decimal point: under a comma locale (`de_DE.UTF-8`) every event's `ts` would be malformed. The image has only the C
+  locales, so it cannot happen there today; split at `[.,]` (as `sampler.bats` and `classify.bats` do) with a test
+  that sets a comma locale where one exists, before `log.sh` runs anywhere else (review of #77)
 
 ## Follow-ups from the review of #73 (2026-12-06)
 
