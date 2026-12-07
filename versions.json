@@ -22,11 +22,11 @@
       }
     },
     "latest": {
-      "version": "10.52.1d",
-      "build_datetime": "20261112 16:03:29",
+      "version": "10.53.1b",
+      "build_datetime": "20261202 16:05:58",
       "sha256": {
-        "x64": "11443650c0305751b8e239c894e4730db8a452c03a41255298f29f89a4fcc603",
-        "arm": "b7b6ed70b21b6240a12574fbb559d698c7325eb42be682412329fc148b5217e0"
+        "x64": "757b2b802961e9b77a7a227db7cdcb951dfcd225a18e03e66cf9dda42619ebec",
+        "arm": "47c9bdbdbe152c222993e6158672aa7a0d70b7c56cdd40103e11b60db3e0c7b7"
       }
     }
   }
