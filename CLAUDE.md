@@ -334,6 +334,10 @@ docs/  architecture.md, changes.md, limitations.md, env-vars.md, log-contract.md
   compares the two).
 - IBC parses `AutoRestartTime` with `hh:mm a`: a two-digit hour is required (`01:05 AM`).
   Verify such rules by running IBC's own classes from the image's `IBC.jar`, not from memory.
+  The recommended restart is `08:15 PM` New York time, in the 20:00-21:00 ET pause of US stocks
+  (IBKR trades them 23x5 since 2026-12-06; L44); the preflight warns for New York time outside
+  08:05-08:45 PM. A restart example in a fix comes from `doctor_restart_example`, whose zone
+  list follows `check_restart_window`'s (a test re-checks every example in its own zone).
 - A supervised child in bash: poll a counter or a file in tests (`wait_until`), never read it
   once; and `pgrep -f <path>` inside `bash -c "..."` matches that very shell.
 - The unit suite reads the worktree live through a read-only mount: do not edit scripts or
