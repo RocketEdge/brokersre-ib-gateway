@@ -43,7 +43,13 @@ Next step.
   of Docker; `bake-env` and `dockerfile-stamp` not run, they need Docker); Pester
   `windows/tests` 660 of 660 under PowerShell 7 and under Windows PowerShell 5.1;
   `azure/tests/run.sh` 304 passed, 1 skipped (`kql-run`, licence); the sidecar's docs tests
-  271 passed; shellcheck 0.11.0 and shfmt 3.14.1 clean on the changed shell files.
+  271 passed; shellcheck 0.11.0 and shfmt 3.14.1 clean on the changed shell files. After the
+  review's fixes: three doctor tests failed first (the example test in `Etc/UTC`, the new
+  New-York-example test, the skip's pause text), as did the new Pester test for the
+  compose-differs message; dropping the zone from the other-zone example fails all three
+  doctor tests again. Unit suite 793 of 793; CI bats 484 of 484 (two skipped, Docker);
+  Pester 661 of 661 under PowerShell 7 and 5.1; PSScriptAnalyzer 0 findings;
+  `azure/tests/run.sh` 304 passed, 1 skipped; sidecar docs tests 271 passed.
 - **What did not work / what was learned:** root cause: the `11:45 PM` default was chosen
   against IBKR's reset windows alone; when the traded market is open was never part of the
   rule, and the preflight passed it. Since 2026-12-06 US stocks trade at that hour, so the
