@@ -235,6 +235,19 @@ Describe 'Commands' {
             [System.IO.File]::ReadAllText((Join-Path $other 'compose.yaml')) | Should -MatchExactly 'TIME_ZONE: America/New_York'
         }
 
+        It 'names the daily restart and its changed default when a compose file of an older kit differs' {
+            # Kits before 2026-12-09 wrote 11:45 PM; re-running setup with the same options then
+            # differs only in the restart time, which the message must not blame on the options.
+            $other = Join-Path $TestDrive ('gw-' + [guid]::NewGuid().ToString('N'))
+            Invoke-GwSetup -Path $other -AutoRestartTime '11:45 PM' -NoStart -UserNameSecure $script:secureUser -PasswordSecure $script:securePassword -Confirm:$false | Out-Null
+            $script:console.Clear()
+            $result = Invoke-GwSetup -Path $other -NoStart -Confirm:$false
+            $result.Outcome | Should -Be 'ComposeDiffers'
+            $text = $script:console -join "`n"
+            $text | Should -Match 'daily restart time'
+            $text | Should -Match 'from 11:45 PM to 08:15 PM'
+        }
+
         It 'asks again and rewrites with -ResetSecrets' {
             Invoke-GwSetup -Path $script:folder -NoStart -ResetSecrets -Confirm:$false | Out-Null
             $script:prompts.Count | Should -Be 2

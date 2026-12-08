@@ -13,6 +13,7 @@ knowing Docker, and keep it running through restarts, sleep and Windows Update.
 - [If IBKR rejects the login](#if-ibkr-rejects-the-login)
 - [The weekly Sunday login](#the-weekly-sunday-login)
 - [Coming from the public image](#coming-from-the-public-image)
+- [The daily restart moved to 08:15 PM](#the-daily-restart-moved-to-0815-pm)
 - [Troubleshooting](#troubleshooting)
 - [Uninstall](#uninstall)
 - [Files the kit creates](#files-the-kit-creates)
@@ -352,6 +353,22 @@ Without `-Force` setup stops with `compose.yaml exists and differs from what the
 generate` and changes nothing. `start.ps1` never builds: until setup has run, the scheduled
 start keeps using the old `compose.yaml` and the image Docker still has.
 
+## The daily restart moved to 08:15 PM
+
+Kits before 2026-12-09 wrote `AUTO_RESTART_TIME: 11:45 PM` into `compose.yaml`. Since
+2026-12-06 IBKR trades US stocks from 21:00 to 20:00 ET, so a restart at 11:45 PM New York
+time drops the API connection during trading; the kit now writes `08:15 PM`, inside the
+20:00-21:00 ET pause. A gateway set up before keeps 11:45 PM until setup runs again.
+
+- `.\setup.ps1` with the options you used before stops with `compose.yaml exists and differs
+  from what these options generate`: the restart time is the difference, not your options.
+- Add `-Force` when someone can approve the second factor: setup keeps a backup of the old
+  file, and Docker Compose recreates the container, which logs in again (with the second
+  factor on a live account).
+- `-TimeZone` and `-AutoRestartTime` change together: 08:15 PM is the pause only in
+  `America/New_York`. To keep the old time, pass `-AutoRestartTime '11:45 PM'`; the
+  preflight then warns that it lies outside the pause.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
@@ -374,7 +391,7 @@ start keeps using the old `compose.yaml` and the image Docker still has.
 | `uninstall.ps1 -RemoveData` prints `Nothing was deleted from ...` | The container engine did not answer, `docker compose down` failed or a task could not be deleted | Fix what the lines above it say (usually: start Docker) and run it again. The files are kept because they are what the next run needs to remove the container and its volumes |
 | `Logged in`, but your program cannot connect | Wrong port, or the program is on another computer | Paper is `127.0.0.1:4002`, live `127.0.0.1:4001`; the API is reachable from this computer only |
 | Your program connects but orders are refused | The API is read-only by default | `.\setup.ps1 -AllowApiOrders -Force` (recreates the container: new login) |
-| `compose.yaml exists and differs from what these options generate` | You ran setup with other options than before (for example without `-Live`) | Use the same options, or add `-Force` to replace the file (a backup is kept) |
+| `compose.yaml exists and differs from what these options generate` | You ran setup with other options than before (for example without `-Live`), or the file comes from a kit before 2026-12-09, whose default restart was 11:45 PM ([The daily restart moved to 08:15 PM](#the-daily-restart-moved-to-0815-pm)) | Use the same options, or add `-Force` to replace the file (a backup is kept; the container is recreated and logs in again) |
 | After a Windows restart nothing is running | Docker Desktop needs a sign-in | [Start after a restart](#start-after-a-restart) |
 | The gateway stops a minute after you close the terminal (option B) | WSL shut the idle distribution down | `.\harden.ps1 -StartAtBoot WslEngine`, or `.\start.ps1 -KeepAlive` in a window you leave open |
 | `WARN ContainerClock` or `FAIL ContainerClock` after the computer slept | The container VM's clock lags | Now: `wsl -u root hwclock -s`. For good: `.\harden.ps1 -ResumeClockFix` and `-DisableSleep` |
