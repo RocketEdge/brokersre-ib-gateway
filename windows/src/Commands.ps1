@@ -448,7 +448,9 @@ function Invoke-GwSetup {
     .PARAMETER TimeZone
     IANA time zone of the gateway; AutoRestartTime is in this zone.
     .PARAMETER AutoRestartTime
-    IBC daily restart time, 'hh:mm AM|PM'.
+    IBC daily restart time, 'hh:mm AM|PM' with a two-digit hour. Default '08:15 PM', which in
+    the default zone America/New_York is inside the 20:00-21:00 ET pause of US stocks (IBKR
+    trades them 21:00-20:00 ET since 2026-12-06) and outside IBKR's reset windows.
     .PARAMETER Runtime
     Auto (default), DockerDesktop or WslEngine.
     .PARAMETER Distro
@@ -477,7 +479,7 @@ function Invoke-GwSetup {
         [switch]$Live,
         [switch]$AllowApiOrders,
         [string]$TimeZone = 'America/New_York',
-        [string]$AutoRestartTime = '11:45 PM',
+        [string]$AutoRestartTime = '08:15 PM',
         [ValidateSet('Auto', 'DockerDesktop', 'WslEngine')][string]$Runtime = 'Auto',
         [string]$Distro = '',
         [switch]$ResetSecrets,

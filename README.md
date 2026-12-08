@@ -884,8 +884,10 @@ Paper first. Before the same setup holds a live session, check each line:
       passed the project's offline CI.
 - [ ] **`TRADING_MODE=live`**, and `READ_ONLY_API=no` only if the strategy places orders.
 - [ ] **A daily restart time** (`AUTO_RESTART_TIME`, two-digit hour) outside IBKR's reset
-      windows for your region; `doctor` checks the form and, for three time-zone families,
-      the window.
+      windows for your region and, if the gateway trades US stocks, inside their 20:00-21:00
+      ET pause (`08:15 PM` New York time; IBKR trades them 21:00-20:00 ET since 2026-12-06);
+      `doctor` checks the form and, for three time-zone families, the window (for New York
+      time the pause too).
 - [ ] **The relay is published on a private address** (`PRIVATE_IP`), never on a public one.
       Every client that reaches the relay is trusted by the Gateway.
 - [ ] **The preflight is clean:**
@@ -980,7 +982,7 @@ Full reference with defaults and rationale: [docs/env-vars.md](docs/env-vars.md)
 | `TWS_USERID_FILE`, `TWS_PASSWORD_FILE` | required | Files holding the IBKR credentials (Docker secrets). `TWS_USERID`/`TWS_PASSWORD` also work but keep secrets in the process table. |
 | `TRADING_MODE` | `paper` | `live` or `paper`. One brokerage session per container; `both` is not supported. |
 | `READ_ONLY_API` | `yes` | Read-Only API in IBC. Set `no` only for a host that must place orders. |
-| `AUTO_RESTART_TIME` | empty | IBC `AutoRestartTime` in the Gateway's time zone, with a two-digit hour, e.g. `11:45 PM` or `01:05 AM`; keep it outside the IBKR reset windows. A value IBC would not apply stops the start. |
+| `AUTO_RESTART_TIME` | empty | IBC `AutoRestartTime` in the Gateway's time zone, with a two-digit hour, e.g. `08:15 PM` or `01:05 AM`; keep it outside the IBKR reset windows, and for US stocks inside their 20:00-21:00 ET pause (`08:15 PM` New York time; [env-vars.md](docs/env-vars.md)). A value IBC would not apply stops the start. |
 | `TIME_ZONE` | `Etc/UTC` | IANA zone written to `jts.ini` on every start (the Gateway's other settings there are kept). |
 | `TWOFA_TIMEOUT_ACTION` / `RELOGIN_AFTER_TWOFA_TIMEOUT` / `TWOFA_EXIT_INTERVAL` | `restart` / `yes` / `60` | 2FA retry behaviour: re-prompt instead of giving up. |
 | `TWOFA_MAX_PROMPTS` | `0` (no limit) | After this many unanswered second-factor prompts the gateway stops asking and waits for a person (phase `needs-human`). It never answers a prompt itself. With `0`, a start within 24 h after an expired session (no requested stop since) is still capped at 3 prompts until its first completed login; the prompts after that login, and other starts, are not. |

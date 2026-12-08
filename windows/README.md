@@ -303,7 +303,8 @@ the start task registered on a computer that restarts unattended: it is what wat
 ## The weekly Sunday login
 
 IBKR requires one full login with two-factor authentication every week. During the week the
-gateway's own daily restart (11:45 PM New York time by default) is designed to continue the
+gateway's own daily restart (08:15 PM New York time by default, inside the 20:00-21:00 ET pause
+of US stocks, which IBKR trades from 21:00 to 20:00 ET since 2026-12-06) is designed to continue the
 session without a new prompt; after IBKR's weekly reset at the weekend it cannot. The kit never
 automates this login.
 

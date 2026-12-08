@@ -29,7 +29,9 @@ Let API clients place orders (READ_ONLY_API=no). Without it the API is read-only
 .PARAMETER TimeZone
 IANA time zone of the gateway; the daily restart time is in this zone. Default America/New_York.
 .PARAMETER AutoRestartTime
-IBC daily restart time, for example '11:45 PM'. Keep it outside the IBKR reset windows.
+IBC daily restart time with a two-digit hour. Default '08:15 PM': in New York time it is inside
+the 20:00-21:00 ET pause of US stocks (IBKR trades them 21:00-20:00 ET since 2026-12-06).
+Keep it outside the IBKR reset windows.
 .PARAMETER Runtime
 Auto (default), DockerDesktop or WslEngine (Docker Engine inside a WSL 2 distribution).
 .PARAMETER Distro
@@ -63,7 +65,7 @@ param(
     [switch]$Live,
     [switch]$AllowApiOrders,
     [string]$TimeZone = 'America/New_York',
-    [string]$AutoRestartTime = '11:45 PM',
+    [string]$AutoRestartTime = '08:15 PM',
     [ValidateSet('Auto', 'DockerDesktop', 'WslEngine')][string]$Runtime = 'Auto',
     [string]$Distro = '',
     [switch]$ResetSecrets,

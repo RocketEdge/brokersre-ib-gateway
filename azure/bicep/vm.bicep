@@ -122,8 +122,8 @@ param readOnlyApi string = 'yes'
 @description('IANA time zone of the gateway (TIME_ZONE), for example America/New_York.')
 param timeZone string = 'America/New_York'
 
-@description('Daily restart time of the gateway in its time zone (AUTO_RESTART_TIME), for example 11:45 PM. Keep it outside IBKR\'s reset windows.')
-param autoRestartTime string = '11:45 PM'
+@description('Daily restart time of the gateway in its time zone (AUTO_RESTART_TIME), hh:mm AM/PM with a two-digit hour. 08:15 PM New York time is inside the 20:00-21:00 ET pause of US stocks (IBKR trades them 21:00-20:00 ET since 2026-12-06). Keep it outside IBKR\'s reset windows.')
+param autoRestartTime string = '08:15 PM'
 
 @description('Label of this gateway on every shipped row (IBGW_INSTANCE); alerts tell gateways apart by it, so it must be unique in the workspace. Letters, digits, dot, underscore, hyphen, and nothing of the shape of an IBKR account id (an optional D, then U, F or I, up to two more letters, then 5 to 9 digits, on its own in any case or in capitals right after a lower-case letter, for example gw-UAT10001): the VM refuses such a label (azure/README.md).')
 @minLength(1)
