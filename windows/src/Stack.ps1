@@ -64,7 +64,11 @@ function ConvertTo-GwComposeText {
     .PARAMETER TimeZone
     IANA time zone for the gateway (the AutoRestartTime is in this zone), e.g. 'America/New_York'.
     .PARAMETER AutoRestartTime
-    IBC daily restart time, 'hh:mm AM|PM'; keep it outside the IBKR reset windows.
+    IBC daily restart time, 'hh:mm AM|PM' with a two-digit hour 00-12 (00 means 12): IBC parses
+    it with the pattern hh:mm a and does not apply '8:15 PM', and the image's preflight then
+    stops the start, so the kit refuses such a value before it writes anything. For New York
+    time and US stocks use '08:15 PM' (inside the 20:00-21:00 ET pause; IBKR trades US stocks
+    21:00-20:00 ET since 2026-12-06); keep it outside the IBKR reset windows.
     .PARAMETER AllowApiOrders
     Sets READ_ONLY_API to "no" so API clients can place orders. Off by default: least privilege.
     .OUTPUTS
@@ -88,8 +92,8 @@ function ConvertTo-GwComposeText {
     if ($TimeZone -cnotmatch '\A[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}\z') {
         throw (New-Object System.ArgumentException('TimeZone must be an IANA zone name such as America/New_York or Etc/UTC.'))
     }
-    if ($AutoRestartTime -cnotmatch '\A(0?[1-9]|1[0-2]):[0-5][0-9] (AM|PM)\z') {
-        throw (New-Object System.ArgumentException('AutoRestartTime must look like 11:45 PM.'))
+    if ($AutoRestartTime -cnotmatch '\A(0[0-9]|1[0-2]):[0-5][0-9] (AM|PM)\z') {
+        throw (New-Object System.ArgumentException('AutoRestartTime must look like 08:15 PM: a two-digit hour, a colon, two-digit minutes, one space, AM or PM (IBC does not apply 8:15 PM).'))
     }
     $setting = Get-GwComposeSetting -TradingMode $TradingMode
     $readOnlyApi = 'yes'
