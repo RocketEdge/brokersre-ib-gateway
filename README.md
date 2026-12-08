@@ -250,7 +250,7 @@ The versions this repository pins (generated from [versions.json](versions.json)
 | IBKR channel | IB Gateway | IBC | Tags |
 |---|---|---|---|
 | stable | 10.50.1j | 3.24.2-rocketedge.2 (RocketEdge/ibc `3.24.2-rocketedge.2`) | `stable`, `10.50`, `10.50.1j` |
-| latest | 10.52.1d | 3.24.2-rocketedge.2 (RocketEdge/ibc `3.24.2-rocketedge.2`) | `latest`, `10.52`, `10.52.1d` |
+| latest | 10.53.1c | 3.24.2-rocketedge.2 (RocketEdge/ibc `3.24.2-rocketedge.2`) | `latest`, `10.53`, `10.53.1c` |
 <!-- versions:end -->
 
 ### Apple silicon and other arm64 hosts
