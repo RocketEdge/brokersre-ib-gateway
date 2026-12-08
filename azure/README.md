@@ -332,9 +332,17 @@ a new prompt, for hours, and no single phase ever lasts 5 minutes. Rule C's wors
 last row to the notification is 25 to 30 minutes (10 minutes of silence, up to 15 until the
 next evaluation, then the alert pipeline).
 
-`maintenanceWindowUtc` (for example `03:40-05:00`) covers the daily restart; it is in UTC and
+`maintenanceWindowUtc` (for example `00:10-01:30` for `AUTO_RESTART_TIME` 08:15 PM New York
+time, 00:15 UTC in summer and 01:15 UTC in winter) covers the daily restart; it is in UTC and
 `AUTO_RESTART_TIME` is exchange-local, so make it wide enough for summer and winter time.
 Alerts tell a human; nothing here restarts the gateway or touches the second factor.
+
+Until 2026-12-09 the defaults restarted at 11:45 PM New York time and the example window was
+`03:40-05:00`. A parameter file copied then keeps that window, while a VM redeployed with the
+new `vm.bicep` default (`autoRestartTime` `08:15 PM`) restarts at 00:15 or 01:15 UTC, outside
+it: the health rule then reports every daily restart. Move the window to `00:10-01:30` in the
+same change. `timeZone` and `autoRestartTime` change together: 08:15 PM is the US stock pause
+only in New York time.
 
 ## Queries
 

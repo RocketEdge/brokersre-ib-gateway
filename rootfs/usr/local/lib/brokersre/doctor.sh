@@ -98,7 +98,9 @@ doctor_watched_prefixes=(TWS_ TWOFA_ IBC_ AUTO_ JAVA_ VNC_ LOG_ LOGIN_ RELAY_ DO
   RESTART_ LIVENESS_)
 
 # IBKR's server reset windows, each in its own local time: the list of docs/env-vars.md
-# (AUTO_RESTART_TIME) plus the Saturday window. Disconnects are normal inside them.
+# (AUTO_RESTART_TIME) plus the Saturday window. Disconnects are normal inside them. The Asia
+# times hold while North America keeps daylight saving time; in the other months IBKR moves
+# them one hour later (its status page's footnote), which is not modelled yet (tasks/todo.md).
 doctor_reset_windows="North America 00:15-01:45 America/New_York, Europe 06:25-07:45 Europe/Zurich (CET), Asia 04:45-06:05 and 20:15-21:15 Asia/Hong_Kong, Saturday 00:00-02:00 America/New_York"
 
 # The event a WARN of an ordinary check, or a crashed check, becomes in --startup mode. With
@@ -262,6 +264,38 @@ doctor_suggest_time() {
   printf '%02d:%s %s' "${hour}" "${minute}" "${half}"
 }
 
+# doctor_restart_example [VAR]: print the example a fix gives for the daily restart time VAR
+# (default AUTO_RESTART_TIME) under TIME_ZONE, written `VAR=<time>`; every time in it passes
+# check_restart_window in the zone it is meant for. The recommended time is 08:15 PM New York
+# time: the 20:00-21:00 ET pause of US stocks (IBKR trades them 21:00-20:00 ET, 23x5 since
+# 2026-12-06), with the 5 minutes before it and the 15 after it inside the pause.
+#   - New York zones: `VAR=08:15 PM`.
+#   - The Central European and UTC+8 zones check_restart_window knows: `VAR=11:45 PM`, outside
+#     the region's reset windows (08:15 PM there is inside IBKR's Asia evening reset, 20:15-21:15
+#     HKT in US summer and 21:15-22:15 HKT in US winter), followed by the US-stock alternative
+#     `VAR=08:15 PM with TIME_ZONE=America/New_York`.
+#   - Any other zone, unset included: only that alternative. A bare 08:15 PM would be another
+#     hour there (20:15 UTC is 15:15 EST, the regular session), and the image cannot convert a
+#     zone to New York time (no time-zone database); a zone that does not keep New York's offset
+#     all year cannot hold a fixed time inside the pause anyway.
+# The zone names are part of the example: an operator who changes only one of the two settings
+# gets a different hour. Keep the zone lists in step with check_restart_window; doctor.bats
+# re-checks every example in the zone it names.
+doctor_restart_example() {
+  local var="${1:-AUTO_RESTART_TIME}"
+  case "${TIME_ZONE:-}" in
+    America/New_York | US/Eastern)
+      printf '%s=08:15 PM' "${var}"
+      ;;
+    Europe/Zurich | Europe/Berlin | Europe/Paris | Europe/Amsterdam | Asia/Hong_Kong | Asia/Singapore | Asia/Shanghai)
+      printf '%s=11:45 PM, or for US stocks %s=08:15 PM with TIME_ZONE=America/New_York' "${var}" "${var}"
+      ;;
+    *)
+      printf '%s=08:15 PM with TIME_ZONE=America/New_York' "${var}"
+      ;;
+  esac
+}
+
 # doctor_bad_time_result NAME VAR VALUE: print the FAIL line for a time VAR=VALUE that IBC
 # cannot parse and therefore does not apply, with VALUE corrected in the fix when
 # doctor_suggest_time can.
@@ -271,7 +305,7 @@ doctor_bad_time_result() {
   if [ -n "${suggestion}" ]; then
     fix="set ${var}=${suggestion}"
   else
-    fix="use hh:mm AM/PM with a two-digit hour, one space and upper-case AM or PM, for example ${var}=11:45 PM"
+    fix="use hh:mm AM/PM with a two-digit hour, one space and upper-case AM or PM, for example $(doctor_restart_example "${var}")"
   fi
   doctor_result FAIL "${name}" "${var} '$(doctor_clip "${value}")' is not in IBC's format hh:mm AM/PM (two-digit hour, one space, upper-case AM or PM); IBC does not apply a malformed value" "${fix}"
 }
@@ -580,7 +614,7 @@ check_auto_restart_time() {
   logoff="$(doctor_trim "${AUTO_LOGOFF_TIME:-}")"
   if [ -z "${restart}" ]; then
     doctor_result WARN "${name}" "no daily restart configured: the Gateway logs off daily and needs a full login" \
-      "set AUTO_RESTART_TIME, for example AUTO_RESTART_TIME=11:45 PM"
+      "set AUTO_RESTART_TIME, for example $(doctor_restart_example)"
   elif doctor_time_minutes "${restart}" >/dev/null; then
     doctor_result PASS "${name}" "AUTO_RESTART_TIME=${restart}"
     restart_valid=yes
@@ -598,19 +632,30 @@ check_auto_restart_time() {
   return 0
 }
 
-# check_restart_window: the daily restart does not fall into one of IBKR's reset windows.
+# check_restart_window: the daily restart does not fall into one of IBKR's reset windows, and
+# in New York time it falls into the 20:00-21:00 ET pause of US stocks.
 #
 # The image has no time-zone database, so only a same-zone comparison is possible: when
 # TIME_ZONE is in the zone a window is defined in (or a zone with the same wall clock), the
 # restart time is compared with that region's window(s), both ends included: inside is a WARN
 # with the window and a time that is outside every window, outside is a PASS. For New York
-# time the Saturday window counts too, because a daily restart also runs on Saturday. Any
-# other zone, an unset or a malformed restart time: SKIP with the reason. The restart time is
-# trimmed first, as IBC trims it.
+# time the Saturday window counts too, because a daily restart also runs on Saturday, and
+# after the reset windows the US stock pause: IBKR trades US stocks from 21:00 to 20:00 ET (23x5
+# since 2026-12-06; only IBKR's own EARLY session trades 20:00-21:00, for orders that ask for
+# it), so a restart anywhere else drops the API during trading. A restart from 08:05 PM to
+# 08:45 PM keeps the 5 minutes before it and the 15 after it (BrokerSRE's restart judgement)
+# inside the pause and PASSes; anything else is a WARN (a gateway that trades no US stocks may
+# ignore it). The reset windows are checked first, so a time inside one names that window. Any
+# other zone, an unset or a malformed restart time: SKIP with the reason; for another zone the
+# reason also names the pause and the New York example. The Asia windows are IBKR's times while
+# North America keeps daylight saving time; in the other months IBKR moves them one hour later
+# (21:15-22:15 and 05:45-07:05 HKT), which this check does not model yet (tasks/todo.md). The
+# restart time is trimmed first, as IBC trims it.
 check_restart_window() {
   local name=restart_window restart zone="${TIME_ZONE:-}" where
   local -i minutes
-  local fix="move the restart outside the window, for example AUTO_RESTART_TIME=11:45 PM"
+  local fix
+  fix="move the restart outside the window, for example $(doctor_restart_example)"
   restart="$(doctor_trim "${AUTO_RESTART_TIME:-}")"
   if [ -z "${restart}" ]; then
     doctor_result SKIP "${name}" "AUTO_RESTART_TIME is not set: there is no restart time to compare with IBKR's reset windows"
@@ -627,8 +672,11 @@ check_restart_window() {
         doctor_result WARN "${name}" "${where} is inside IBKR's North America reset window 00:15-01:45 ET" "${fix}"
       elif ((minutes <= 120)); then
         doctor_result WARN "${name}" "${where} is inside IBKR's Saturday reset window 00:00-02:00 ET, and a daily restart also runs on Saturday" "${fix}"
+      elif ((minutes < 1205 || minutes > 1245)); then
+        doctor_result WARN "${name}" "${where}: US stocks trade at IBKR from 21:00 to 20:00 ET (23x5 since 2026-12-06); the daily restart belongs in the 20:00-21:00 ET pause, from 08:05 PM to 08:45 PM, so that the 5 minutes before it and the 15 after it stay inside" \
+          "move the restart into the pause, for example $(doctor_restart_example) (ignore this if the gateway trades no US stocks)"
       else
-        doctor_result PASS "${name}" "${where} is outside IBKR's North America reset windows (00:15-01:45 daily, Saturday 00:00-02:00 ET)"
+        doctor_result PASS "${name}" "${where} is inside the 20:00-21:00 ET pause of US stocks and outside IBKR's North America reset windows (00:15-01:45 daily, Saturday 00:00-02:00 ET)"
       fi
       ;;
     Europe/Zurich | Europe/Berlin | Europe/Paris | Europe/Amsterdam)
@@ -648,7 +696,7 @@ check_restart_window() {
       fi
       ;;
     *)
-      doctor_result SKIP "${name}" "cannot compare without a time-zone database in the image (TIME_ZONE=$(doctor_clip "${zone}")); keep the restart outside IBKR's reset windows: ${doctor_reset_windows}"
+      doctor_result SKIP "${name}" "cannot compare without a time-zone database in the image (TIME_ZONE=$(doctor_clip "${zone}")); keep the restart outside IBKR's reset windows: ${doctor_reset_windows}; for US stocks the restart belongs in their 20:00-21:00 ET pause: $(doctor_restart_example)"
       ;;
   esac
   return 0

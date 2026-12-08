@@ -5,6 +5,72 @@ Next step.
 
 ## Change History
 
+### 2026-12-09 — The daily restart moves into the 20:00-21:00 ET pause of US stocks
+
+- **What changed:** since 2026-12-06 IBKR trades US stocks from 21:00 to 20:00 ET (23x5) and
+  the exchanges pause from 20:00 to 21:00 ET Monday to Thursday (they open on Sunday at
+  21:00), so the default and every example of `AUTO_RESTART_TIME` is `08:15 PM` New York
+  time instead of `11:45 PM`: the compose files, `azure/bicep/vm.bicep` (its
+  `main.bicepparam` example window becomes `00:10-01:30` UTC, 5 minutes before the summer
+  time to 15 after the winter time), the Windows kit, the READMEs and `docs/env-vars.md`
+  (with IBKR's two pages, read 2026-12-08). The preflight's `restart_window` check warns
+  for `America/New_York` and `US/Eastern` outside 08:05 PM to 08:45 PM, the span that keeps
+  the 5 minutes before the restart and the 15 after it inside the pause; the reset-window
+  warnings keep their precedence, and its pass names the pause. Its fix examples come from
+  one helper, `doctor_restart_example [VAR]`: `VAR=08:15 PM` in New York time; `VAR=11:45 PM`
+  plus the US-stock alternative `VAR=08:15 PM with TIME_ZONE=America/New_York` in the
+  European and Asian zones it knows (`08:15 PM` HKT is inside the Asian evening reset window
+  in US summer); only that alternative in any other zone, whose skip also names the pause.
+  The docs that set `TIME_ZONE` or `AUTO_RESTART_TIME` (compose comments, `vm.bicep`, the
+  Windows kit, env-vars, READMEs) say the two change together, and env-vars records that IBKR
+  moves the APAC reset windows one hour later while North America keeps standard time. The
+  Windows kit refuses a one-digit hour (`8:15 PM`), which IBC does not apply and the
+  preflight already refuses at the start; a default of `08:15 PM` invites the short form. Its
+  "compose.yaml exists and differs" message names the restart default as a cause. New
+  limitation L44.
+- **Upgrading:** compose users on the default get a changed environment at the next `up`, so
+  the container is recreated and logs in again (with the second factor on a live account);
+  setting `AUTO_RESTART_TIME` in `.env` keeps the old value. Re-running the Windows kit's
+  `setup.ps1` with the old options stops with "compose.yaml exists and differs" until `-Force`.
+  A copied `main.bicepparam` that keeps `maintenanceWindowUtc = '03:40-05:00'` reports every
+  restart once a VM moves to 08:15 PM: move the window to `00:10-01:30`. README sections
+  "The daily restart moved to 08:15 PM" (root and `windows/`).
+- **Result:** six new or changed doctor tests failed before the change for the reason they
+  name, and three new Pester tests failed before the Windows gate. Mutation checks: a helper
+  that always returns `08:15 PM` fails both example tests (Asian zone), and bounds of
+  1204/1246 minutes fail the boundary test (08:04 PM and 08:46 PM). Unit suite in the image
+  792 of 792; the CI bats suite in an Ubuntu 24.04 container 484 of 484 (two skipped for want
+  of Docker; `bake-env` and `dockerfile-stamp` not run, they need Docker); Pester
+  `windows/tests` 660 of 660 under PowerShell 7 and under Windows PowerShell 5.1;
+  `azure/tests/run.sh` 304 passed, 1 skipped (`kql-run`, licence); the sidecar's docs tests
+  271 passed; shellcheck 0.11.0 and shfmt 3.14.1 clean on the changed shell files. After the
+  review's fixes: three doctor tests failed first (the example test in `Etc/UTC`, the new
+  New-York-example test, the skip's pause text), as did the new Pester test for the
+  compose-differs message; dropping the zone from the other-zone example fails all three
+  doctor tests again. Unit suite 793 of 793; CI bats 484 of 484 (two skipped, Docker);
+  Pester 661 of 661 under PowerShell 7 and 5.1; PSScriptAnalyzer 0 findings;
+  `azure/tests/run.sh` 304 passed, 1 skipped; sidecar docs tests 271 passed.
+- **What did not work / what was learned:** root cause: the `11:45 PM` default was chosen
+  against IBKR's reset windows alone; when the traded market is open was never part of the
+  rule, and the preflight passed it. Since 2026-12-06 US stocks trade at that hour, so the
+  daily restart cut a live session: an operator's paper soak lost its API connection at the
+  restarts of 2026-12-07 and 2026-12-08, both at 04:45:00 UTC (23:45 ET), for 12.1 s and
+  17.2 s, and one of its orders had filled 24 s before one of the drops. Not chosen: a
+  restart time early in the pause (08:00 to 08:04 PM) leaves no margin before the pause
+  starts; 08:45 PM leaves none after the restart's 15 minutes; a gate that stops the start
+  would refuse a gateway that trades no US stocks, which the image cannot tell, so outside
+  the pause is a warning. The pause does not help a gateway that trades IBKR's EARLY session
+  (Monday to Thursday 20:00-21:00 ET, Sunday from 18:00 ET): it has no quiet hour (L44).
+  Found by the pull request's review: the first version suggested a bare `08:15 PM` in every
+  zone the doctor does not know, the image's default `Etc/UTC` included, where it is 20:15
+  UTC (15:15 EST, the regular session); root cause: the example was a time without its zone,
+  and the tests re-checked examples only in the nine zones the doctor knows, never in one it
+  skips. A first draft of the docs also called EARLY "limit orders only", which no IBKR page
+  says.
+- **Next step:** record a daily restart at `08:15 PM` New York time with an API client
+  connected (L44); make `azure/vm/apply-config.sh` require IBC's `hh:mm a` as the image does;
+  have the doctor warn on both seasons' APAC windows (`tasks/todo.md`).
+
 ### 2026-12-07 — The piped classifier tests wait for the reported event, not for a fixed time
 
 - **What changed:** in `tests/bats/unit/classify.bats` the writer of each piped test that

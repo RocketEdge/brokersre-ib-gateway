@@ -127,6 +127,23 @@ Describe 'ConvertTo-GwComposeText' {
         { ConvertTo-GwComposeText -TemplateText $script:templateText -ImageRef 'a/b:c' -TradingMode 'paper' -TimeZone 'Etc/UTC' -AutoRestartTime '23:45' } | Should -Throw
     }
 
+    It 'rejects a one-digit hour, which IBC does not apply and the image refuses at start: <value>' -ForEach @(
+        @{ value = '8:15 PM' }
+        @{ value = '1:05 AM' }
+    ) {
+        { ConvertTo-GwComposeText -TemplateText $script:templateText -ImageRef 'a/b:c' -TradingMode 'paper' -TimeZone 'America/New_York' -AutoRestartTime $value } |
+            Should -Throw -ExpectedMessage '*two-digit hour*'
+    }
+
+    It 'accepts the two-digit hours IBC parses (hh:mm a), 00 meaning 12: <value>' -ForEach @(
+        @{ value = '08:15 PM' }
+        @{ value = '00:15 AM' }
+        @{ value = '12:00 PM' }
+    ) {
+        $text = ConvertTo-GwComposeText -TemplateText $script:templateText -ImageRef 'a/b:c' -TradingMode 'paper' -TimeZone 'America/New_York' -AutoRestartTime $value
+        $text | Should -Match ([regex]::Escape($value))
+    }
+
     It 'fails loudly when the template does not carry the pull_policy line exactly once' {
         $without = $script:templateText.Replace('    pull_policy: never', '')
         { ConvertTo-GwComposeText -TemplateText $without -ImageRef 'a/b:c' -TradingMode 'paper' -TimeZone 'Etc/UTC' -AutoRestartTime '11:45 PM' } |

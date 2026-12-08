@@ -69,6 +69,7 @@ what was not run is marked **not tested**.
 - [Building in your own CI](#building-in-your-own-ci)
 - [Upgrading and rolling back](#upgrading-and-rolling-back)
 - [Coming from the public image](#coming-from-the-public-image)
+- [The daily restart moved to 08:15 PM](#the-daily-restart-moved-to-0815-pm)
 - [Troubleshooting the build](#troubleshooting-the-build)
 
 ### Why you build the image yourself
@@ -719,6 +720,28 @@ the second factor. If you passed `-ImageRef ghcr.io/rocketedge/brokersre-ib-gate
 leave it out, or name the copy in your own registry. Details:
 [windows/README.md](windows/README.md#coming-from-the-public-image).
 
+### The daily restart moved to 08:15 PM
+
+Since 2026-12-09 the compose files, the Azure VM template and the Windows kit default to
+`AUTO_RESTART_TIME=08:15 PM` (with `TIME_ZONE=America/New_York`), inside the 20:00-21:00 ET
+pause of US stocks; before, they used `11:45 PM`, which IBKR's 23x5 trading (since
+2026-12-06) puts inside the overnight session ([env-vars.md](docs/env-vars.md)). What the
+change does to a gateway that exists:
+
+- **Compose on the default:** the next `docker compose up -d` after `git pull` sees a changed
+  environment and recreates the container, so the gateway logs in again (with the second
+  factor on a live account). Pull at a time when someone can approve it, or set
+  `AUTO_RESTART_TIME` in your `.env` to keep the old value until then.
+- **Windows kit:** `setup.ps1` with your old options stops with `compose.yaml exists and
+  differs from what these options generate`: the restart time is the difference. `-Force`
+  replaces the file and recreates the container ([windows/README.md](windows/README.md#the-daily-restart-moved-to-0815-pm)).
+- **Azure:** a `main.bicepparam` copied before keeps `maintenanceWindowUtc = '03:40-05:00'`,
+  so after the move the health rule reports the restart at 00:15 or 01:15 UTC; set
+  `00:10-01:30` ([azure/README.md](azure/README.md)).
+
+`TIME_ZONE` and `AUTO_RESTART_TIME` change together: 08:15 PM is the pause only in New York
+time.
+
 ### Troubleshooting the build
 
 | You see | Exit | Cause | Fix |
@@ -884,8 +907,10 @@ Paper first. Before the same setup holds a live session, check each line:
       passed the project's offline CI.
 - [ ] **`TRADING_MODE=live`**, and `READ_ONLY_API=no` only if the strategy places orders.
 - [ ] **A daily restart time** (`AUTO_RESTART_TIME`, two-digit hour) outside IBKR's reset
-      windows for your region; `doctor` checks the form and, for three time-zone families,
-      the window.
+      windows for your region and, if the gateway trades US stocks, inside their 20:00-21:00
+      ET pause (`08:15 PM` New York time; IBKR trades them 21:00-20:00 ET since 2026-12-06);
+      `doctor` checks the form and, for three time-zone families, the window (for New York
+      time the pause too).
 - [ ] **The relay is published on a private address** (`PRIVATE_IP`), never on a public one.
       Every client that reaches the relay is trusted by the Gateway.
 - [ ] **The preflight is clean:**
@@ -980,8 +1005,8 @@ Full reference with defaults and rationale: [docs/env-vars.md](docs/env-vars.md)
 | `TWS_USERID_FILE`, `TWS_PASSWORD_FILE` | required | Files holding the IBKR credentials (Docker secrets). `TWS_USERID`/`TWS_PASSWORD` also work but keep secrets in the process table. |
 | `TRADING_MODE` | `paper` | `live` or `paper`. One brokerage session per container; `both` is not supported. |
 | `READ_ONLY_API` | `yes` | Read-Only API in IBC. Set `no` only for a host that must place orders. |
-| `AUTO_RESTART_TIME` | empty | IBC `AutoRestartTime` in the Gateway's time zone, with a two-digit hour, e.g. `11:45 PM` or `01:05 AM`; keep it outside the IBKR reset windows. A value IBC would not apply stops the start. |
-| `TIME_ZONE` | `Etc/UTC` | IANA zone written to `jts.ini` on every start (the Gateway's other settings there are kept). |
+| `AUTO_RESTART_TIME` | empty | IBC `AutoRestartTime` in the Gateway's time zone (`TIME_ZONE`), with a two-digit hour (`08:15 PM`, never `8:15 PM`); keep it outside the IBKR reset windows, and for US stocks inside their 20:00-21:00 ET pause (`08:15 PM` with `TIME_ZONE=America/New_York`; [env-vars.md](docs/env-vars.md)). A value IBC would not apply stops the start. |
+| `TIME_ZONE` | `Etc/UTC` | IANA zone written to `jts.ini` on every start (the Gateway's other settings there are kept). `AUTO_RESTART_TIME` is read in it: change the two together (US stocks: `America/New_York` with `08:15 PM`). |
 | `TWOFA_TIMEOUT_ACTION` / `RELOGIN_AFTER_TWOFA_TIMEOUT` / `TWOFA_EXIT_INTERVAL` | `restart` / `yes` / `60` | 2FA retry behaviour: re-prompt instead of giving up. |
 | `TWOFA_MAX_PROMPTS` | `0` (no limit) | After this many unanswered second-factor prompts the gateway stops asking and waits for a person (phase `needs-human`). It never answers a prompt itself. With `0`, a start within 24 h after an expired session (no requested stop since) is still capped at 3 prompts until its first completed login; the prompts after that login, and other starts, are not. |
 | `LOGIN_LATCH` | `on` | After IBKR rejects the credentials, later starts with the same secret files do not log in again until a file is rewritten. `clear` removes the record once (for credentials passed as variables); `off` disables it. |

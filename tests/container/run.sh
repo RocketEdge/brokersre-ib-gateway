@@ -629,7 +629,7 @@ doctor_run() { # extra-docker-args... ; prints stdout, returns doctor's exit cod
   docker run --rm -v "${host_secrets}:/run/secrets:ro" -e TWS_USERID_FILE=/run/secrets/ib-username \
     -e TWS_PASSWORD_FILE=/run/secrets/ib-password -e TRADING_MODE=paper "$@" "${IMAGE}" doctor --json 2>/dev/null
 }
-doctor_json="$(doctor_run -e AUTO_RESTART_TIME='11:45 PM' -e TIME_ZONE=America/New_York)"
+doctor_json="$(doctor_run -e AUTO_RESTART_TIME='08:15 PM' -e TIME_ZONE=America/New_York)"
 doctor_rc=$?
 if [ "${doctor_rc}" -eq 0 ] && printf '%s' "${doctor_json}" | docker run --rm -i --entrypoint jq "${IMAGE}" -e '.schema == "brokersre.doctor.v1" and (.result == "pass" or .result == "warn") and (.checks | length >= 10) and (.checks | all(has("name") and has("status") and has("detail") and has("fix")))' >/dev/null 2>&1; then
   pass "doctor: a sound configuration passes and prints one valid JSON document"

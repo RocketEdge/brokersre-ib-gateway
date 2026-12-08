@@ -446,9 +446,14 @@ function Invoke-GwSetup {
     .PARAMETER AllowApiOrders
     Lets API clients place orders (READ_ONLY_API=no). Without it the API is read-only.
     .PARAMETER TimeZone
-    IANA time zone of the gateway; AutoRestartTime is in this zone.
+    IANA time zone of the gateway; AutoRestartTime is in this zone. Change the two together: the
+    default 08:15 PM is the US stock pause only in New York time (in Asia/Singapore it falls in US
+    trading hours and, in US summer, in IBKR's Asian evening reset). A gateway that trades US
+    stocks keeps America/New_York with 08:15 PM.
     .PARAMETER AutoRestartTime
-    IBC daily restart time, 'hh:mm AM|PM'.
+    IBC daily restart time, 'hh:mm AM|PM' with a two-digit hour. Default '08:15 PM', which in
+    the default zone America/New_York is inside the 20:00-21:00 ET pause of US stocks (IBKR
+    trades them 21:00-20:00 ET since 2026-12-06) and outside IBKR's reset windows.
     .PARAMETER Runtime
     Auto (default), DockerDesktop or WslEngine.
     .PARAMETER Distro
@@ -477,7 +482,7 @@ function Invoke-GwSetup {
         [switch]$Live,
         [switch]$AllowApiOrders,
         [string]$TimeZone = 'America/New_York',
-        [string]$AutoRestartTime = '11:45 PM',
+        [string]$AutoRestartTime = '08:15 PM',
         [ValidateSet('Auto', 'DockerDesktop', 'WslEngine')][string]$Runtime = 'Auto',
         [string]$Distro = '',
         [switch]$ResetSecrets,
@@ -520,7 +525,12 @@ function Invoke-GwSetup {
     # Case-sensitive: 'america/new_york' and 'America/New_York' are different files.
     $composeDiffers = ($null -ne $existingCompose -and $existingCompose -cne $composeText)
     if ($composeDiffers -and -not $Force) {
-        Write-GwConsole -Message ('{0} exists and differs from what these options generate (for example another trading mode, image or time zone).' -f $composePath) -Status 'FAIL'
+        # A kit update changes a default too: since 2026-12-09 the daily restart defaults to
+        # 08:15 PM (the 20:00-21:00 ET pause of US stocks), so a file an older kit wrote differs
+        # although the operator used the same options. Say so rather than blame the options.
+        $differsText = ('{0} exists and differs from what these options generate (for example another trading mode, image, time zone or daily restart time; ' +
+            'the default daily restart moved from 11:45 PM to 08:15 PM on 2026-12-09).') -f $composePath
+        Write-GwConsole -Message $differsText -Status 'FAIL'
         Write-GwConsole -Message 'Run setup.ps1 with the options you used before, or add -Force to replace the file (a backup is kept; a running gateway is then recreated and needs a new login).'
         return (& $done 1 'ComposeDiffers')
     }

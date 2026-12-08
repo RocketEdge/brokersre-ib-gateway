@@ -30,8 +30,10 @@ param alertSmsReceivers = []
 param alertVoiceReceivers = []
 
 // Daily restart of the gateway in UTC, wide enough for summer and winter time.
-// Example: AUTO_RESTART_TIME 11:45 PM America/New_York = 03:45 or 04:45 UTC.
-param maintenanceWindowUtc = '03:40-05:00'
+// Example: AUTO_RESTART_TIME 08:15 PM America/New_York (inside the 20:00-21:00 ET pause of US
+// stocks) = 00:15 UTC in summer, 01:15 UTC in winter; the window runs from 5 minutes before the
+// summer time to 15 minutes after the winter time.
+param maintenanceWindowUtc = '00:10-01:30'
 
 // Auxiliary is the cheapest plan for the raw lines and can never be changed afterwards.
 param rawLogsPlan = 'Auxiliary'

@@ -177,7 +177,7 @@ default). The relay listens only while that gateway is logged in.
 | `IBGW_LIVE_PORT`, `IBGW_PAPER_PORT` | `4001`, `4002` | Host ports, for a host where these are taken. |
 | `LIVE_READ_ONLY_API`, `PAPER_READ_ONLY_API` | `yes`, `yes` | Read-Only API per gateway. Set `no` only for a gateway that must take orders. |
 | `IBGW_MEM_LIMIT` | `2g` | Memory limit **per gateway**: two gateways need twice the memory. |
-| `AUTO_RESTART_TIME`, `TIME_ZONE` | `11:45 PM`, `America/New_York` | Daily restart of every gateway and the time zone it is read in. |
+| `AUTO_RESTART_TIME`, `TIME_ZONE` | `08:15 PM`, `America/New_York` | Daily restart of every gateway and the time zone it is read in. 08:15 PM New York time is inside the 20:00-21:00 ET pause of US stocks (IBKR trades them 21:00-20:00 ET since 2026-12-06) and outside IBKR's reset windows ([env-vars.md](../docs/env-vars.md)). Change the two together: in another zone 08:15 PM is another hour. The default was `11:45 PM` before 2026-12-09; a changed value recreates the container at the next `up` (a new login), so set `AUTO_RESTART_TIME` in `.env` to keep the old one until someone can approve the second factor. |
 
 Everything else is fixed in the file and identical for every gateway: read-only root
 filesystem, no capabilities, `no-new-privileges`, limits, health check. Both services merge

@@ -360,3 +360,26 @@
   above
 - [ ] A scheduled weekly login (the design review's primary fix, H4 its safety net) and a runbook for the weekly
   re-authentication of a live account: owner decision
+
+## Daily restart in the US stock pause (2026-12-09, branch `feat/restart-in-us-pause`, L44)
+
+- [x] Defaults and examples restart at `08:15 PM` (compose files, `vm.bicep`, `main.bicepparam` window
+  `00:10-01:30`, Windows kit); the preflight warns for New York time outside 08:05 PM to 08:45 PM, after its
+  reset-window warnings; its fix examples are `08:15 PM`, except `11:45 PM` in the European and Asian zones it
+  knows (`08:15 PM` HKT is inside the Asian evening reset window); the Windows kit refuses a one-digit hour
+- [ ] Record a daily restart at `08:15 PM` New York time with an API client connected (the operator's paper
+  soak), then update L44
+- [ ] `azure/vm/apply-config.sh:292` accepts `autoRestartTime` values the image refuses (`8:15 PM`, `23:45`:
+  regex `^[0-9]{1,2}:[0-9]{2}( (AM|PM))?$`) and its message still says `11:45 PM`; make it require IBC's
+  `hh:mm a` with a test in `azure/tests/apply-config.test.sh`
+- [ ] A gateway that trades IBKR's EARLY session has no quiet hour (L44): owner decision on a design (two
+  usernames restarting in turn) before anyone builds one
+- [x] Review of #80 (2026-12-09): fix examples name `TIME_ZONE=America/New_York` outside New York time
+  (a bare `08:15 PM` was 20:15 UTC with the image's default zone); the skip in other zones names the pause;
+  `TIME_ZONE` and `AUTO_RESTART_TIME` documented as changing together; the Windows kit's compose-differs
+  message names the restart default; upgrade notes in the READMEs; the APAC windows' seasonal shift
+  documented; "limit orders only" for EARLY removed (no IBKR page says it)
+- [ ] doctor: warn on the union of both seasons' APAC windows (20:15-22:15 and 04:45-07:05 HKT); IBKR moves
+  them one hour later while North America keeps standard time (status page footnote), and the sidecar's
+  `sidecar/src/brokersre_sidecar/probe/windows.py` already models the shift; update `doctor_reset_windows`
+  and the restart_window PASS/WARN texts with it
