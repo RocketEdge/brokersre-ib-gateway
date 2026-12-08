@@ -119,7 +119,7 @@ param tradingMode string = 'paper'
 ])
 param readOnlyApi string = 'yes'
 
-@description('IANA time zone of the gateway (TIME_ZONE), for example America/New_York.')
+@description('IANA time zone of the gateway (TIME_ZONE), for example America/New_York. autoRestartTime is read in this zone, so change the two together: 08:15 PM is the 20:00-21:00 ET pause of US stocks only in New York time, and a gateway that trades US stocks keeps America/New_York with 08:15 PM.')
 param timeZone string = 'America/New_York'
 
 @description('Daily restart time of the gateway in its time zone (AUTO_RESTART_TIME), hh:mm AM/PM with a two-digit hour. 08:15 PM New York time is inside the 20:00-21:00 ET pause of US stocks (IBKR trades them 21:00-20:00 ET since 2026-12-06). Keep it outside IBKR\'s reset windows.')
