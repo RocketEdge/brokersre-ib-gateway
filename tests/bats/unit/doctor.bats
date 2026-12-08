@@ -21,7 +21,7 @@ setup() {
   printf 'hunter2hunter2' >"${T}/secrets/p"
   export TWS_USERID_FILE="${T}/secrets/u" TWS_PASSWORD_FILE="${T}/secrets/p"
   export TRADING_MODE=paper READ_ONLY_API=yes CUSTOM_CONFIG=no TIME_ZONE=America/New_York
-  export AUTO_RESTART_TIME='11:45 PM' BOOT_ID=0123456789abcdef
+  export AUTO_RESTART_TIME='08:15 PM' BOOT_ID=0123456789abcdef
   unset TWS_USERID TWS_PASSWORD AUTO_LOGOFF_TIME JAVA_HEAP_MB JAVA_USER_HOME DISK_MIN_FREE_PCT \
     STRICT_ENV DOCTOR_STRICT DOCTOR_TCP DOCTOR_RESULT_FILE TZ VNC_SERVER_PASSWORD VNC_SERVER_PASSWORD_FILE \
     LOGIN_LATCH LOGIN_CRED_FINGERPRINT RESTART_BUDGET RESTART_BUDGET_WINDOW_S RESTART_BUDGET_MIN_UPTIME_S \
@@ -511,7 +511,7 @@ record_rejection() {
   one_result WARN auto_restart_time
   [[ "$(detail)" == *"no daily restart configured"* ]]
   [[ "$(detail)" == *"full login"* ]]
-  [[ "$(fix)" == *"11:45 PM"* ]]
+  [[ "$(fix)" == *"AUTO_RESTART_TIME=08:15 PM"* ]]
   unset AUTO_RESTART_TIME
   run check auto_restart_time
   one_result WARN auto_restart_time
@@ -538,7 +538,22 @@ record_rejection() {
   for value in 'midnight' '13:00 PM' '11:60 PM' '11:45 XM' '11.45 PM'; do
     AUTO_RESTART_TIME="${value}" run check auto_restart_time
     one_result FAIL auto_restart_time
-    [[ "$(fix)" == *"11:45 PM"* ]]
+    [[ "$(fix)" == *"AUTO_RESTART_TIME=08:15 PM"* ]]
+  done
+}
+
+@test "auto_restart_time: every example in a fix passes the restart_window check of the same zone" {
+  # A fix must not recommend a time the next check warns about: 08:15 PM is inside the
+  # 20:00-21:00 ET pause of US stocks but inside IBKR's Asia evening reset in UTC+8 time.
+  for zone in America/New_York US/Eastern Europe/Zurich Europe/Berlin Europe/Paris Europe/Amsterdam \
+    Asia/Hong_Kong Asia/Singapore Asia/Shanghai; do
+    for value in '' 'midnight'; do
+      TIME_ZONE="${zone}" AUTO_RESTART_TIME="${value}" run check auto_restart_time
+      [[ "$(fix)" =~ AUTO_RESTART_TIME=([0-9]{2}:[0-9]{2}\ [AP]M) ]]
+      example="${BASH_REMATCH[1]}"
+      TIME_ZONE="${zone}" AUTO_RESTART_TIME="${example}" run check restart_window
+      one_result PASS restart_window
+    done
   done
 }
 
@@ -568,11 +583,11 @@ record_rejection() {
 
 @test "restart_window: WARN inside the North America window for New York time" {
   for zone in America/New_York US/Eastern; do
-    for value in '12:15 AM' '01:00 AM' '01:45 AM'; do
+    for value in '12:15 AM' '12:30 AM' '01:00 AM' '01:45 AM'; do
       TIME_ZONE="${zone}" AUTO_RESTART_TIME="${value}" run check restart_window
       one_result WARN restart_window
       [[ "$(detail)" == *"North America"*"00:15-01:45"* ]]
-      [[ "$(fix)" == *"11:45 PM"* ]]
+      [[ "$(fix)" == *"AUTO_RESTART_TIME=08:15 PM"* ]]
     done
   done
 }
@@ -585,11 +600,52 @@ record_rejection() {
   done
 }
 
-@test "restart_window: PASS outside the windows for New York time" {
-  for value in '11:59 PM' '02:01 AM' '11:45 PM' '12:00 PM'; do
-    AUTO_RESTART_TIME="${value}" run check restart_window
-    one_result PASS restart_window
-    [[ "$(detail)" == *"outside"* ]]
+@test "restart_window: PASS for New York time from 08:05 PM to 08:45 PM, inside the 20:00-21:00 ET pause of US stocks" {
+  # IBKR trades US stocks 21:00-20:00 ET (23x5 since 2026-12-06); BrokerSRE judges a restart
+  # from 5 minutes before it to 15 minutes after it, so that span must stay inside the pause.
+  for zone in America/New_York US/Eastern; do
+    for value in '08:05 PM' '08:15 PM' '08:30 PM' '08:45 PM'; do
+      TIME_ZONE="${zone}" AUTO_RESTART_TIME="${value}" run check restart_window
+      one_result PASS restart_window
+      [[ "$(detail)" == *"AUTO_RESTART_TIME ${value} (${zone})"* ]]
+      [[ "$(detail)" == *"inside the 20:00-21:00 ET pause"* ]]
+      [[ "$(detail)" == *"outside IBKR's North America reset windows"* ]]
+    done
+  done
+}
+
+@test "restart_window: WARN for New York time outside the pause, because US stocks trade 21:00-20:00 ET" {
+  for zone in America/New_York US/Eastern; do
+    for value in '08:04 PM' '08:46 PM' '07:59 PM' '09:00 PM' '11:45 PM' '11:59 PM' '02:01 AM' '12:00 PM'; do
+      TIME_ZONE="${zone}" AUTO_RESTART_TIME="${value}" run check restart_window
+      one_result WARN restart_window
+      [[ "$(detail)" == *"AUTO_RESTART_TIME ${value} (${zone})"* ]]
+      [[ "$(detail)" == *"US stocks trade at IBKR from 21:00 to 20:00 ET (23x5 since 2026-12-06)"* ]]
+      [[ "$(detail)" == *"the daily restart belongs in the 20:00-21:00 ET pause"* ]]
+      [[ "$(fix)" == *"AUTO_RESTART_TIME=08:15 PM"* ]]
+    done
+  done
+}
+
+@test "restart_window: a New York time inside a reset window names the reset window, not the pause" {
+  AUTO_RESTART_TIME='12:30 AM' run check restart_window
+  one_result WARN restart_window
+  [[ "$(detail)" == *"North America reset window 00:15-01:45"* ]]
+  [[ "$(detail)" != *"pause"* ]]
+}
+
+@test "restart_window: the example in every WARN's fix passes the same check" {
+  for zone in America/New_York US/Eastern Europe/Zurich Europe/Berlin Europe/Paris Europe/Amsterdam \
+    Asia/Hong_Kong Asia/Singapore Asia/Shanghai; do
+    for value in '12:30 AM' '01:59 AM' '06:30 AM' '05:00 AM' '08:30 PM' '11:45 PM' '12:00 PM'; do
+      TIME_ZONE="${zone}" AUTO_RESTART_TIME="${value}" run check restart_window
+      [ "$status" -eq 0 ]
+      if [[ "${lines[0]}" != WARN* ]]; then continue; fi
+      [[ "$(fix)" =~ AUTO_RESTART_TIME=([0-9]{2}:[0-9]{2}\ [AP]M) ]]
+      example="${BASH_REMATCH[1]}"
+      TIME_ZONE="${zone}" AUTO_RESTART_TIME="${example}" run check restart_window
+      one_result PASS restart_window
+    done
   done
 }
 
@@ -1565,7 +1621,7 @@ record_rejection() {
   run "${DOCTOR}" --json
   [ "$status" -eq 0 ]
   echo "$output" | jq -e '.result == "warn"' >/dev/null
-  echo "$output" | jq -e '.checks[] | select(.name == "auto_restart_time") | .status == "warn" and (.fix | contains("11:45 PM"))' >/dev/null
+  echo "$output" | jq -e '.checks[] | select(.name == "auto_restart_time") | .status == "warn" and (.fix | contains("08:15 PM"))' >/dev/null
   export TRADING_MODE=both
   run "${DOCTOR}" --json
   [ "$status" -eq 1 ]
