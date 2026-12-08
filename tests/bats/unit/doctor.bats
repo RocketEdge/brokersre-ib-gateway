@@ -93,6 +93,24 @@ one_result() {
 detail() { printf '%s' "${lines[${1:-0}]}" | cut -d'|' -f3; }
 fix() { printf '%s' "${lines[${1:-0}]}" | cut -d'|' -f4; }
 
+# fix_examples_pass ZONE: every `AUTO_RESTART_TIME=hh:mm AM|PM` example in the fix of the last
+# run passes the restart_window check in the zone the example names (`with TIME_ZONE=<zone>`),
+# or else in ZONE. Fails when the fix holds no example. Replaces the last run's output.
+fix_examples_pass() {
+  local zone="$1" rest example example_zone count=0
+  local pattern='AUTO_RESTART_TIME=([0-9]{2}:[0-9]{2} [AP]M)( with TIME_ZONE=([A-Za-z_/]+))?(.*)$'
+  rest="$(fix)"
+  while [[ "${rest}" =~ ${pattern} ]]; do
+    example="${BASH_REMATCH[1]}"
+    example_zone="${BASH_REMATCH[3]:-${zone}}"
+    rest="${BASH_REMATCH[4]}"
+    TIME_ZONE="${example_zone}" AUTO_RESTART_TIME="${example}" run check restart_window
+    one_result PASS restart_window
+    count=$((count + 1))
+  done
+  ((count > 0))
+}
+
 # ---------------------------------------------------------------------------------------------
 # Library functions
 # ---------------------------------------------------------------------------------------------
@@ -542,18 +560,32 @@ record_rejection() {
   done
 }
 
-@test "auto_restart_time: every example in a fix passes the restart_window check of the same zone" {
+@test "auto_restart_time: every example in a fix passes the restart_window check of its zone" {
   # A fix must not recommend a time the next check warns about: 08:15 PM is inside the
-  # 20:00-21:00 ET pause of US stocks but inside IBKR's Asia evening reset in UTC+8 time.
+  # 20:00-21:00 ET pause of US stocks but inside IBKR's Asia evening reset in UTC+8 time, and
+  # in another zone (the image's default Etc/UTC, Chicago) it is a different hour altogether.
   for zone in America/New_York US/Eastern Europe/Zurich Europe/Berlin Europe/Paris Europe/Amsterdam \
-    Asia/Hong_Kong Asia/Singapore Asia/Shanghai; do
+    Asia/Hong_Kong Asia/Singapore Asia/Shanghai Etc/UTC America/Chicago; do
     for value in '' 'midnight'; do
       TIME_ZONE="${zone}" AUTO_RESTART_TIME="${value}" run check auto_restart_time
-      [[ "$(fix)" =~ AUTO_RESTART_TIME=([0-9]{2}:[0-9]{2}\ [AP]M) ]]
-      example="${BASH_REMATCH[1]}"
-      TIME_ZONE="${zone}" AUTO_RESTART_TIME="${example}" run check restart_window
-      one_result PASS restart_window
+      fix_examples_pass "${zone}"
     done
+  done
+}
+
+@test "auto_restart_time: outside New York time the example for US stocks names TIME_ZONE=America/New_York" {
+  # 08:15 PM alone is 20:15 UTC (15:15 EST, the regular session) with the image's default zone.
+  for zone in Etc/UTC America/Chicago Europe/Zurich Asia/Singapore; do
+    TIME_ZONE="${zone}" AUTO_RESTART_TIME='' run check auto_restart_time
+    one_result WARN auto_restart_time
+    [[ "$(fix)" == *"AUTO_RESTART_TIME=08:15 PM with TIME_ZONE=America/New_York"* ]]
+  done
+  TIME_ZONE='' AUTO_RESTART_TIME='midnight' run check auto_restart_time
+  [[ "$(fix)" == *"AUTO_RESTART_TIME=08:15 PM with TIME_ZONE=America/New_York"* ]]
+  for zone in America/New_York US/Eastern; do
+    TIME_ZONE="${zone}" AUTO_RESTART_TIME='' run check auto_restart_time
+    [[ "$(fix)" == *"AUTO_RESTART_TIME=08:15 PM"* ]]
+    [[ "$(fix)" != *"TIME_ZONE="* ]]
   done
 }
 
@@ -641,10 +673,7 @@ record_rejection() {
       TIME_ZONE="${zone}" AUTO_RESTART_TIME="${value}" run check restart_window
       [ "$status" -eq 0 ]
       if [[ "${lines[0]}" != WARN* ]]; then continue; fi
-      [[ "$(fix)" =~ AUTO_RESTART_TIME=([0-9]{2}:[0-9]{2}\ [AP]M) ]]
-      example="${BASH_REMATCH[1]}"
-      TIME_ZONE="${zone}" AUTO_RESTART_TIME="${example}" run check restart_window
-      one_result PASS restart_window
+      fix_examples_pass "${zone}"
     done
   done
 }
@@ -690,6 +719,8 @@ record_rejection() {
     for window in '00:15-01:45' '06:25-07:45' '04:45-06:05' '20:15-21:15' '00:00-02:00'; do
       [[ "${lines[0]}" == *"${window}"* ]]
     done
+    [[ "$(detail)" == *"for US stocks the restart belongs in their 20:00-21:00 ET pause"* ]]
+    [[ "$(detail)" == *"AUTO_RESTART_TIME=08:15 PM with TIME_ZONE=America/New_York"* ]]
   done
 }
 
