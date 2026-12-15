@@ -14,7 +14,7 @@ dependencies = [
   # The only IB API client; imported in exactly one module (probe/adapter.py).
   "ib_async==2.1.0",
   # Outbound notifications (HTTPS webhooks). SMTP and the HTTP server use the standard library.
-  "httpx==0.28.1",
+  "httpx==0.29.0",
   # Configuration and the versioned /status document.
   "pydantic==2.14.3",
 ]
